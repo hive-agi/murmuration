@@ -2,7 +2,7 @@
 
 # murmuration
 
-Run only the tests a change reaches, and say why each one runs.
+Retest only what changes.
 
 murmuration reads a Clojure project before and after a change, works out what
 depends on what, and runs the test namespaces the change can reach. The project
