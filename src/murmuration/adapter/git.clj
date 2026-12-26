@@ -37,16 +37,19 @@
 (defn ->change
   "The change between two graphs and the paths git names.
     :analysed?  predicate: is this path a source file of the graphs?
-  Prose becomes a file subject. Any other file that is not analysed (deps.edn,
-  runner and linter settings, data, resources) moves everything; those paths
-  are the second value, so a report can say why."
-  [{:keys [old new paths analysed? rev]}]
+    :aside?     predicate: does the project declare that no test depends on
+                this path, unless its code reads files? None by default.
+  Prose and what is aside become file subjects. Any other file that is not
+  analysed (deps.edn, runner and linter settings, data, resources) moves
+  everything; those paths are the second value, so a report can say why."
+  [{:keys [old new paths analysed? aside? rev]}]
   (let [others (remove analysed? paths)
-        unknown (vec (sort (remove prose? others)))]
+        apart? (fn [p] (or (prose? p) (boolean (when aside? (aside? p)))))
+        unknown (vec (sort (remove apart? others)))]
     {:change (cond-> {:rev (or rev 1)
                       :deltas (into (subject-deltas old new)
                                     (map (fn [p] {:id (subject/file-id p)}))
-                                    (filter prose? others))}
+                                    (filter apart? others))}
                (seq unknown) (assoc :affects-all? true))
      :unknown unknown}))
 

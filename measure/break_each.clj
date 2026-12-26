@@ -3,7 +3,8 @@
 ;; It needs clojure.test only. For every function var of src it records
 ;;   :called  test namespaces that called it while they ran
 ;;   :failed  test namespaces that fail when its root value throws
-;; and it counts the vars that cannot be broken this way.
+;; and it counts the vars that cannot be broken this way. A second argument
+;; "trace" stops before breaking; "k/n" breaks only every n-th function from k.
 (ns break-each
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
@@ -112,7 +113,11 @@
     (save {:trace trace})
     (say "traced" (count (:called trace)) "of" (count functions))
     (when-not (= mode "trace")
-      (loop [fs functions, broken {}, i 1]
+      (loop [fs (if-let [[k n] (when mode (map parse-long (str/split mode (re-pattern "/"))))]
+                  (keep-indexed (fn [i f] (when (= k (mod i n)) f)) functions)
+                  functions)
+             broken {}
+             i 1]
         (if-let [v (first fs)]
           (let [s (symbol v)
                 r (with-root v

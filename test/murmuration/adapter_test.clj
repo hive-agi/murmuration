@@ -2,6 +2,7 @@
   "The Clojure and git adapters on small repositories written to a temp dir."
   (:require [clojure.java.io :as io]
             [clojure.test :refer [deftest is testing]]
+            [murmuration.adapter.classpath :as classpath]
             [murmuration.adapter.clojure :as clj]
             [murmuration.adapter.git :as git]
             [murmuration.edges :as edges]
@@ -12,13 +13,13 @@
 (defn- temp-dir []
   (.toFile (Files/createTempDirectory "murmuration" (make-array FileAttribute 0))))
 
-(defn- analyze [files]
+(defn- analyze [files & [outside]]
   (let [root (temp-dir)]
     (doseq [[path text] files
             :let [f (io/file root path)]]
       (io/make-parents f)
       (spit f text))
-    (clj/analyze {:root root :paths ["src"] :test-paths ["test"]})))
+    (clj/analyze {:root root :paths ["src"] :test-paths ["test"] :outside outside})))
 
 (def base
   {"src/a/core.clj" "(ns a.core)\n(defn f [x] (inc x))\n(defn g [x] (f x))\n(defn lonely [] 1)\n"
@@ -85,6 +86,28 @@
                             "(ns a.late-test (:require [clojure.test :refer [deftest is]]))\n(defn look [s] (requiring-resolve s))\n(deftest t (is (look (symbol \"a.core\" \"lonely\"))))\n"))]
       (is (= #{core-test "test:clojure:a.late-test"} (selected g "clojure:a.core/f"))))))
 
+(deftest a-namespace-named-by-a-symbol-is-used-whole
+  (let [g (analyze {"src/s/suite.clj" "(ns s.suite (:require [clojure.test :refer [deftest is]]))\n(defn- fresh [] 1)\n(deftest t (is (fresh)))\n"
+                    "test/s/run_test.clj" "(ns s.run-test (:require s.suite [clojure.test :as test :refer [deftest is]]))\n(deftest t (is (test/run-tests 's.suite)))\n"})]
+    (is (= #{"test:clojure:s.run-test"} (selected g "clojure:s.suite/fresh")))))
+
+(def outside-lib
+  {"lib/api.clj" "(ns lib.api (:require [lib.inner :as i]))\n(defmacro check [x] `(i/work ~x))\n"
+   "lib/inner.clj" "(ns lib.inner (:require [a.core :as c]))\n(defn work [x] (c/lonely))\n"
+   "lib/apart.clj" "(ns lib.apart)\n(defn work [x] x)\n"
+   "a/core.clj" "(ns a.core)\n(defn older-release-of-the-project [])\n"})
+
+(deftest a-dependency-that-calls-back
+  (let [files (assoc base "test/a/lib_test.clj"
+                     "(ns a.lib-test (:require [lib.api :as l] [clojure.test :refer [deftest is]]))\n(deftest t (is (l/check 1)))\n")
+        found (classpath/callbacks outside-lib #{"a.core" "a.core-test"})]
+    (is (= #{"lib/api.clj" "lib/inner.clj"} (set (keys found))))
+    (is (= #{} (selected (analyze files) "clojure:a.core/lonely")) "without its source it is not seen")
+    (let [g (analyze files (classpath/export! found (temp-dir)))]
+      (is (= #{"test:clojure:a.lib-test"} (selected g "clojure:a.core/lonely")))
+      (is (= #{core-test} (selected g "clojure:a.core/f")))
+      (is (= 3 (count (edges/test-ids g)))))))
+
 (deftest a-file-that-cannot-be-read-selects-everything
   (let [g (analyze (assoc base "src/a/broken.clj" "(ns a.broken)\n(defn f [\n"))]
     (is (edges/affects-all? g))
@@ -115,4 +138,22 @@
                    core-test)))
   (testing "deps.edn selects everything, a readme nothing"
     (is (= #{core-test other-test} (edit base base ["deps.edn"])))
-    (is (= #{} (edit base base ["README.md"])))))
+    (is (= #{} (edit base base ["README.md"]))))
+  (testing "a file the project puts aside moves only what reads files"
+    (let [reads (assoc base "test/a/file_test.clj"
+                       "(ns a.file-test (:require [clojure.test :refer [deftest is]]))\n(deftest t (is (slurp \"VERSION\")))\n")
+          g (analyze reads)
+          {:keys [change unknown]} (git/->change {:old g :new g :paths ["VERSION" "build.clj"]
+                                                  :analysed? #{} :aside? #{"VERSION"}})]
+      (is (= ["build.clj"] unknown))
+      (is (= #{"test:clojure:a.file-test"}
+             (set (get-in (graph/select g (dissoc change :affects-all?) (edges/test-ids g))
+                          [:value :selected])))))))
+
+(deftest only-what-a-test-run-uses-of-deps-edn
+  (let [with (fn [version build] (pr-str {:deps {'x/y {:mvn/version version}}
+                                          :aliases {:test {:extra-paths ["test"]} :build {:v build}}}))]
+    (is (clj/same-basis? (with "1" 1) (with "1" 2) [:test]))
+    (is (not (clj/same-basis? (with "1" 1) (with "2" 1) [:test])))
+    (is (not (clj/same-basis? (with "1" 1) (with "1" 2) [:test :build])))
+    (is (not (clj/same-basis? "" "{" [:test])))))

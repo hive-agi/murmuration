@@ -24,10 +24,12 @@
 
   `->graph` is pure. `analyze` runs clj-kondo and reads the files."
   (:require [clj-kondo.core :as kondo]
+            [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [murmuration.edges :as edges]
-            [murmuration.subject :as subject]))
+            [murmuration.subject :as subject])
+  (:import (java.util StringTokenizer)))
 
 (def lang "clojure")
 
@@ -144,16 +146,46 @@
     [(edges/unresolved-edge (owner call))]))
 
 (defn- symbol-edges
-  "A quoted symbol that names a definition or module of the project."
+  "A quoted, qualified symbol that names a definition or module of the project."
   [owner definition-ids modules sym]
   (let [s (:symbol sym)
         n (namespace s)
         target (cond
-                 (and n (contains? definition-ids (definition-id n (name s))))
-                 (definition-id n (name s))
-                 (and n (contains? modules (symbol n))) (module-id n)
-                 (contains? modules s) (module-id s))]
+                 (nil? n) nil
+                 (contains? definition-ids (definition-id n (name s))) (definition-id n (name s))
+                 (contains? modules (symbol n)) (module-id n))]
     (when target [(edges/edge (owner sym) target :names-at-run-time)])))
+
+(defn- line-words
+  "[column word] for the words of a line; a qualified symbol is one word."
+  [line]
+  (loop [col 1
+         tokens (enumeration-seq (StringTokenizer. line " \t\r,;()[]{}\"'`~@^#\\" true))
+         acc []]
+    (if-let [^String t (first tokens)]
+      (recur (+ col (count t)) (rest tokens) (conj acc [col t]))
+      acc)))
+
+(defn- named-modules
+  "Places outside the ns form where a text names a module of the project. The
+  analysis reports no bare symbol, and a string can name a namespace too. A
+  name of one segment counts only right after a quote: it may be any word."
+  [modules filename text ns-forms]
+  (for [[i line] (map-indexed vector (str/split-lines text))
+        [[_ before] [col word]] (partition 2 1 (cons nil (line-words line)))
+        :let [place {:filename filename :row (inc i) :col col}]
+        :when (and (contains? modules (symbol word))
+                   (or (str/includes? word ".") (= "'" before))
+                   (not-any? #(within? % (start place)) ns-forms))]
+    (assoc place :module (symbol word))))
+
+(defn- named-module-edges
+  "Who holds a namespace by its name can reach every definition in it."
+  [owner ids-by-ns from {:keys [module] :as place}]
+  (let [v (owner (assoc place :from from))]
+    (for [t (cons (module-id module) (ids-by-ns module))
+          :when (not= t v)]
+      (edges/edge v t :names-at-run-time))))
 
 (defn- usage-edges
   [owner definition-ids ids-by-name modules symbols-by-file u]
@@ -247,6 +279,8 @@
         definition-ids (set (keys by-id))
         ids-by-name (update-vals (group-by (comp str :name) definitions)
                                  (fn [ds] (distinct (map #(definition-id (:ns %) (:name %)) ds))))
+        ids-by-ns (update-vals (group-by :ns definitions)
+                               (fn [ds] (distinct (map #(definition-id (:ns %) (:name %)) ds))))
         symbols-by-file (group-by :filename (:symbols analysis))
         owner (owner-fn definitions)
         lines (update-vals texts offsets)
@@ -277,10 +311,23 @@
         (mapcat #(usage-edges owner definition-ids ids-by-name modules symbols-by-file %)
                 (:var-usages analysis))
         (mapcat #(symbol-edges owner definition-ids modules %) (:symbols analysis))
+        (for [[filename forms] (group-by :filename namespaces)
+              place (named-modules modules filename (texts filename) forms)
+              e (named-module-edges owner ids-by-ns (:name (first forms)) place)]
+          e)
         (mapcat #(impl-edges owner definition-ids %) (:protocol-impls analysis))
         (mapcat #(class-edges owner definition-ids modules %) (:java-class-usages analysis))))})))
 
 ;; ---------------------------------------------------------------- boundary
+
+(defn same-basis?
+  "Do two deps.edn texts say the same to a run with `aliases`? Other aliases,
+  such as the one that builds the jar, do not reach a test. False when one of
+  them cannot be read."
+  [old-text new-text aliases]
+  (let [basis (fn [text] (update (edn/read-string text) :aliases select-keys aliases))]
+    (try (= (basis old-text) (basis new-text))
+         (catch Exception _ false))))
 
 (defn source-file? [path]
   (boolean (some #(str/ends-with? path %) [".clj" ".cljc" ".cljs"])))
@@ -309,15 +356,22 @@
 (defn analyze
   "Analyse the source files under `paths` and `test-paths` of the checkout
   `root`. Returns a graph; file names are relative to `root`, so two checkouts
-  of one repository can be compared."
-  [{:keys [root paths test-paths]}]
+  of one repository can be compared. `outside` is a directory with the source of
+  the dependencies that call back into the project (see
+  murmuration.adapter.classpath): part of the graph, never a test."
+  [{:keys [root paths test-paths outside]}]
   (let [root (.getCanonicalFile (io/file root))
-        files (source-files root (concat paths test-paths))
+        outside (some-> outside io/file .getCanonicalFile)
+        files (concat (source-files root (concat paths test-paths))
+                      (when outside (source-files outside ["."])))
         {:keys [analysis findings]} (kondo/run! {:lint files
                                                  :config-dir (str (io/file root ".clj-kondo"))
                                                  :cache false
                                                  :config kondo-config})
-        rel #(relative root %)
+        rel (fn [f]
+              (if (and outside (str/starts-with? f (str outside "/")))
+                (str "outside:" (relative outside f))
+                (relative root f)))
         rename #(cond-> % (:filename %) (update :filename rel))]
     (->graph {:analysis (update-vals analysis #(map rename %))
               :texts (into {} (map (juxt rel slurp)) files)
