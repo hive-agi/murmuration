@@ -61,13 +61,22 @@
       (throw (ex-info (str "git failed: " (str/trim err)) {:args args :exit exit})))
     out))
 
-(defn changed-paths
-  "Paths that differ between two revisions. A rename is its two paths."
-  [root old new]
-  (->> (git root "diff" "--name-only" "--no-renames" "-z" old new)
-       (partition-by #(= \u0000 %))
+(defn- paths-of
+  "The paths in git's -z output."
+  [out]
+  (->> (partition-by #(= \u0000 %) out)
        (remove #(= \u0000 (first %)))
        (mapv #(apply str %))))
+
+(defn changed-paths
+  "Paths that differ between two revisions, or between `old` and the working
+  tree with its untracked files. Relative to `root`, which may be a directory
+  inside the repository. A rename is its two paths."
+  ([root old]
+   (into (paths-of (git root "diff" "--name-only" "--no-renames" "--relative" "-z" old "--" "."))
+         (paths-of (git root "ls-files" "--others" "--exclude-standard" "-z"))))
+  ([root old new]
+   (paths-of (git root "diff" "--name-only" "--no-renames" "--relative" "-z" old new "--" "."))))
 
 (defn export!
   "Write the files of revision `rev` under `dir`, without touching a checkout."

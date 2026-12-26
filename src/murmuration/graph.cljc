@@ -112,6 +112,26 @@
           {:ids all-ids :affects-all? true :reason "affects-all trigger moved"}
           {:ids displaced :affects-all? false :reason nil})))))
 
+(defn why
+  "A shortest path of ids from `id` to something the change moved, over the
+  edges of every graph given: [id ... moved], or [id ... \"*\"] when an
+  unresolved lookup on the way is moved by every change. nil when there is
+  none. An explanation for a person; `impact` decides."
+  [graphs change id]
+  (let [graphs (if (map? graphs) [graphs] graphs)
+        by-from (group-by :from (mapcat :edges graphs))
+        goal? (conj (set (map :id (:deltas change))) "*")]
+    (loop [frontier [[id]] seen #{id}]
+      (when (seq frontier)
+        (or (first (filter (comp goal? peek) frontier))
+            (let [steps (for [path frontier
+                              e (by-from (peek path))
+                              :when (not (seen (:to e)))]
+                          (conj path (:to e)))
+                  fresh (vals (reduce (fn [m p] (if (m (peek p)) m (assoc m (peek p) p)))
+                                      {} steps))]
+              (recur fresh (into seen (map peek) fresh))))))))
+
 (defn select
   "Which test subject ids are selected for a change given the graphs (old and
   new) and all test subject ids. Answer value:
