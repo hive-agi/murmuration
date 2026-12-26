@@ -1,0 +1,2 @@
+;; optional: files no test depends on, unless its code reads files
+{:aside ["VERSION"]}

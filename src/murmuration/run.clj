@@ -1,13 +1,11 @@
 (ns murmuration.run
   "Run the tests of a Clojure project that a change reaches, and no others.
 
-  In the project's deps.edn, beside its :test alias:
-    :murmur {:extra-deps {murmuration/murmuration {:local/root \"...\"}}
-             :main-opts [\"-m\" \"murmuration.run\"]}
-  then
-    clojure -M:test:murmur                what differs from HEAD
-    clojure -M:test:murmur --since main   what differs from another revision
-    clojure -M:test:murmur --plan         say what would run and why, run nothing
+  With murmuration on the classpath of the project's test run (see
+  examples/shop):
+    clojure ... -M:test -m murmuration.run    what differs from HEAD
+      --since main    what differs from another revision
+      --plan          say what would run and why, run nothing
 
   The revision must be one whose tests passed: what is skipped is skipped
   because it passed there.

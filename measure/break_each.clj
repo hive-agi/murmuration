@@ -129,6 +129,9 @@
                 ;; did the damage outlive the break?
                 stuck (vec (for [n (keys r) :when (not= :pass (run-ns n (limit n)))] n))
                 broken (assoc broken s (cond-> {:failed r} (seq stuck) (assoc :stuck stuck)))]
+            ;; one line each, so a machine that dies loses one function
+            (println "BROKE" (pr-str {:broken (select-keys broken [s])}))
+            (flush)
             (when (zero? (mod i 10))
               (say i "/" (count functions) (java.time.LocalTime/now))
               (save {:trace trace :broken broken}))
