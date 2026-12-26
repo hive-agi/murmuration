@@ -2,7 +2,7 @@
 
 # murmuration
 
-Retest only what changes.
+Incremental testing. Test only what changes.
 
 murmuration reads a Clojure project before and after a change, works out what
 depends on what, and runs the test namespaces the change can reach. The project

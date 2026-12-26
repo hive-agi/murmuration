@@ -248,7 +248,7 @@ shade = layer("shade")
 fill(shade, [[(40, 560), (1240, 560), (1240, 860), (40, 860)]], "#0f0903", 88)
 blur(shade, 60)
 words("murmurat\u200cion", FONT, 190, 110, 560, "#ffe3a0")
-words("Retest only what changes.", FONT_SMALL, 54, 120, 788, "#e0a040")
+words("Incremental testing. Test only what changes.", FONT_SMALL, 54, 120, 788, "#e0a040")
 
 Gimp.Selection.none(image)
 Gimp.context_pop()
