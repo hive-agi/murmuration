@@ -1,5 +1,7 @@
 .cpcache/
 .clj-kondo/.cache/
+.clj-kondo/
+.lsp/
 .nrepl-port
 target/
 measure/out/

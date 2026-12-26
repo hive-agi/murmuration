@@ -19,14 +19,15 @@
       (is (edges/valid-graph? g))
       (is (= g (edges/from-edn (edges/to-edn g))))))
   (testing "an unsupported format-version is refused"
-    (is (thrown? Exception
+    (is (thrown? #?(:clj Exception :cljs :default)
                  (edges/from-edn (pr-str (assoc (small-graph []) :format-version 99))))))
   (testing "reading a graph never evaluates code (#=)"
-    (is (thrown? Exception
+    (is (thrown? #?(:clj Exception :cljs :default)
                  (edges/from-edn "#={(do (spit \"/tmp/murmuration-pwned\" \"x\") :ok)}")))
-    (is (not (.exists (clojure.java.io/file "/tmp/murmuration-pwned")))))
+    #?(:clj (is (not (.exists (java.io.File. "/tmp/murmuration-pwned"))))))
   (testing "a wrong shape is refused"
-    (is (thrown? Exception (edges/from-edn (pr-str {:format-version 1}))))))
+    (is (thrown? #?(:clj Exception :cljs :default)
+                 (edges/from-edn (pr-str {:format-version 1}))))))
 
 (deftest star-edges-have-one-form-each
   (testing "V -> * :names-at-run-time is the unresolved lookup"
@@ -65,8 +66,10 @@
     (is (every? #(= :implements (:kind %)) two))
     (is (edges/valid-graph?
          (edges/graph {:lang "clojure"
-                       :subjects [(subj "clojure" "caller" nil)
-                                  (subj "clojure" "impl" nil)]
+                       :subjects [(subject/make {:id "clojure:caller" :kind :module
+                                                  :lang "clojure" :interface "x" :body "y"})
+                                  (subject/make {:id "clojure:impl" :kind :module
+                                                 :lang "clojure" :interface "x" :body "y"})]
                        :edges two}))
         "both edges are valid edge maps of the graph schema")))
 

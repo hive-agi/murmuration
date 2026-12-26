@@ -61,14 +61,14 @@
 (deftest selection
   (let [gr (g ["app" "lib" "app-test" "other-test"]
               [["app" "lib" :uses :body]
-               ["app-test" "app" :uses :body]])]
-    (let [ans (graph/select gr {:rev 1 :deltas [(d-body "lib")]}
-                            ["app-test" "other-test"])]
-      (is (= :assumed (:strength ans)))
-      (is (= #{"app-test"} (get-in ans [:value :selected])))
-      (is (= #{"other-test"} (get-in ans [:value :skipped])))
-      (is (= #{} (get-in ans [:value :unresolved])))
-      (is (false? (get-in ans [:witness :affects-all?]))))))
+               ["app-test" "app" :uses :body]])
+        ans (graph/select gr {:rev 1 :deltas [(d-body "lib")]}
+                          ["app-test" "other-test"])]
+    (is (= :assumed (:strength ans)))
+    (is (= #{"app-test"} (get-in ans [:value :selected])))
+    (is (= #{"other-test"} (get-in ans [:value :skipped])))
+    (is (= #{} (get-in ans [:value :unresolved])))
+    (is (false? (get-in ans [:witness :affects-all?])))))
 
 (deftest union-of-old-and-new-edges
   (testing "an edge deleted in the new revision is still read from the old one"
@@ -102,7 +102,7 @@
       (is (= :assumed
              (:strength (graph/select gr {:rev 1 :deltas [(d-body "b")]}
                                       ["c-test" "d-test"]))))))
-  (testing "an unrelated change (x, with no edge to a): a and c-test are selected, free-test is skipped"
+  (testing "an unrelated change x selects a and c-test and skips free-test"
     (let [gr2 (g ["a" "c-test" "free-test" "x"]
                  [["c-test" "a" :uses :body]
                   (edges/unresolved-edge "a")])
@@ -111,7 +111,7 @@
       (is (false? (get-in ans [:witness :affects-all?])))
       (is (= #{"c-test"} (get-in ans [:value :selected])))
       (is (= #{"free-test"} (get-in ans [:value :skipped])))))
-  (testing "only free-test moved: free-test is selected, a follows because it is always moved, c-test follows a"
+  (testing "only free-test moved selects free-test, a is always moved, c-test follows a"
     (let [gr3 (g ["a" "c-test" "free-test"]
                  [["c-test" "a" :uses :body]
                   (edges/unresolved-edge "a")])
@@ -153,7 +153,7 @@
                                    {:rev 1 :deltas [(d-body "lib")]}
                                    ["app-test" "other-test"])
                      [:value :selected]))))
-    (testing "an :affects-all * -> V edge: only V moving selects all"
+    (testing "an affects-all star -> V edge selects all when V moves"
       (let [g2 (g ["app" "lib" "app-test" "other-test"]
                   [["app" "lib" :uses :body]
                    ["app-test" "app" :uses :body]
@@ -181,7 +181,13 @@
 (def gen-id (gen/elements ["a" "b" "c" "d" "e" "t1-test" "t2-test"]))
 (def gen-kind (gen/elements [:uses :requires :names-at-run-time :reads-resource]))
 (def gen-on (gen/elements [:body :interface]))
-(def gen-edge (gen/tuple gen-id gen-id gen-kind gen-on))
+(def gen-edge
+  "Ordinary edges, an unresolved lookup V -> star, and an affects-all trigger
+  star -> V."
+  (gen/one-of
+   [(gen/tuple gen-id gen-id gen-kind gen-on)
+    (gen/tuple gen-id (gen/return "*") (gen/return :names-at-run-time) gen-on)
+    (gen/tuple (gen/return "*") gen-id (gen/return :affects-all) gen-on)]))
 (def gen-graph
   (gen/fmap (fn [[ids es]]
               (let [ids (vec (distinct (concat ["a" "b" "t1-test" "t2-test"] ids)))
@@ -211,8 +217,12 @@
     (let [imp (graph/impact gr {:rev 1 :deltas (map d-body ids)})]
       (or (:affects-all? imp)
           (every? (fn [e]
-                    (or (not (contains? (:ids imp) (:to e)))
-                        (contains? (:ids imp) (:from e))))
+                    (let [t (:to e) f (:from e)]
+                      (cond
+                        (= "*" f) true
+                        (= "*" t) (contains? (:ids imp) f)
+                        :else (or (not (contains? (:ids imp) t))
+                                  (contains? (:ids imp) f)))))
                   (filter #(= :body (:on %)) (:edges gr)))))))
 
 (defspec interface-change-reaches-every-direct-dependent
@@ -226,7 +236,32 @@
                         (contains? (:ids imp) (:from e))))
                   (:edges gr))))))
 
-(defspec empty-change-moves-nothing
-  20
-  (prop/for-all [gr gen-graph]
-    (empty? (:ids (graph/impact gr {:rev 1 :deltas []})))))
+(defspec property-empty-change-moves-nothing
+  30
+  (prop/for-all [gr gen-graph
+                 ids gen-changed]
+    (and (empty? (:ids (graph/impact gr {:rev 1 :deltas []})))
+         (let [eq-deltas (for [id ids]
+                           {:id id
+                            :old-body (str "same-" id) :new-body (str "same-" id)
+                            :old-interface (str "same-i-" id) :new-interface (str "same-i-" id)})]
+           (empty? (:ids (graph/impact gr {:rev 1 :deltas eq-deltas})))))))
+
+(defspec a-trigger-move-selects-all
+  30
+  (prop/for-all [gr gen-graph
+                 v gen-id]
+    (let [trigger-graph
+          (edges/graph
+           {:lang "x"
+            :subjects (:subjects gr)
+            :tests (:tests gr)
+            :edges (conj (mapv edge-map
+                               (filter (fn [e]
+                                         (not (and (= :affects-all (:kind e))
+                                                   (= v (:to e)))))
+                                       (map edge-map (:edges gr))))
+                         (edges/affects-all-edge v))})
+          imp (graph/impact trigger-graph {:rev 1 :deltas [(d-body v)]})]
+      (or (:affects-all? imp)
+          (= (set (map :id (:subjects trigger-graph))) (:ids imp))))))

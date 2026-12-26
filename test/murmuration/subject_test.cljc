@@ -30,7 +30,7 @@
     (is (= "clojure" (:lang s)))
     (is (not (contains? s :interface)))
     (is (not (contains? s :body))))
-  (is (thrown? Exception
+  (is (thrown? #?(:clj Exception :cljs :default)
                (subject/make {:id "clojure:m/x" :kind :bogus :lang "clojure"})))
   (testing "neutral kinds"
     (is (= #{:module :definition :dispatch :test :file :resource}

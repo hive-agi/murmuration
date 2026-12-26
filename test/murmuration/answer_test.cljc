@@ -1,8 +1,6 @@
 (ns murmuration.answer-test
   (:require [clojure.test :refer [deftest is]]
-            [murmuration.answer :as answer]
-            [murmuration.graph :as graph]
-            [murmuration.subject :as subject]))
+            [murmuration.answer :as answer]))
 
 (deftest explain-never-says-safe-alone
   (let [ans {:value {:selected #{"t1"} :skipped #{"t2" "t3"} :unresolved #{}}
