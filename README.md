@@ -123,22 +123,32 @@ The selection works on whole test namespaces.
 ## How far to trust it
 
 Not enough yet to replace the full run in CI. It is being measured on three
-libraries by breaking every function in turn and checking that the tests that
-call it are selected. First pass:
+libraries. First question: when a test calls a function, is that test selected
+when the function changes?
 
 | Library | Calls from a test into a function | Test not selected | Test namespaces skipped when one function changes |
 |---|---|---|---|
-| hive-weave | 267 | 4 | 83.3% |
-| hive-dsl | 411 | 0 | 62.7% |
-| hive-test | 900 | 9 | 18.6% |
+| hive-weave | 267 | 1 | 82.8% |
+| hive-dsl | 411 | 0 | 60.2% |
+| hive-test | 900 | 0 | 11.4% |
 
-The 4 were an error in the measurement. The 9 were real: namespaces named only by
-a quoted symbol, and a dependency calling back into the project. Both causes are
-fixed and have tests; the second pass has not finished.
+The 1 is open: a function that only a macro defines, so the analysis does not
+report it. An earlier pass missed 9 in hive-test; both causes are fixed. The
+harder check, breaking every function and looking at which tests fail, is still
+under way.
 
-Over the last hundred or so commits of each library, far less was skipped: 13.7%,
-10.9% and 6.8%. Most commits also touched `VERSION` or `deps.edn`, which selected
-everything. `:aside` exists for that, and its effect is not measured yet.
+Second question: how much would real commits have skipped? Over the last hundred
+or so commits of each library:
+
+| Library | No settings | With `:aside` | Counting source files only |
+|---|---|---|---|
+| hive-weave | 13.4% | 54.9% | 90.8% |
+| hive-dsl | 10.0% | 33.2% | 78.1% |
+| hive-test | 6.3% | 23.3% | 65.6% |
+
+Without settings most commits select everything, because they also touch
+`VERSION` or `deps.edn`. The middle column puts release and editor files aside.
+Changes of `deps.edn` are the main reason left.
 
 Only the JVM is tested. The `:cljs` branch of the hashing helper has never run.
 
