@@ -1,0 +1,326 @@
+(ns murmuration.adapter.clojure
+  "clj-kondo analysis into the neutral graph. All knowledge of Clojure is here.
+
+  Subjects
+    \"clojure:<ns>\"          the module: the text of its files outside every
+                            definition (ns form, defmethod, extend, comments)
+    \"clojure:<ns>/<name>\"   a definition: its text, position not included
+    \"test:clojure:<ns>\"     a test namespace, the unit that is selected
+
+  Edges, all :on :body. The owner of a usage is the innermost definition around
+  its position, or the module when there is none; no usage is dropped for want
+  of an owner.
+    owner -> used definition            :uses (macros included: a macro's own
+                                        body names what its expansion uses)
+    definition -> its module            :requires (loading the module)
+    module -> required module           :requires
+    test -> its module, definitions     :uses
+    protocol, method <-> implementer    :implements
+    multimethod <-> owner of a method   :implements
+    owner -> quoted or named symbol     :names-at-run-time
+    owner -> \"*\"                        :names-at-run-time, for a lookup by a
+                                        name that is not literal and for code
+                                        that reads files
+
+  `->graph` is pure. `analyze` runs clj-kondo and reads the files."
+  (:require [clj-kondo.core :as kondo]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
+            [murmuration.edges :as edges]
+            [murmuration.subject :as subject]))
+
+(def lang "clojure")
+
+(defn module-id [ns-name] (subject/id lang (str ns-name)))
+(defn definition-id [ns-name var-name] (subject/id lang (str ns-name) (str var-name)))
+(defn test-id [ns-name] (str "test:" (module-id ns-name)))
+
+(def lookup-vars
+  "Core functions that find a var or namespace by a name given at run time."
+  '#{resolve requiring-resolve ns-resolve find-var intern the-ns find-ns})
+
+(def open-vars
+  "Core functions whose reach no name in the source can bound."
+  '#{eval load load-file load-string load-reader all-ns ns-publics ns-interns ns-map
+     read-string read loaded-libs})
+
+(def file-vars
+  "Functions that read files: the files they read are not known."
+  '#{clojure.core/slurp clojure.core/file-seq clojure.java.io/file
+     clojure.java.io/reader clojure.java.io/resource clojure.java.io/input-stream})
+
+(defn- core? [ns-name] (contains? '#{clojure.core cljs.core} ns-name))
+
+(defn- start [m] [(:row m) (:col m)])
+(defn- end [m] [(:end-row m) (:end-col m)])
+(defn- before-eq? [a b] (not (pos? (compare a b))))
+
+(defn- within?
+  "Is position `pos` inside the span of `m`, end not included?"
+  [m pos]
+  (and (before-eq? (start m) pos) (neg? (compare pos (end m)))))
+
+(defn- innermost
+  "The smallest span of `spans` that holds `pos`."
+  [spans pos]
+  (->> spans
+       (filter #(within? % pos))
+       (sort-by start)
+       last))
+
+;; ---------------------------------------------------------------- text
+
+(defn- offsets
+  "Offset of the first character of each line."
+  [^String text]
+  (loop [i 0 acc [0]]
+    (let [n (.indexOf text "\n" (int i))]
+      (if (neg? n) acc (recur (inc n) (conj acc (inc n)))))))
+
+(defn- offset [line-offsets text [row col]]
+  (min (count text)
+       (+ (get line-offsets (dec row) (count text)) (dec col))))
+
+(defn- cut
+  "The text of a span."
+  [line-offsets text m]
+  (subs text
+        (offset line-offsets text (start m))
+        (offset line-offsets text (end m))))
+
+(defn- outside
+  "The text outside every span."
+  [line-offsets text spans]
+  (loop [pos 0
+         spans (sort-by start spans)
+         acc []]
+    (if-let [s (first spans)]
+      (let [from (offset line-offsets text (start s))
+            to (offset line-offsets text (end s))]
+        (if (< from pos)
+          (recur (max pos to) (rest spans) acc)
+          (recur to (rest spans) (conj acc (subs text pos from)))))
+      ;; a piece ends where a definition does, so its outer space is never
+      ;; inside a string: adding or moving a definition does not change it
+      (str/join "\n" (remove str/blank? (map str/trim (conj acc (subs text pos))))))))
+
+;; ---------------------------------------------------------------- graph
+
+(defn- span-key [m] [(:filename m) (:row m) (:col m)])
+
+(defn- owner-fn
+  "A function from {:filename :row :col :from} to the id that owns the place."
+  [definitions]
+  (let [by-file (update-vals (group-by :filename definitions)
+                             (fn [ds]
+                               ;; several vars may share one span (a record and
+                               ;; its constructors): the first one stands for it
+                               (->> ds (group-by span-key) vals (map first))))]
+    (fn [{:keys [filename from] :as m}]
+      (if-let [d (innermost (by-file filename) (start m))]
+        (definition-id (:ns d) (:name d))
+        (module-id from)))))
+
+(defn- sibling-edges
+  "Vars made by one form depend on the first of them, both ways."
+  [definitions]
+  (for [[_ ds] (group-by span-key definitions)
+        :let [[a & more] (distinct (map #(definition-id (:ns %) (:name %)) ds))]
+        b more
+        e [(edges/edge a b :uses) (edges/edge b a :uses)]]
+    e))
+
+(defn- symbols-in
+  "Quoted symbols inside the span of a call."
+  [symbols call]
+  (filter #(within? call (start %)) symbols))
+
+(defn- lookup-edges
+  "Edges of a lookup by name. With a literal, qualified symbol in the call,
+  `symbol-edges` draws the edge; without one the target is unknown."
+  [owner symbols-by-file call]
+  (when-not (some #(namespace (:symbol %))
+                  (symbols-in (symbols-by-file (:filename call)) call))
+    [(edges/unresolved-edge (owner call))]))
+
+(defn- symbol-edges
+  "A quoted symbol that names a definition or module of the project."
+  [owner definition-ids modules sym]
+  (let [s (:symbol sym)
+        n (namespace s)
+        target (cond
+                 (and n (contains? definition-ids (definition-id n (name s))))
+                 (definition-id n (name s))
+                 (and n (contains? modules (symbol n))) (module-id n)
+                 (contains? modules s) (module-id s))]
+    (when target [(edges/edge (owner sym) target :names-at-run-time)])))
+
+(defn- usage-edges
+  [owner definition-ids ids-by-name modules symbols-by-file u]
+  (let [v (owner u)
+        target (definition-id (:to u) (:name u))
+        qualified (symbol (str (:to u)) (str (:name u)))]
+    (cond
+      (contains? definition-ids target)
+      (if (:defmethod u)
+        (edges/implements-edges v target)
+        [(edges/edge v target :uses)])
+
+      ;; a var of the project that the analysis has no definition for
+      (contains? modules (:to u))
+      [(edges/edge v (module-id (:to u)) :uses)]
+
+      ;; an unknown name: every definition that has it
+      (= :clj-kondo/unknown-namespace (:to u))
+      (for [t (ids-by-name (str (:name u)))] (edges/edge v t :uses))
+
+      (contains? file-vars qualified)
+      [(edges/unresolved-edge v)]
+
+      (and (core? (:to u)) (contains? lookup-vars (:name u)))
+      (lookup-edges owner symbols-by-file u)
+
+      (and (core? (:to u)) (contains? open-vars (:name u)))
+      [(edges/unresolved-edge v)])))
+
+(defn- impl-edges
+  "An implementer and what it implements reach each other. A caller of the
+  method may land in any implementation."
+  [owner definition-ids i]
+  (let [v (owner (assoc i :from (:impl-ns i)))]
+    (for [n [(:protocol-name i) (:method-name i)]
+          :let [t (when (and n (:protocol-ns i)) (definition-id (:protocol-ns i) n))]
+          :when (and t (contains? definition-ids t) (not= t v))
+          e (edges/implements-edges v t)]
+      e)))
+
+(defn- class-edges
+  "A class made by a record or type of the project, used by its class name."
+  [owner definition-ids modules c]
+  (let [^String class-name (str (:class c))
+        dot (.lastIndexOf class-name ".")]
+    (when (pos? dot)
+      (let [ns-name (str/replace (subs class-name 0 dot) "_" "-")
+            t (definition-id ns-name (subs class-name (inc dot)))]
+        (cond
+          (contains? definition-ids t) [(edges/edge (owner c) t :uses)]
+          (contains? modules (symbol ns-name))
+          [(edges/edge (owner c) (module-id ns-name) :uses)])))))
+
+(defn- interface-text [d]
+  (pr-str [(sort (:fixed-arities d)) (:varargs-min-arity d) (boolean (:macro d))]))
+
+(defn- module-subject [lines texts definitions-by-file [ns-name ds]]
+  (let [files (sort (distinct (map :filename ds)))]
+    (subject/make
+     {:id (module-id ns-name) :kind :module :lang lang :module (str ns-name)
+      :file (first files)
+      :body (pr-str (mapv #(outside (lines %) (texts %) (definitions-by-file %)) files))})))
+
+(defn- definition-subject [lines texts [id ds]]
+  (let [d (first ds)]
+    (subject/make
+     {:id id :lang lang :module (str (:ns d)) :name (str (:name d)) :file (:filename d)
+      :kind (if (or (:protocol-name d)
+                    (contains? #{"defprotocol" "defmulti"} (name (:defined-by d))))
+              :dispatch
+              :definition)
+      :interface (pr-str (vec (distinct (map interface-text ds))))
+      :body (pr-str (vec (distinct (map #(cut (lines (:filename %)) (texts (:filename %)) %)
+                                        ds))))})))
+
+(defn- test-subject [ns-name]
+  (subject/make {:id (test-id ns-name) :kind :test :lang lang :module (str ns-name)}))
+
+(defn ->graph
+  "The neutral graph of an analysis.
+    :analysis    clj-kondo's :analysis map
+    :texts       file name -> text, for every source file
+    :test-file?  predicate on a file name
+    :unresolved  file names clj-kondo could not read
+  A source file that gives no namespace is unresolved too."
+  [{:keys [analysis texts test-file? unresolved source-tool]}]
+  (let [definitions (filter #(contains? texts (:filename %)) (:var-definitions analysis))
+        namespaces (:namespace-definitions analysis)
+        modules (set (map :name namespaces))
+        by-id (group-by #(definition-id (:ns %) (:name %)) definitions)
+        definition-ids (set (keys by-id))
+        ids-by-name (update-vals (group-by (comp str :name) definitions)
+                                 (fn [ds] (distinct (map #(definition-id (:ns %) (:name %)) ds))))
+        symbols-by-file (group-by :filename (:symbols analysis))
+        owner (owner-fn definitions)
+        lines (update-vals texts offsets)
+        silent (remove (set (map :filename namespaces)) (keys texts))
+        tests (distinct (map :name (filter (comp test-file? :filename) namespaces)))
+        test-module? (set tests)]
+    (edges/graph
+     {:lang lang
+      :subjects (concat (map #(module-subject lines texts (group-by :filename definitions) %)
+                             (group-by :name namespaces))
+                        (map #(definition-subject lines texts %) by-id)
+                        (map test-subject tests))
+      :tests (map test-id tests)
+      :unresolved (sort (distinct (concat unresolved silent)))
+      :source-tool source-tool
+      :edges
+      (distinct
+       (concat
+        (for [d definitions]
+          (edges/edge (definition-id (:ns d) (:name d)) (module-id (:ns d)) :requires))
+        (for [u (:namespace-usages analysis)
+              :when (and (contains? modules (:to u)) (not= (:from u) (:to u)))]
+          (edges/edge (module-id (:from u)) (module-id (:to u)) :requires))
+        (for [t tests] (edges/edge (test-id t) (module-id t) :uses))
+        (for [d definitions :when (test-module? (:ns d))]
+          (edges/edge (test-id (:ns d)) (definition-id (:ns d) (:name d)) :uses))
+        (sibling-edges definitions)
+        (mapcat #(usage-edges owner definition-ids ids-by-name modules symbols-by-file %)
+                (:var-usages analysis))
+        (mapcat #(symbol-edges owner definition-ids modules %) (:symbols analysis))
+        (mapcat #(impl-edges owner definition-ids %) (:protocol-impls analysis))
+        (mapcat #(class-edges owner definition-ids modules %) (:java-class-usages analysis))))})))
+
+;; ---------------------------------------------------------------- boundary
+
+(defn source-file? [path]
+  (boolean (some #(str/ends-with? path %) [".clj" ".cljc" ".cljs"])))
+
+(defn- relative [root file]
+  (str (.relativize (.toPath (io/file root)) (.toPath (io/file file)))))
+
+(defn- source-files [root paths]
+  (for [p (distinct paths)
+        ^java.io.File f (file-seq (io/file root p))
+        :when (and (.isFile f)
+                   (source-file? (.getName f))
+                   (not (str/includes? (str f) "/.clj-kondo/")))]
+    (.getCanonicalPath f)))
+
+(def ^:private kondo-config
+  {:output {:canonical-paths true
+            :analysis {:var-definitions true
+                       :var-usages true
+                       :namespace-definitions true
+                       :namespace-usages true
+                       :protocol-impls true
+                       :java-class-usages true
+                       :symbols true}}})
+
+(defn analyze
+  "Analyse the source files under `paths` and `test-paths` of the checkout
+  `root`. Returns a graph; file names are relative to `root`, so two checkouts
+  of one repository can be compared."
+  [{:keys [root paths test-paths]}]
+  (let [root (.getCanonicalFile (io/file root))
+        files (source-files root (concat paths test-paths))
+        {:keys [analysis findings]} (kondo/run! {:lint files
+                                                 :config-dir (str (io/file root ".clj-kondo"))
+                                                 :cache false
+                                                 :config kondo-config})
+        rel #(relative root %)
+        rename #(cond-> % (:filename %) (update :filename rel))]
+    (->graph {:analysis (update-vals analysis #(map rename %))
+              :texts (into {} (map (juxt rel slurp)) files)
+              :test-file? (fn [f] (boolean (some #(str/starts-with? f (str % "/")) test-paths)))
+              :unresolved (for [f findings :when (= :syntax (:type f))] (rel (:filename f)))
+              :source-tool {:name "clj-kondo"}})))

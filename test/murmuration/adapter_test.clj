@@ -1,0 +1,118 @@
+(ns murmuration.adapter-test
+  "The Clojure and git adapters on small repositories written to a temp dir."
+  (:require [clojure.java.io :as io]
+            [clojure.test :refer [deftest is testing]]
+            [murmuration.adapter.clojure :as clj]
+            [murmuration.adapter.git :as git]
+            [murmuration.edges :as edges]
+            [murmuration.graph :as graph])
+  (:import (java.nio.file Files)
+           (java.nio.file.attribute FileAttribute)))
+
+(defn- temp-dir []
+  (.toFile (Files/createTempDirectory "murmuration" (make-array FileAttribute 0))))
+
+(defn- analyze [files]
+  (let [root (temp-dir)]
+    (doseq [[path text] files
+            :let [f (io/file root path)]]
+      (io/make-parents f)
+      (spit f text))
+    (clj/analyze {:root root :paths ["src"] :test-paths ["test"]})))
+
+(def base
+  {"src/a/core.clj" "(ns a.core)\n(defn f [x] (inc x))\n(defn g [x] (f x))\n(defn lonely [] 1)\n"
+   "test/a/core_test.clj" "(ns a.core-test (:require [a.core :as c] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (c/g 1))))\n"
+   "test/a/other_test.clj" "(ns a.other-test (:require [clojure.test :refer [deftest is]]))\n(deftest t (is true))\n"})
+
+(defn- selected
+  "Test namespaces selected when `id` moves."
+  [g id]
+  (set (get-in (graph/select g {:rev 1 :deltas [{:id id}]} (edges/test-ids g))
+               [:value :selected])))
+
+(defn- edit
+  "Tests selected between two versions of the files."
+  [old new paths]
+  (let [o (analyze old)
+        n (analyze new)
+        {:keys [change]} (git/->change {:old o :new n :paths paths :analysed? clj/source-file?})]
+    (set (get-in (graph/select [o n] change (distinct (mapcat edges/test-ids [o n])))
+                 [:value :selected]))))
+
+(def core-test "test:clojure:a.core-test")
+(def other-test "test:clojure:a.other-test")
+
+(deftest a-changed-function-selects-the-tests-that-reach-it
+  (let [g (analyze base)]
+    (is (edges/valid-graph? g))
+    (is (not (edges/affects-all? g)))
+    (is (= #{core-test} (selected g "clojure:a.core/f")))
+    (is (= #{} (selected g "clojure:a.core/lonely")))))
+
+(deftest a-usage-outside-every-definition-is-kept
+  (let [g (analyze (assoc base "src/a/boot.clj"
+                          "(ns a.boot (:require [a.core :as c]))\n(println (c/lonely))\n"
+                          "test/a/boot_test.clj"
+                          "(ns a.boot-test (:require a.boot [clojure.test :refer [deftest is]]))\n(deftest t (is true))\n"))]
+    (is (= #{"test:clojure:a.boot-test"} (selected g "clojure:a.core/lonely")))))
+
+(deftest a-protocol-call-reaches-every-implementation
+  (let [g (analyze {"src/p/port.clj" "(ns p.port)\n(defprotocol P (go [this]))\n(defn run [x] (go x))\n"
+                    "src/p/impl.clj" "(ns p.impl (:require [p.port :as p]))\n(defn helper [] 1)\n(defrecord R []\n  p/P\n  (go [_] (helper)))\n"
+                    "test/p/port_test.clj" "(ns p.port-test (:require [p.port :as p] [clojure.test :refer [deftest is]]))\n(deftest t (is (p/run nil)))\n"})]
+    (is (= #{"test:clojure:p.port-test"} (selected g "clojure:p.impl/helper")))))
+
+(deftest a-multimethod-call-reaches-every-method
+  (let [g (analyze {"src/m/multi.clj" "(ns m.multi)\n(defmulti area :kind)\n"
+                    "src/m/square.clj" "(ns m.square (:require [m.multi :as m]))\n(defn sq [n] (* n n))\n(defmethod m/area :square [{:keys [n]}] (sq n))\n"
+                    "test/m/multi_test.clj" "(ns m.multi-test (:require [m.multi :as m] [clojure.test :refer [deftest is]]))\n(deftest t (is (m/area {:kind :square :n 2})))\n"})]
+    (is (= #{"test:clojure:m.multi-test"} (selected g "clojure:m.square/sq")))))
+
+(deftest a-macro-user-depends-on-what-the-expansion-uses
+  (let [g (analyze {"src/x/mac.clj" "(ns x.mac)\n(defn work [x] x)\n(defmacro m [x] `(work ~x))\n"
+                    "test/x/mac_test.clj" "(ns x.mac-test (:require [x.mac :as x] [clojure.test :refer [deftest is]]))\n(deftest t (is (x/m 1)))\n"})]
+    (is (= #{"test:clojure:x.mac-test"} (selected g "clojure:x.mac/work")))))
+
+(deftest lookups-by-name
+  (testing "a literal symbol is an edge to its target, not to everything"
+    (let [g (analyze (assoc base "test/a/late_test.clj"
+                            "(ns a.late-test (:require [clojure.test :refer [deftest is]]))\n(deftest t (is ((requiring-resolve 'a.core/lonely))))\n"))]
+      (is (= #{"test:clojure:a.late-test"} (selected g "clojure:a.core/lonely")))
+      (is (= #{core-test} (selected g "clojure:a.core/f")))))
+  (testing "a computed symbol is moved by every change"
+    (let [g (analyze (assoc base "test/a/late_test.clj"
+                            "(ns a.late-test (:require [clojure.test :refer [deftest is]]))\n(defn look [s] (requiring-resolve s))\n(deftest t (is (look (symbol \"a.core\" \"lonely\"))))\n"))]
+      (is (= #{core-test "test:clojure:a.late-test"} (selected g "clojure:a.core/f"))))))
+
+(deftest a-file-that-cannot-be-read-selects-everything
+  (let [g (analyze (assoc base "src/a/broken.clj" "(ns a.broken)\n(defn f [\n"))]
+    (is (edges/affects-all? g))
+    (is (= #{core-test other-test} (selected g "clojure:a.core/lonely")))))
+
+(deftest between-two-revisions
+  (testing "one body changed"
+    (is (= #{core-test}
+           (edit base (update base "src/a/core.clj" #(.replace ^String % "(inc x)" "(+ 1 x)"))
+                 ["src/a/core.clj"]))))
+  (testing "a new definition above the others moves only itself"
+    (is (= ["clojure:a.core/fresh"]
+           (map :id (git/subject-deltas
+                     (analyze base)
+                     (analyze (update base "src/a/core.clj"
+                                      #(.replace ^String % "(defn f " "(defn fresh [] 2)\n\n(defn f "))))))))
+  (testing "a changed top-level call moves the module and the tests that load it"
+    (let [with (fn [n] (assoc base "src/a/core.clj"
+                              (str "(ns a.core)\n(defn f [x] x)\n(println " n ")\n(defn g [x] (f x))\n")))]
+      (is (= #{core-test} (edit (with 1) (with 2) ["src/a/core.clj"])))))
+  (testing "a blank line inside a string is a change"
+    (let [with (fn [s] (assoc base "src/a/core.clj" (str "(ns a.core)\n(defn f [x] " (pr-str s) ")\n(defn g [x] (f x))\n")))
+          raw (fn [s] (update (with "@") "src/a/core.clj" #(.replace ^String % "@" ^String s)))]
+      (is (= #{core-test} (edit (raw "a\n\nb") (raw "a\nb") ["src/a/core.clj"])))))
+  (testing "a deleted function still selects its old test"
+    (is (contains? (edit base (update base "src/a/core.clj" #(.replace ^String % "(defn f [x] (inc x))\n" ""))
+                         ["src/a/core.clj"])
+                   core-test)))
+  (testing "deps.edn selects everything, a readme nothing"
+    (is (= #{core-test other-test} (edit base base ["deps.edn"])))
+    (is (= #{} (edit base base ["README.md"])))))
