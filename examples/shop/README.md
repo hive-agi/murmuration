@@ -1,7 +1,8 @@
 # shop: the first example
 
 An ordinary Clojure project. Nothing in its code or its `deps.edn` knows about
-murmuration, which comes in on the command line. From this directory:
+murmuration, which comes in on the command line. From this directory
+(`cd examples/shop`):
 
     M='{:deps {murmuration/murmuration {:local/root "../.."}}}'
     clojure -Sdeps "$M" -M:test -m murmuration.run --plan     what would run, and why
