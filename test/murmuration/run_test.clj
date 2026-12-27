@@ -4,7 +4,8 @@
             [clojure.java.shell :as shell]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
-            [murmuration.run :as run])
+            [murmuration.run :as run]
+            [murmuration.edges :as edges])
   (:import (java.nio.file Files)
            (java.nio.file.attribute FileAttribute)))
 
@@ -41,6 +42,50 @@
     (git! top "commit" "-q" "-m" "first")
     (write! root edit)
     (run/plan {:root root :since "HEAD" :classpath []})))
+
+(defn- plain-graph
+  "A graph of plain text files: a subject per file, id plain:<path without
+  .txt>; a test file whose text names a source module uses it."
+  [root]
+  (let [root-path (.toPath (io/file root))
+        files (sort (for [d ["src" "test"]
+                          f (file-seq (io/file root d))
+                          :when (.isFile f)]
+                      [(str (.relativize root-path (.toPath f))) (slurp f)]))
+        texts (into {} files)
+        mod (fn [path] (str/replace path #"\.txt$" ""))
+        src (filter #(str/starts-with? (first %) "src/") files)
+        tst (filter #(str/starts-with? (first %) "test/") files)]
+    {:format-version 1
+     :lang "plain"
+     :subjects (vec (for [[path _] files]
+                      (let [m (mod path)
+                            test? (str/starts-with? m "test/")]
+                        {:id (str (when test? "test:") "plain:" m)
+                         :kind (if test? :test :module)
+                         :lang "plain"
+                         :module m
+                         :interface-hash (str "i:" m)
+                         :body-hash (str "b:" (hash (get texts path)))})))
+     :tests (mapv #(str "test:plain:" (mod (first %))) tst)
+     :edges (vec (for [[tp ttext] tst
+                       [sp _] src
+                       :when (str/includes? ttext (mod sp))]
+                   (edges/edge (str "test:plain:" (mod tp))
+                               (str "plain:" (mod sp)) :uses)))}))
+
+(defn- plain-adapter
+  "A tiny adapter whose language is plain text files; it shares nothing with
+  Clojure, so a plan through it shows that plan needs nothing from Clojure."
+  [{:keys [unchanged?]}]
+  {:settings (fn [_root edn] {:aside (or (:aside edn) [])})
+   :dirs (fn [_settings] ["src" "test"])
+   :prepare (fn [_] {})
+   :analyze (fn [{:keys [root]}] (plain-graph root))
+   :source? (fn [p] (str/ends-with? p ".txt"))
+   :unchanged? (or unchanged? (fn [_ _ _ _] false))
+   :test-name (fn [s] (symbol (:module s)))
+   :run-tests (fn [_] true)})
 
 (deftest only-what-the-change-reaches
   (doseq [below ["." "modules/one"]]
@@ -143,3 +188,76 @@
                                      "deps.edn" (str/replace (files "deps.edn") ":v 1" ":v 2")})))))
   (testing "a dependency moves everything"
     (is (= 2 (count (:run (plan-after "." {"deps.edn" (str/replace (files "deps.edn") ":paths" ":deps {x/y {:mvn/version \"1\"}} :paths")})))))))
+
+(deftest a-plan-through-a-fake-adapter-needs-no-clojure
+  (let [root (.toFile (Files/createTempDirectory "murmuration-plain" (make-array FileAttribute 0)))
+        git! (fn [& args]
+               (let [{:keys [exit err]} (apply shell/sh "git" "-C" (str root)
+                                               "-c" "user.name=t" "-c" "user.email=t@example.invalid"
+                                               "-c" "commit.gpgsign=false" args)]
+                 (when-not (zero? exit) (throw (ex-info err {:args args})))))
+        adapter (plain-adapter {})]
+    (write! root {"murmuration.edn" "{:language :plain}"
+                  "src/a.txt" "alpha one"
+                  "src/b.txt" "bravo one"
+                  "test/a_test.txt" "reads src/a"
+                  "test/b_test.txt" "reads src/b"})
+    (git! "init" "-q")
+    (git! "add" ".")
+    (git! "commit" "-q" "-m" "first")
+    (write! root {"src/a.txt" "alpha two"})
+    (let [{:keys [run skip changed]} (run/plan {:root root :since "HEAD" :classpath []
+                                                :adapter adapter})]
+      (is (= '[{:ns test/a_test
+                :why ["test:plain:test/a_test" "plain:src/a"]}]
+             run))
+      (is (= '[test/b_test] skip))
+      (is (= ["src/a.txt"] changed)))))
+
+(defn- exception-of [f]
+  (try (f) nil (catch clojure.lang.ExceptionInfo e e)))
+
+(deftest adapter-for-picks-the-language
+  (let [root (.toFile (Files/createTempDirectory "murmuration-adapters" (make-array FileAttribute 0)))]
+    (testing "deps.edn with no :language means :clojure"
+      (write! root {"deps.edn" "{:paths [\"src\"]}"})
+      (is (= (force (:clojure run/adapters)) (run/adapter-for root))))
+    (testing ":language in murmuration.edn selects that adapter"
+      (write! root {"murmuration.edn" "{:language :plain}"})
+      (let [plain (plain-adapter {})]
+        (with-redefs [run/adapters (assoc run/adapters :plain (delay plain))]
+          (is (identical? plain (run/adapter-for root))))))
+    (testing "neither :language nor deps.edn is one clear line"
+      (let [empty (.toFile (Files/createTempDirectory "murmuration-none" (make-array FileAttribute 0)))
+            e (exception-of #(run/adapter-for empty))]
+        (is (some? e))
+        (is (str/includes? (ex-message e) "cannot tell the language"))))
+    (testing "an unknown language names what is known"
+      (write! root {"murmuration.edn" "{:language :cobol}"})
+      (let [e (exception-of #(run/adapter-for root))]
+        (is (some? e))
+        (is (str/includes? (ex-message e) "no adapter for language :cobol"))
+        (is (str/includes? (ex-message e) ":clojure"))))))
+
+(deftest an-unchanged-check-that-throws-counts-as-changed
+  (let [root (.toFile (Files/createTempDirectory "murmuration-throw" (make-array FileAttribute 0)))
+        git! (fn [& args]
+               (let [{:keys [exit err]} (apply shell/sh "git" "-C" (str root)
+                                               "-c" "user.name=t" "-c" "user.email=t@example.invalid"
+                                               "-c" "commit.gpgsign=false" args)]
+                 (when-not (zero? exit) (throw (ex-info err {:args args})))))
+        adapter (plain-adapter {:unchanged? (fn [_ _ _ _]
+                                              (throw (ex-info "boom" {})))})]
+    (write! root {"murmuration.edn" "{:language :plain}"
+                  "src/a.txt" "alpha one"
+                  "test/a_test.txt" "reads src/a"
+                  "data.cfg" "n1"})
+    (git! "init" "-q")
+    (git! "add" ".")
+    (git! "commit" "-q" "-m" "first")
+    (write! root {"data.cfg" "n2"})
+    (testing "a file the adapter's unchanged? cannot judge moves everything"
+      (let [{:keys [all? because]} (run/plan {:root root :since "HEAD" :classpath []
+                                              :adapter adapter})]
+        (is (some? all?))
+        (is (= ["data.cfg"] because))))))
