@@ -1,0 +1,139 @@
+(ns murmuration.malli-test
+  "Malli function schemas as interface text: a schema change moves the
+  definition's interface and selects its dependents; a body change under an
+  unchanged schema still selects every test that runs the body. A schema that
+  cannot be read statically selects more, never less."
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [murmuration.adapter.clojure :as clj]
+            [murmuration.adapter.git :as git]
+            [murmuration.edges :as edges]
+            [murmuration.graph :as graph])
+  (:import (java.nio.file Files)
+           (java.nio.file.attribute FileAttribute)))
+
+(defn- temp-dir []
+  (.toFile (Files/createTempDirectory "murmuration-malli" (make-array FileAttribute 0))))
+
+(defn- analyze [files]
+  (let [root (temp-dir)]
+    (doseq [[path text] files
+            :let [f (io/file root path)]]
+      (io/make-parents f)
+      (spit f text))
+    (clj/analyze {:root root :paths ["src"] :test-paths ["test"]})))
+
+(defn- subject-of [g id]
+  (first (filter #(= id (:id %)) (:subjects g))))
+
+(defn- selected [old new paths]
+  (let [{:keys [change]} (git/->change {:old old :new new :paths paths
+                                        :analysed? clj/source-file?})]
+    (set (get-in (graph/select [old new] change
+                               (distinct (mapcat edges/test-ids [old new])))
+                 [:value :selected]))))
+
+(def base
+  {"src/a/schema.clj"
+   "(ns a.schema)\n\n(def Item\n  [:map\n   [:x :int]])\n"
+   "src/a/core.clj"
+   "(ns a.core\n  (:require [malli.core :as m]\n            [a.schema :as s]))\n\n(defn ^{:malli/schema '[:=> [:cat s/Item] [:maybe :int]]}\n  f\n  [x]\n  (:x x))\n\n(defn g [x] (f x))\n\n(defn u [x] (inc x))\n"
+   "src/a/reg.clj"
+   "(ns a.reg\n  (:require [malli.core :as m]\n            [a.core :as c]))\n\n(defn h [x] (c/g x))\n\n(m/=> h [:=> [:cat :int] :int])\n"
+   "test/a/core_test.clj"
+   "(ns a.core-test (:require [a.core :as c] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (c/f {:x 1}))))\n"
+   "test/a/g_test.clj"
+   "(ns a.g-test (:require [a.core :as c] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (c/g {:x 1}))))\n"
+   "test/a/reg_test.clj"
+   "(ns a.reg-test (:require [a.reg :as r] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (r/h {:x 1}))))\n"
+   "test/a/u_test.clj"
+   "(ns a.u-test (:require [a.core :as c] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (c/u 1))))\n"})
+
+(deftest a-body-change-under-an-unchanged-schema-selects-the-body-tests
+  (let [old (analyze base)
+        new (analyze (update base "src/a/core.clj"
+                             #(str/replace % "(:x x)" "(get x :x)")))
+        id "clojure:a.core/f"
+        o (subject-of old id)
+        n (subject-of new id)]
+    (testing "the schema is the same, the body moved"
+      (is (some? o))
+      (is (= (:interface-hash o) (:interface-hash n)))
+      (is (not= (:body-hash o) (:body-hash n))))
+    (testing "every test that runs the body directly or through callers is selected"
+      (is (= #{"test:clojure:a.core-test"
+               "test:clojure:a.g-test"
+               "test:clojure:a.reg-test"}
+             (selected old new ["src/a/core.clj"]))))))
+
+(deftest a-changed-arrow-schema-moves-the-interface-and-selects-the-dependents
+  (let [old (analyze base)
+        new (analyze (update base "src/a/reg.clj"
+                             #(str/replace % "[:=> [:cat :int] :int]"
+                                           "[:=> [:cat :int :int] :int]")))
+        id "clojure:a.reg/h"
+        o (subject-of old id)
+        n (subject-of new id)]
+    (testing "the interface moves and the body does not"
+      (is (some? o))
+      (is (not= (:interface-hash o) (:interface-hash n)))
+      (is (= (:body-hash o) (:body-hash n))))
+    (testing "the m/=> form is not module text: the module body did not move"
+      (is (= (:body-hash (subject-of old "clojure:a.reg"))
+             (:body-hash (subject-of new "clojure:a.reg")))))
+    (testing "only the dependents of h are selected"
+      (is (= #{"test:clojure:a.reg-test"}
+             (selected old new ["src/a/reg.clj"]))))))
+
+(deftest a-changed-metadata-schema-moves-the-interface
+  (let [old (analyze base)
+        new (analyze (update base "src/a/core.clj"
+                             #(str/replace % "[:maybe :int]" "[:maybe :nat-int]")))
+        id "clojure:a.core/f"]
+    (testing "the schema is in the interface and moves it"
+      (is (not= (:interface-hash (subject-of old id))
+                (:interface-hash (subject-of new id)))))
+    (testing "the dependents are selected"
+      (is (= #{"test:clojure:a.core-test"
+               "test:clojure:a.g-test"
+               "test:clojure:a.reg-test"}
+             (selected old new ["src/a/core.clj"]))))))
+
+(deftest a-schema-referenced-in-a-function-schema-is-reached
+  (let [old (analyze base)
+        new (analyze (update base "src/a/schema.clj"
+                             #(str/replace % "[:x :int]" "[:x [:int {:min 0}]]")))]
+    (testing "changing the referenced schema reaches the definitions whose schema names it"
+      (is (contains? (selected old new ["src/a/schema.clj"])
+                     "test:clojure:a.reg-test"))
+      (is (contains? (selected old new ["src/a/schema.clj"])
+                     "test:clojure:a.core-test"))
+      (is (not (contains? (selected old new ["src/a/schema.clj"])
+                          "test:clojure:a.u-test"))))))
+
+(deftest an-unreadable-arrow-schema-selects-more-never-less
+  (let [files (assoc base
+                     "src/a/reg.clj"
+                     "(ns a.reg\n  (:require [malli.core :as m]\n            [a.core :as c]))\n\n(defn h [x] (c/g x))\n\n(m/=> h (make-schema :h))\n")
+        g (analyze files)
+        h-id "clojure:a.reg/h"]
+    (testing "the definition is an unresolved lookup, moved by every change"
+      (is (some #(and (= h-id (:from %)) (= "*" (:to %)) (:confidence %)) (:edges g))))
+    (testing "a change to an unrelated definition still selects the tests of h"
+      (let [new (analyze (update files "src/a/core.clj"
+                                 #(str/replace % "(inc x)" "(+ 1 x)")))
+            sel (selected g new ["src/a/core.clj"])]
+        (is (contains? sel "test:clojure:a.u-test"))
+        (is (contains? sel "test:clojure:a.reg-test"))))))
+
+(deftest an-unreadable-metadata-schema-selects-more-never-less
+  (let [files (assoc base
+                     "src/a/core.clj"
+                     "(ns a.core\n  (:require [malli.core :as m]\n            [a.schema :as s]))\n\n(defn ^{:malli/schema (make-schema :f)}\n  f\n  [x]\n  (:x x))\n\n(defn g [x] (f x))\n\n(defn u [x] (inc x))\n")
+        g (analyze files)
+        f-id "clojure:a.core/f"]
+    (is (some #(and (= f-id (:from %)) (= "*" (:to %))) (:edges g)))
+    (let [new (analyze (update files "src/a/core.clj"
+                               #(str/replace % "(inc x)" "(+ 1 x)")))]
+      (is (contains? (selected g new ["src/a/core.clj"]) "test:clojure:a.core-test")))))

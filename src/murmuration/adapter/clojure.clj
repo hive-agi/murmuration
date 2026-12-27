@@ -28,7 +28,8 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [murmuration.edges :as edges]
-            [murmuration.subject :as subject])
+            [murmuration.subject :as subject]
+            [murmuration.adapter.malli :as malli])
   (:import (java.util StringTokenizer)))
 
 (def lang "clojure")
@@ -242,22 +243,59 @@
 (defn- interface-text [d]
   (pr-str [(sort (:fixed-arities d)) (:varargs-min-arity d) (boolean (:macro d))]))
 
-(defn- module-subject [lines texts definitions-by-file [ns-name ds]]
+(defn- schema-index
+  "The malli adapter's by-def map, keyed by definition id, refs as definition
+  ids."
+  [malli-out]
+  (update-vals (:by-def malli-out)
+               (fn [{:keys [schema-texts unreadable? refs]}]
+                 {:schema-texts schema-texts
+                  :unreadable? (boolean unreadable?)
+                  :refs (set (map (fn [[n v]] (definition-id (str n) (str v))) refs))})))
+
+(defn- closure-texts
+  "The text of every definition a schema's references reach, the references
+  included: a schema naming a plain definition stands for what that
+  definition says, transitively. Cycles stop at the first visit."
+  [refs-by-def def-texts start-refs]
+  (loop [queue (vec start-refs) seen #{} acc {}]
+    (if-let [k (peek queue)]
+      (if (contains? seen k)
+        (recur (pop queue) seen acc)
+        (recur (into (pop queue) (remove seen (get refs-by-def k)))
+               (conj seen k)
+               (assoc acc k (get def-texts k ""))))
+      acc)))
+
+(defn- definition-interface [ds schema-info closure]
+  (let [arities (vec (distinct (map interface-text ds)))]
+    (if schema-info
+      (pr-str (conj arities
+                    (cond-> {:schemas (vec (sort (distinct (:schema-texts schema-info))))}
+                      (seq closure) (assoc :referenced (vec (sort-by first closure)))
+                      (:unreadable? schema-info) (assoc :unreadable? true))))
+      (pr-str arities))))
+
+(defn- module-subject [lines texts definitions-by-file extra-spans [ns-name ds]]
   (let [files (sort (distinct (map :filename ds)))]
     (subject/make
      {:id (module-id ns-name) :kind :module :lang lang :module (str ns-name)
       :file (first files)
-      :body (pr-str (mapv #(outside (lines %) (texts %) (definitions-by-file %)) files))})))
+      :body (pr-str (mapv #(outside (lines %) (texts %)
+                                    (concat (definitions-by-file %) (get extra-spans %)))
+                          files))})))
 
-(defn- definition-subject [lines texts [id ds]]
-  (let [d (first ds)]
+(defn- definition-subject [lines texts [id ds] schema-by-id closure-of]
+  (let [d (first ds)
+        s (get schema-by-id id)
+        refs (when s (closure-of (:refs s)))]
     (subject/make
      {:id id :lang lang :module (str (:ns d)) :name (str (:name d)) :file (:filename d)
       :kind (if (or (:protocol-name d)
                     (contains? #{"defprotocol" "defmulti"} (name (:defined-by d))))
               :dispatch
               :definition)
-      :interface (pr-str (vec (distinct (map interface-text ds))))
+      :interface (definition-interface ds s refs)
       :body (pr-str (vec (distinct (map #(cut (lines (:filename %)) (texts (:filename %)) %)
                                         ds))))})))
 
@@ -286,12 +324,36 @@
         lines (update-vals texts offsets)
         silent (remove (set (map :filename namespaces)) (keys texts))
         tests (distinct (map :name (filter (comp test-file? :filename) namespaces)))
-        test-module? (set tests)]
+        test-module? (set tests)
+        ;; malli function schemas: interface text, not module text
+        definition-set (set (for [d definitions]
+                              [(:ns d) (symbol (str (:name d)))]))
+        malli-schemas (malli/schemas {:analysis analysis :texts texts
+                                      :definitions definition-set})
+        schema-by-id (into {}
+                           (map (fn [[[n v] info]]
+                                  [(definition-id (str n) (str v))
+                                   (update info :refs
+                                           #(set (map (fn [[ns-s name-s]]
+                                                        (definition-id (str ns-s) (str name-s)))
+                                                      %)))]))
+                           (:by-def malli-schemas))
+        def-texts (into {} (for [[id ds] by-id]
+                             [id (pr-str (vec (distinct
+                                               (map #(cut (lines (:filename %)) (texts (:filename %)) %)
+                                                    ds))))]))
+        refs-by-id (update-vals schema-by-id :refs)
+        closure-of (fn [refs] (closure-texts refs-by-id def-texts refs))
+        schema-spans-by-file (group-by :filename (filter :known? (:forms malli-schemas)))
+        unresolved-schema-edges (for [id (keys schema-by-id)
+                                      :when (:unreadable? (schema-by-id id))]
+                                  (edges/unresolved-edge id))]
     (edges/graph
      {:lang lang
-      :subjects (concat (map #(module-subject lines texts (group-by :filename definitions) %)
+      :subjects (concat (map #(module-subject lines texts (group-by :filename definitions)
+                                               schema-spans-by-file %)
                              (group-by :name namespaces))
-                        (map #(definition-subject lines texts %) by-id)
+                        (map #(definition-subject lines texts % schema-by-id closure-of) by-id)
                         (map test-subject tests))
       :tests (map test-id tests)
       :unresolved (sort (distinct (concat unresolved silent)))
@@ -299,6 +361,7 @@
       :edges
       (distinct
        (concat
+        unresolved-schema-edges
         (for [d definitions]
           (edges/edge (definition-id (:ns d) (:name d)) (module-id (:ns d)) :requires))
         (for [u (:namespace-usages analysis)
@@ -345,7 +408,7 @@
 
 (def ^:private kondo-config
   {:output {:canonical-paths true
-            :analysis {:var-definitions true
+            :analysis {:var-definitions {:meta true}
                        :var-usages true
                        :namespace-definitions true
                        :namespace-usages true
