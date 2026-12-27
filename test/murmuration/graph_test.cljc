@@ -226,12 +226,12 @@
                     {"t1" ["t1" "m1" "m3"]})]
         (is (= #{"t1-test"}
                (selected gr2 {:rev 1 :deltas [(d-body "lib")]} ["t1-test"])))))
-    (testing "the test's own module outside its bound makes it unreachable"
+    (testing "a module is always inside its own bound, also when the vector does not list it"
       (let [gr-narrow (gb [["app" "m3"] ["lib" "m1"] ["t1-test" "t1"]]
                           [["t1-test" "app" :uses :body]
                            ["app" "lib" :uses :body]]
                           {"t1" ["m1" "m3"]})]
-        (is (= #{} (selected gr-narrow {:rev 1 :deltas [(d-body "lib")]} ["t1-test"])))))
+        (is (= #{"t1-test"} (selected gr-narrow {:rev 1 :deltas [(d-body "lib")]} ["t1-test"])))))
     (testing "a delta on a module outside the bound does not move the test"
       (let [gr3 (gb [["app" "m3"] ["lib" "m1"] ["t1-test" "t1"]]
                     [["t1-test" "app" :uses :body]
