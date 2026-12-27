@@ -202,6 +202,7 @@ func analyze(dir string, tags []string) (*Graph, error) {
 	}
 	a.implementsEdges()
 	a.packageEdges()
+	a.testMainEdges()
 	a.usesEdges(paths)
 	return a.graph(), nil
 }

@@ -1,6 +1,9 @@
 package main
 
-import "sort"
+import (
+	"sort"
+	"strings"
+)
 
 // packageEdges: a package variable with an initializer, a constant and init()
 // belong to the package they are declared in. A change to any of them moves
@@ -15,4 +18,13 @@ func (a *analyzer) packageEdges() {
 			a.addEdge(edge(modID, id, "uses"))
 		}
 	}
+}
+
+// testPackage is the package a test id names: "test:go:<pkg>.<Name>" -> <pkg>.
+func testPackage(id string) string {
+	s := strings.TrimPrefix(id, "test:go:")
+	if i := strings.LastIndex(s, "."); i >= 0 {
+		return s[:i]
+	}
+	return s
 }

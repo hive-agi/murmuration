@@ -307,6 +307,32 @@ func TestRulePackageVariablesAndInit(t *testing.T) {
 	}
 }
 
+func TestRuleTestMain(t *testing.T) {
+	// TestMain and what it calls move every test of its package, and only
+	// that package: report_test has TestMain, which calls setup
+	base := copyFixture(t)
+	g := mustAnalyze(t, base)
+	if !hasSubject(g, "go:shop-go/report_test.TestMain") {
+		t.Fatalf("TestMain is not a subject")
+	}
+	reportTests := map[string]bool{
+		"test:go:shop-go/report_test.TestRender":          true,
+		"test:go:shop-go/report_test.TestTemplateEmbed":   true,
+		"test:go:shop-go/report_test.TestReceiptLiteral":  true,
+		"test:go:shop-go/report_test.TestReceiptComputed": true,
+	}
+	// a change of what TestMain calls moves every test of the package
+	got := reachAfterEdit(t, "report/report_test.go", "_ = report.Template", "_ = report.Template\n\t_ = 0")
+	if !sameSet(got, reportTests) {
+		t.Errorf("setup() selects %v", keys(got))
+	}
+	// a change of TestMain itself moves every test of the package
+	got = reachAfterEdit(t, "report/report_test.go", "os.Exit(m.Run())", "os.Exit(m.Run() + 0)")
+	if !sameSet(got, reportTests) {
+		t.Errorf("TestMain selects %v", keys(got))
+	}
+}
+
 func TestGraphHasSubjectsCallsAndTests(t *testing.T) {
 	dir := copyFixture(t)
 	g := mustAnalyze(t, dir)
