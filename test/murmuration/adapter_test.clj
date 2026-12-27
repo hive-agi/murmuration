@@ -463,3 +463,21 @@
       (is (contains? (uncertain-owners g) "clojure:a.walk-test/t"))
       (is (= #{"test:clojure:a.walk-test" "test:clojure:a.other-test"}
              (selected g "clojure:a.other/elsewhere"))))))
+
+(deftest a-file-named-relative-to-a-source-directory-counts
+  (testing "the predicate also takes the source dirs: a file below one counts, a directory does not"
+    (let [p (clj/path-predicate "." ["src"] ["test"])]
+      (is (true? (p "murmuration/adapter/clojure.clj")) "a file below src/")
+      (is (true? (p "murmuration/adapter_test.clj")) "a file below test/")
+      (is (false? (p "murmuration/adapter/not_a_file.clj")) "a name that exists nowhere")
+      (is (false? (p "murmuration")) "a directory counts only relative to the root")
+      (is (true? (p "src/murmuration")) "a directory relative to the root")
+      (is (true? (p ".")) "the root itself")))
+  (testing "end to end: a test naming a file below a source dir is uncertain"
+    (let [g (analyze {"src/a/walk.clj" "(ns a.walk)\n(defn walk [opts] opts)\n"
+                      "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                      "test/a/walk_test.clj" "(ns a.walk-test (:require [a.walk :as w] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (w/walk \"a/walk.clj\"))))\n"
+                      "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"})]
+      (is (contains? (uncertain-owners g) "clojure:a.walk-test/t"))
+      (is (= #{"test:clojure:a.walk-test" "test:clojure:a.other-test"}
+             (selected g "clojure:a.other/elsewhere"))))))

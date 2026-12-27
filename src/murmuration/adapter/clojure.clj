@@ -618,21 +618,35 @@
      (into {} rows)]))
 
 (defn path-predicate
-  "A predicate on a string: does the string, taken relative to `root`, name an
-  existing file or directory inside `root`? `root` may be relative (the command
-  line passes \".\"). Empty and blank strings are false, as is an absolute
-  path outside the root and a path that leaves it with \"..\". A string that
-  names the root itself (\".\" or \"./\") is true. Never throws."
-  [root]
-  (let [root-path (.normalize (.toAbsolutePath (.toPath (io/file root))))]
-    (fn [s]
-      (try
-        (and (string? s)
-             (not (str/blank? s))
-             (let [p (.normalize (.resolve root-path ^String s))]
-               (and (.startsWith p root-path)
-                    (.exists (.toFile p)))))
-        (catch Exception _ false)))))
+  "A predicate on a string: does the string name a path of the project? True
+  when, taken relative to `root`, it is an existing file or directory inside
+  `root`, or when it is an existing FILE below one of the source directories
+  `paths` and `test-paths` (a file named relative to a source directory).
+  A directory counts only relative to the root. `root` may be relative (the
+  command line passes \".\"). Empty and blank strings are false, as is an
+  absolute path outside the root and a path that leaves it with \"..\". A
+  string that names the root itself (\".\" or \"./\") is true. Never throws."
+  ([root] (path-predicate root nil nil))
+  ([root paths test-paths]
+   (let [root-path (.normalize (.toAbsolutePath (.toPath (io/file root))))
+         dirs (for [d (concat paths test-paths)
+                    :let [p (.normalize (.resolve root-path ^String d))]
+                    :when (.isDirectory (.toFile p))]
+                p)]
+     (fn [s]
+       (try
+         (boolean
+          (and (string? s)
+               (not (str/blank? s))
+               (let [p (.normalize (.resolve root-path ^String s))]
+                 (or (and (.startsWith p root-path)
+                          (.exists (.toFile p)))
+                     (some (fn [d]
+                             (let [q (.normalize (.resolve d ^String s))]
+                               (and (.startsWith q d)
+                                    (.isFile (.toFile q)))))
+                           dirs)))))
+         (catch Exception _ false))))))
 
 (defn analyze
   "Analyse the source files under `paths` and `test-paths` of the checkout
@@ -674,7 +688,7 @@
                   :test-file? (fn [f] (boolean (some #(str/starts-with? f (str % "/")) test-paths)))
                   :unresolved (for [f findings :when (= :syntax (:type f))] (rel (orig (:filename f))))
                   :findings (map rename findings)
-                  :path? (path-predicate root)
+                  :path? (path-predicate root paths test-paths)
                   :source-tool {:name "clj-kondo"}}))
       (finally
         (delete-tree dir)))))
