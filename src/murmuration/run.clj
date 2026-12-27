@@ -65,9 +65,12 @@
   "What the difference between `since` and the working tree in `root` selects.
     :classpath  entries of the test run; its dependencies that call back into
                 the project are read from there
+    :tree       optional git tree id of the working tree; when given, what
+                changed is the diff between `since` and this tree (`since` may
+                itself be a tree id), not between `since` and the files
   Returns {:run [{:ns symbol :why [ids]}] :skip [symbols] :all? reason-or-nil
   :because [paths] :changed [paths]}."
-  [{:keys [root since classpath]}]
+  [{:keys [root since classpath tree]}]
   (let [{:keys [paths test-paths] :as settings} (settings root)
         dir (temp-dir)]
     (try
@@ -84,7 +87,9 @@
             _ (git/export! root since old-root)
             _ (doseq [d dirs] (.mkdirs (io/file old-root d)))
             graphs [(graph-of old-root) (graph-of root)]
-            changed (git/changed-paths root since)
+            changed (if tree
+                      (git/changed-paths root since tree)
+                      (git/changed-paths root since))
             {:keys [change unknown]}
             (git/->change {:old (first graphs) :new (second graphs) :paths changed
                            :analysed? (fn [p] (and (clj/source-file? p) (some #(below? p %) dirs)))
