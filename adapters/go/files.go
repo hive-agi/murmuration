@@ -255,23 +255,42 @@ func (a *analyzer) addFileSubject(rel string) bool {
 	if a.fileSubjects[rel] {
 		return true
 	}
+	body, ok := a.readFileBody(rel)
+	if !ok {
+		return false
+	}
+	a.addFileSubjectBody(rel, body)
+	return true
+}
+
+// readFileBody answers the SHA-256 hex of a file's bytes, or false when the
+// file is absent, a directory, or cannot be read.
+func (a *analyzer) readFileBody(rel string) (string, bool) {
 	abs := filepath.Join(a.root, filepath.FromSlash(rel))
 	info, err := os.Stat(abs)
 	if err != nil || info.IsDir() {
-		return false
+		return "", false
 	}
 	data, err := os.ReadFile(abs)
 	if err != nil {
-		return false
+		return "", false
 	}
 	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), true
+}
+
+// addFileSubjectBody records a file subject with a body already read by
+// readFileBody.
+func (a *analyzer) addFileSubjectBody(rel, body string) {
+	if a.fileSubjects[rel] {
+		return
+	}
 	a.fileSubjects[rel] = true
 	a.subjects = append(a.subjects, Subject{
 		ID: "file:" + rel, Kind: "file", Lang: lang, File: rel,
-		Interface: "", Body: hex.EncodeToString(sum[:]),
+		Interface: "", Body: body,
 	})
 	a.subjectIDs["file:"+rel] = true
-	return true
 }
 
 // embedEdges: a go:embed variable reads the files its patterns name; a pattern
