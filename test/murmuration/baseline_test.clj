@@ -11,6 +11,7 @@
 
 (defn- git! [root & args]
   (let [{:keys [exit err]} (apply shell/sh "git" "-C" (str root)
+                                  "-c" "user.name=t" "-c" "user.email=t@example.invalid"
                                   "-c" "commit.gpgsign=false" args)]
     (when-not (zero? exit) (throw (ex-info err {:args args})))))
 
