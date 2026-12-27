@@ -1,0 +1,98 @@
+(ns murmuration.adapter.clojure-project
+  "The Clojure project adapter: what murmuration.run needs to know about a
+  project whose build is deps.edn and whose tests run with clojure.test.
+
+  `adapter` is the map of functions murmuration.run calls:
+    :settings   the deps.edn part of the settings, with the :aside of
+                murmuration.edn
+    :dirs       the directories the graph covers, relative to root
+    :prepare    the classpath dependencies that call back into the project,
+                exported once under a temporary directory
+    :analyze    clj-kondo's graph of one checkout
+    :source?    a source file of the graph
+    :unchanged? a changed deps.edn that says the same as the committed one
+    :test-name  the namespace symbol of a test subject
+    :run-tests  require and run the test namespaces with clojure.test"
+  (:require [clojure.edn :as edn]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
+            [clojure.test :as test]
+            [murmuration.adapter.classpath :as classpath]
+            [murmuration.adapter.clojure :as clj]
+            [murmuration.adapter.git :as git]))
+
+(defn- file-edn
+  "The EDN content of `file` under `root`, or nil when there is none.
+  (murmuration is a library with no hive-di dependency, so it reads its own.)"
+  [root file]
+  (let [f (io/file root file)]
+    (when (.isFile f) (edn/read-string (slurp f)))))
+
+(defn- below? [path dir] (str/starts-with? path (str dir "/")))
+
+(defn- settings
+  "Where the source and the tests of the Clojure project in `root` are. `edn`
+  is the content of murmuration.edn, or nil when there is none."
+  [root edn]
+  (let [{:keys [aliases aside]} edn
+        aliases (or aliases [:test])
+        deps (file-edn root "deps.edn")]
+    {:aliases aliases
+     :aside (or aside [])
+     :paths (vec (filter string? (or (:paths deps) ["src"])))
+     :test-paths (vec (distinct (filter string? (mapcat #(get-in deps [:aliases % :extra-paths])
+                                                        aliases))))}))
+
+(defn- dirs [{:keys [paths test-paths]}] (concat paths test-paths))
+
+(defn- prepare
+  "Export under `dir` the classpath dependencies that call back into the
+  project, the ones whose source the graph needs. `classpath` is the classpath
+  of the test run; entries at or below `root` belong to the project."
+  [{:keys [root settings classpath dir]}]
+  (let [here (.getCanonicalPath (io/file root))
+        entries (remove #(or (= % here) (below? % here))
+                        (map #(.getCanonicalPath (io/file %)) classpath))
+        modules (set (map classpath/path->ns
+                          (keys (classpath/sources (map #(io/file root %) (dirs settings))))))]
+    {:outside (classpath/export! (classpath/callbacks (classpath/sources entries) modules)
+                                 (doto (io/file dir "outside") .mkdirs))}))
+
+(defn- analyze
+  [{:keys [root settings context]}]
+  (clj/analyze {:root root
+                :paths (:paths settings)
+                :test-paths (:test-paths settings)
+                :outside (:outside context)}))
+
+(defn- source? [path] (clj/source-file? path))
+
+(defn- unchanged?
+  "A changed deps.edn that says the same to a run with the project's test
+  aliases as the one committed at `since`."
+  [root since settings path]
+  (and (= "deps.edn" path)
+       (try (clj/same-basis? (git/git root "show" (str since ":./deps.edn"))
+                             (slurp (io/file root "deps.edn"))
+                             (:aliases settings))
+            (catch Exception _ false))))
+
+(defn- test-name [subject] (symbol (:module subject)))
+
+(defn- run-tests
+  "Require and run the test namespaces `names` with clojure.test. True when
+  every one passed."
+  [names]
+  (apply require names)
+  (test/successful? (apply test/run-tests names)))
+
+(def adapter
+  "The Clojure project adapter murmuration.run calls."
+  {:settings settings
+   :dirs dirs
+   :prepare prepare
+   :analyze analyze
+   :source? source?
+   :unchanged? unchanged?
+   :test-name test-name
+   :run-tests run-tests})
