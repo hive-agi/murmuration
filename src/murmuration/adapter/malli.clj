@@ -125,23 +125,29 @@
 (defn- resolved? [u]
   (and (:to u) (not= :clj-kondo/unknown-namespace (:to u))))
 
-(def ^:private core-publics
-  "The public vars of clojure.core, by name."
-  (set (keys (ns-publics 'clojure.core))))
+(def ^:private malli-predicates
+  "The symbols malli.core/predicate-schemas of malli 0.20.4 registers on every
+  platform: the clojure.core predicates a quoted schema may name."
+  '#{any? some? number? integer? int? pos-int? neg-int? nat-int? pos? neg?
+     float? double? boolean? string? ident? simple-ident? qualified-ident?
+     keyword? simple-keyword? qualified-keyword? symbol? simple-symbol?
+     qualified-symbol? uuid? uri? inst? seqable? indexed? map? vector? list?
+     seq? char? set? nil? false? true? zero? coll? associative? sequential?
+     ifn? fn? empty?})
 
 (defn- accounted-for?
   "Does every symbol of this schema stand for a reference clj-kondo resolved?
   `tokens` are the symbols as written at those references. One that is not
   among them could mean anything, so the schema is not readable. In a quoted
   schema a symbol is data: malli looks it up in its registry, not in the
-  namespace, so an unqualified public name of clojure.core that the schema's
-  own namespace does not define is accounted for too."
+  namespace, so an unqualified name of a malli predicate that the schema's own
+  namespace does not define is accounted for too."
   [tokens schema quoted? schema-ns defs]
   (every? (fn [s]
             (or (contains? tokens (str s))
                 (and quoted?
                      (nil? (namespace s))
-                     (contains? core-publics s)
+                     (contains? malli-predicates s)
                      (not (contains? defs [(symbol (str schema-ns)) s])))))
           (symbols-in schema)))
 

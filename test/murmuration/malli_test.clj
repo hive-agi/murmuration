@@ -374,3 +374,21 @@
         g (analyze files)
         f-id "clojure:a.core/f"]
     (is (some #(and (= f-id (:from %)) (= "*" (:to %))) (:edges g)))))
+
+(deftest a-quoted-core-name-malli-has-no-predicate-for-stays-unreadable
+  (testing "metadata"
+    (let [files (assoc base
+                       "src/a/core.clj"
+                       "(ns a.core\n  (:require [malli.core :as m]\n            [a.schema :as s]))\n\n(defn ^{:malli/schema '[:=> [:cat s/Item] assoc]}\n  f\n  [x]\n  (:x x))\n\n(defn g [x] (f x))\n\n(defn u [x] (inc x))\n")
+          g (analyze files)
+          f-id "clojure:a.core/f"]
+      (is (some #(and (= f-id (:from %)) (= "*" (:to %))) (:edges g))
+          "assoc is not a malli predicate: the quoted schema is unreadable")))
+  (testing "arrow"
+    (let [files (assoc base
+                       "src/a/reg.clj"
+                       "(ns a.reg\n  (:require [malli.core :as m]\n            [a.core :as c]))\n\n(defn h [x] (c/g x))\n\n(m/=> h '[:=> [:cat assoc] :int])\n")
+          g (analyze files)
+          h-id "clojure:a.reg/h"]
+      (is (some #(and (= h-id (:from %)) (= "*" (:to %))) (:edges g))
+          "assoc is not a malli predicate: the quoted schema is unreadable"))))
