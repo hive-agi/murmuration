@@ -177,6 +177,14 @@ func (a *analyzer) chdirBinaries(paths []string) map[string]bool {
 			}
 		}
 	}
+	// a test binary without a bounds key (R23) cannot be told which packages
+	// it holds, and any package of the module uses Chdir: mark it too (S11)
+	for _, path := range paths {
+		base := testBinary(path)
+		if _, ok := a.bounds[base+".test"]; !ok {
+			out[base] = true
+		}
+	}
 	return out
 }
 
