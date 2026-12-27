@@ -939,6 +939,111 @@ func TestSharedLabel(t *testing.T) {
 	}
 }
 
+// TestRuleReaderUse: a reader function is followed by use, not by call. Only a
+// direct call with a literal path, in a _test.go file, gives a file edge. A
+// reader used as a value, as an argument or through a dot import is an
+// uncertain lookup of its owner, and so is a literal read from a non-test
+// file, whose relative path resolves in the directory of the test that runs.
+func TestRuleReaderUse(t *testing.T) {
+	setup := func(dir string) {
+		write(t, dir, "report/load.go", `package report
+
+import (
+	"os"
+	"testing"
+)
+
+// LoadTemplate reads a file at run time.
+func LoadTemplate() ([]byte, error) {
+	return os.ReadFile("testdata/receipt.txt")
+}
+
+var _ = testing.Short
+`)
+		write(t, dir, "report/use_test.go", `package report_test
+
+import (
+	"os"
+	"testing"
+)
+
+var reader = os.ReadFile
+
+func TestIndirectRead(t *testing.T) {
+	if _, err := reader("testdata/receipt.txt"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReaderValue(t *testing.T) {
+	if reader == nil {
+		t.Fatal("nil reader")
+	}
+}
+`)
+	}
+	dir := copyFixture(t)
+	setup(dir)
+	g := mustAnalyze(t, dir)
+	if !hasEdge(g, "go:shop-go/report.LoadTemplate", "*", "names-at-run-time") {
+		t.Errorf("a literal read from a non-test file is not an uncertain lookup")
+	}
+	for _, e := range g.Edges {
+		if e.From == "go:shop-go/report.LoadTemplate" && e.Kind == "reads-resource" {
+			t.Errorf("a non-test file gave a file edge: %s -> %s", e.From, e.To)
+		}
+	}
+	// the reader in the package variable is an uncertain lookup of the package,
+	// so every test of the binary reaches "*" through it
+	for _, id := range []string{
+		"test:go:shop-go/report_test.TestIndirectRead",
+		"test:go:shop-go/report_test.TestReaderValue",
+	} {
+		if !testReaches(g, id, "*") {
+			t.Errorf("%s does not reach * through a reader held in a variable", id)
+		}
+	}
+	// a direct call with a literal path in a _test.go file keeps its file edge
+	if !testReaches(g, "test:go:shop-go/report_test.TestReceiptLiteral", "file:report/testdata/receipt.txt") {
+		t.Errorf("a direct literal call in a test file lost its file edge")
+	}
+}
+
+// TestRuleChdirMakesEveryLiteralReadUncertain: a package or its external test
+// package that changes the working directory changes where every literal path
+// of the binary resolves, so every literal read of both is uncertain.
+func TestRuleChdirMakesEveryLiteralReadUncertain(t *testing.T) {
+	setup := func(dir string) {
+		write(t, dir, "report/chdir_test.go", `package report_test
+
+import (
+	"os"
+	"testing"
+)
+
+func TestChdir(t *testing.T) {
+	if err := os.Chdir("testdata"); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir("..")
+}
+`)
+	}
+	dir := copyFixture(t)
+	setup(dir)
+	g := mustAnalyze(t, dir)
+	if !hasEdge(g, "test:go:shop-go/report_test.TestReceiptLiteral", "*", "names-at-run-time") {
+		t.Errorf("a literal read is not uncertain in a binary that calls os.Chdir")
+	}
+	if hasEdge(g, "test:go:shop-go/report_test.TestReceiptLiteral", "file:report/testdata/receipt.txt", "reads-resource") {
+		t.Errorf("a literal read gave a file edge in a binary that calls os.Chdir")
+	}
+	// the chdir does not reach another binary
+	if hasEdge(g, "test:go:shop-go/cart.TestTotal", "*", "names-at-run-time") {
+		t.Errorf("os.Chdir in report_test made cart uncertain")
+	}
+}
+
 func TestGraphHasSubjectsCallsAndTests(t *testing.T) {
 	dir := copyFixture(t)
 	g := mustAnalyze(t, dir)

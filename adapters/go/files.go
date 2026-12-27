@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-
-	"golang.org/x/tools/go/packages"
 )
 
 // fileReaders are the standard library functions that read a named file or a
@@ -50,55 +48,108 @@ var sourceParsers = map[string]bool{
 	"go/ast":      true,
 }
 
-// fileReadEdges records the files a call reads, and the calls whose target is
-// uncertain.
+// fileReadEdges follows every reader function by use, not only by call: a
+// reader used as a value, as an argument, through a dot import or in any
+// other form names files the source does not bound, so its owner is an
+// uncertain lookup. Only a direct call with a literal path, whose owner is in
+// a _test.go file, gives a file edge: a relative path in a non-test file
+// resolves in the directory of the test that runs, which is not this one.
+// A package or its external test package that changes the working directory
+// makes every literal read of the binary uncertain.
 func (a *analyzer) fileReadEdges(paths []string) {
+	chdir := a.chdirBinaries(paths)
 	for _, path := range paths {
 		p := a.pkgs[path]
+		if p.TypesInfo == nil {
+			continue
+		}
+		direct := map[*ast.Ident]*ast.CallExpr{}
 		for _, f := range p.Syntax {
-			rel := a.rel(a.fset.Position(f.Pos()).Filename)
 			ast.Inspect(f, func(n ast.Node) bool {
-				if call, ok := n.(*ast.CallExpr); ok {
-					a.callFileEdges(p, rel, p.Dir, call)
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				switch fun := unparen(call.Fun).(type) {
+				case *ast.Ident:
+					direct[fun] = call
+				case *ast.SelectorExpr:
+					direct[fun.Sel] = call
 				}
 				return true
 			})
+		}
+		for ident, obj := range p.TypesInfo.Uses {
+			fn, ok := obj.(*types.Func)
+			if !ok || fn.Pkg() == nil {
+				continue
+			}
+			kind, known := fileReaders[fn.Pkg().Path()+"."+fn.Name()]
+			if !known {
+				continue
+			}
+			pos := a.fset.Position(ident.Pos())
+			rel := a.rel(pos.Filename)
+			owner := a.ownerAt(rel, pos.Offset)
+			if owner == "" {
+				continue
+			}
+			call, isCall := direct[ident]
+			if kind != fileReader || !isCall || !strings.HasSuffix(rel, "_test.go") || chdir[testBinary(path)] {
+				a.addEdge(unresolvedEdge(owner))
+				continue
+			}
+			if len(call.Args) == 0 {
+				a.addEdge(unresolvedEdge(owner))
+				continue
+			}
+			lit, ok := stringLit(call.Args[0])
+			if !ok {
+				a.addEdge(unresolvedEdge(owner))
+				continue
+			}
+			a.fileEdge(owner, p.Dir, lit)
 		}
 		a.sourceParserEdges(path)
 	}
 }
 
-func (a *analyzer) callFileEdges(p *packages.Package, rel, dir string, call *ast.CallExpr) {
-	sel, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok {
-		return
+// unparen strips the parentheses around an expression.
+func unparen(e ast.Expr) ast.Expr {
+	for {
+		p, ok := e.(*ast.ParenExpr)
+		if !ok {
+			return e
+		}
+		e = p.X
 	}
-	obj, ok := p.TypesInfo.Uses[sel.Sel].(*types.Func)
-	if !ok || obj.Pkg() == nil {
-		return
+}
+
+// chdirBinaries answers the test binaries that change the working directory:
+// os.Chdir or testing's Chdir in any package of the binary, its external test
+// package included.
+func (a *analyzer) chdirBinaries(paths []string) map[string]bool {
+	out := map[string]bool{}
+	for _, path := range paths {
+		p := a.pkgs[path]
+		if p.TypesInfo == nil {
+			continue
+		}
+		for _, obj := range p.TypesInfo.Uses {
+			fn, ok := obj.(*types.Func)
+			if !ok || fn.Pkg() == nil {
+				continue
+			}
+			if fn.Name() != "Chdir" {
+				continue
+			}
+			switch fn.Pkg().Path() {
+			case "os", "testing":
+				out[testBinary(path)] = true
+			}
+		}
 	}
-	kind, known := fileReaders[obj.Pkg().Path()+"."+obj.Name()]
-	if !known {
-		return
-	}
-	owner := a.ownerAt(rel, a.offset(call.Pos()))
-	if owner == "" {
-		return
-	}
-	if kind != fileReader {
-		a.addEdge(unresolvedEdge(owner))
-		return
-	}
-	if len(call.Args) == 0 {
-		a.addEdge(unresolvedEdge(owner))
-		return
-	}
-	lit, ok := stringLit(call.Args[0])
-	if !ok {
-		a.addEdge(unresolvedEdge(owner))
-		return
-	}
-	a.fileEdge(owner, dir, lit)
+	return out
 }
 
 func stringLit(e ast.Expr) (string, bool) {
