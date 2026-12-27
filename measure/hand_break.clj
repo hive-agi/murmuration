@@ -49,7 +49,10 @@
           (pos? @bad) :fail
           :else :pass)))
 
-(defn -main [broken-sym]
+(defn run
+  "Run the tests of the checkout in the current directory; one namespace
+  twice. Returns the map the report prints."
+  [broken-sym]
   (let [src (load-all (ns-names "src"))
         loaded (load-all (ns-names "test"))
         tests (vec (filter has-tests? (:loaded loaded)))
@@ -57,12 +60,14 @@
         again (into {} (for [n tests] [n (run-ns n 300000)]))
         failed (into {} (for [[n r] results :when (not= :pass r)] [n r]))
         again-failed (into {} (for [[n r] again :when (not= :pass r)] [n r]))]
-    (println "HAND-BROKE"
-             (pr-str {:broken (symbol broken-sym)
-                      :src-refused (:refused src)
-                      :test-refused (:refused loaded)
-                      :failed failed
-                      :failed-again again-failed
-                      :tests (count tests)}))
-    (flush)
-    (System/exit 0)))
+    {:broken (symbol broken-sym)
+     :src-refused (:refused src)
+     :test-refused (:refused loaded)
+     :failed failed
+     :failed-again again-failed
+     :tests (count tests)}))
+
+(defn -main [broken-sym]
+  (println "HAND-BROKE" (pr-str (run broken-sym)))
+  (flush)
+  (System/exit 0))
