@@ -63,6 +63,11 @@ func (a *analyzer) addDirSubject(dir string) bool {
 // answers every directory node of the subtree, or false when any directory
 // cannot be read.
 func (a *analyzer) readDirTree(dir string) ([]dirNode, bool) {
+	// a directory that goes through a symbolic link, or any link beneath it,
+	// is an uncertain lookup of the owner (S6)
+	if a.goesThroughSymlink(strings.TrimSuffix(filepath.Join(a.root, filepath.FromSlash(dir)), "/")) {
+		return nil, false
+	}
 	var nodes []dirNode
 	var walk func(rel string) bool
 	walk = func(rel string) bool {
@@ -79,11 +84,17 @@ func (a *analyzer) readDirTree(dir string) ([]dirNode, bool) {
 					continue
 				}
 				child := rel + name + "/"
+				if a.goesThroughSymlink(filepath.Join(abs, name)) {
+					return false
+				}
 				node.dirs = append(node.dirs, child)
 				if !walk(child) {
 					return false
 				}
 				continue
+			}
+			if e.Type()&os.ModeSymlink != 0 {
+				return false
 			}
 			node.files = append(node.files, rel+name)
 		}

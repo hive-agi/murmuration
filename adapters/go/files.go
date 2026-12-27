@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"go/ast"
 	"go/types"
 	"os"
@@ -10,6 +11,10 @@ import (
 	"strconv"
 	"strings"
 )
+
+// errSymlink stops a directory walk at a symbolic link: a path through a link
+// is an uncertain lookup of the owner (S6).
+var errSymlink = errors.New("symbolic link in directory walk")
 
 // fileReaders are the standard library functions that read a named file or a
 // directory. A literal path is an edge to that file; a computed path, a
@@ -181,13 +186,14 @@ func stringLit(e ast.Expr) (string, bool) {
 
 // fileEdge records that owner reads the file at path, relative to dir (the
 // package directory, which is the working directory of a test). A path outside
-// the module, or one that is not there, is unresolved.
+// the module, one that is not there, or one that goes through a symbolic link
+// is unresolved (S6).
 func (a *analyzer) fileEdge(owner, dir, path string) {
 	abs := path
 	if !filepath.IsAbs(abs) {
 		abs = filepath.Join(dir, path)
 	}
-	if !within(a.root, abs) {
+	if !within(a.root, abs) || a.goesThroughSymlink(abs) {
 		a.addEdge(unresolvedEdge(owner))
 		return
 	}
@@ -198,6 +204,31 @@ func (a *analyzer) fileEdge(owner, dir, path string) {
 	}
 	a.addEdge(Edge{From: owner, To: "file:" + rel, Kind: "reads-resource", On: "body",
 		Source: "analysis", Confidence: "seen"})
+}
+
+// goesThroughSymlink answers whether abs, or any directory on the way from the
+// module root to it, is a symbolic link (S6): a path that goes through a link
+// names something the source does not bound, so it is an uncertain lookup.
+func (a *analyzer) goesThroughSymlink(abs string) bool {
+	rel, err := filepath.Rel(a.root, abs)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return true
+	}
+	cur := a.root
+	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if err != nil {
+			return false
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // addFileSubject adds a file subject once; it answers false when the file
@@ -297,6 +328,10 @@ func (a *analyzer) embedPatternEdges(owner, dir, pattern string) {
 	}
 	var files []string
 	for _, m := range matches {
+		if a.goesThroughSymlink(m) {
+			a.addEdge(unresolvedEdge(owner))
+			continue
+		}
 		info, err := os.Stat(m)
 		if err != nil {
 			a.addEdge(unresolvedEdge(owner))
@@ -306,13 +341,24 @@ func (a *analyzer) embedPatternEdges(owner, dir, pattern string) {
 			files = append(files, m)
 			continue
 		}
+		// a directory walk that fails makes the owner uncertain (S8)
 		var sub []string
-		_ = filepath.Walk(m, func(p string, fi os.FileInfo, err error) error {
-			if err == nil && fi != nil && !fi.IsDir() {
+		walkErr := filepath.Walk(m, func(p string, fi os.FileInfo, err error) error {
+			if err != nil {
+				return err
+			}
+			if fi.Mode()&os.ModeSymlink != 0 {
+				return errSymlink
+			}
+			if fi != nil && !fi.IsDir() {
 				sub = append(sub, p)
 			}
 			return nil
 		})
+		if walkErr != nil {
+			a.addEdge(unresolvedEdge(owner))
+			continue
+		}
 		files = append(files, sub...)
 	}
 	for _, f := range files {

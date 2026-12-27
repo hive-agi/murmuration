@@ -126,6 +126,10 @@ func (a *analyzer) bareDirMatches(pkgDir, s string) ([]string, bool, bool) {
 		if !info.IsDir() {
 			return nil, false, true
 		}
+		// a directory that goes through a symbolic link is uncertain (S6)
+		if a.goesThroughSymlink(abs) {
+			return nil, false, true
+		}
 		rel := a.rel(abs) + "/"
 		if !seen[rel] {
 			seen[rel] = true
