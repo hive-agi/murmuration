@@ -409,6 +409,8 @@
     (let [g (analyze {"src/a/use.clj" "(ns a.use {:roots [\"src\"]})\n(defn f [] 1)\n"
                       "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
                       "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"})]
+      (is (not (contains? (uncertain-owners g) "clojure:a.use"))
+          "the place inside the ns form marks neither the definition nor its module")
       (is (= #{"test:clojure:a.other-test"}
              (selected g "clojure:a.other/elsewhere"))))))
 
