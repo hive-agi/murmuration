@@ -1044,6 +1044,94 @@ func TestChdir(t *testing.T) {
 	}
 }
 
+// TestRuleMoreReaders: every reader whose reach the source does not bound is
+// an uncertain lookup of its owner, whatever the path: os/exec, os.OpenRoot,
+// os.CopyFS, os.Readlink, filepath.EvalSymlinks, io/fs.WalkDir, fs.Glob,
+// fs.ReadFile, fs.ReadDir, text/template and html/template ParseFiles and
+// ParseGlob (function and method), net/http Dir and ServeFile,
+// crypto/tls LoadX509KeyPair, go/build, syscall.Open and syscall.Exec.
+func TestRuleMoreReaders(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		file string
+	}{
+		{"text-template", `package report_test
+
+import (
+	"testing"
+	"text/template"
+)
+
+func TestTemplateParse(t *testing.T) {
+	if _, err := template.ParseFiles("testdata/receipt.txt"); err != nil {
+		t.Fatal(err)
+	}
+}
+`, "test:go:shop-go/report_test.TestTemplateParse"},
+		{"html-template", `package report_test
+
+import (
+	"html/template"
+	"testing"
+)
+
+func TestHTMLParse(t *testing.T) {
+	if _, err := template.ParseGlob("testdata/*"); err != nil {
+		t.Fatal(err)
+	}
+}
+`, "test:go:shop-go/report_test.TestHTMLParse"},
+		{"http-dir", `package report_test
+
+import (
+	"net/http"
+	"testing"
+)
+
+func TestHTTPDir(t *testing.T) {
+	_ = http.Dir("testdata")
+}
+`, "test:go:shop-go/report_test.TestHTTPDir"},
+		{"go-build", `package report_test
+
+import (
+	"go/build"
+	"testing"
+)
+
+func TestBuildImport(t *testing.T) {
+	ctx := build.Default
+	if _, err := ctx.ImportDir("../price", 0); err != nil {
+		t.Fatal(err)
+	}
+}
+`, "test:go:shop-go/report_test.TestBuildImport"},
+		{"exec", `package report_test
+
+import (
+	"os/exec"
+	"testing"
+)
+
+func TestExec(t *testing.T) {
+	_ = exec.Command("true")
+}
+`, "test:go:shop-go/report_test.TestExec"},
+	}
+	for _, c := range cases {
+		c := c
+		t.Run(c.name, func(t *testing.T) {
+			dir := copyFixture(t)
+			write(t, dir, "report/more_"+c.name+"_test.go", c.src)
+			g := mustAnalyze(t, dir)
+			if !testReaches(g, c.file, "*") {
+				t.Errorf("%s does not reach * over the edges", c.file)
+			}
+		})
+	}
+}
+
 func TestGraphHasSubjectsCallsAndTests(t *testing.T) {
 	dir := copyFixture(t)
 	g := mustAnalyze(t, dir)
