@@ -192,27 +192,64 @@
   (for [[col word] tokens :when (= "\"" word)] col))
 
 (defn- string-literals
-  "The string literals of a line as [content-col text]: the text between two
-  consecutive double quotes. An odd quote left over gives nothing."
+  "The string literals of a line as [open-col content-col text]: the text
+  between two consecutive double quotes. An odd quote left over gives nothing."
   [line tokens]
   (for [[open close] (partition 2 2 (quote-cols tokens))
         :when (< open close)]
-    [(inc open) (subs line open (dec close))]))
+    [open (inc open) (subs line open (dec close))]))
+
+(defn- code-tokens
+  "[column word] for the tokens of a line outside its string literals: the
+  string state toggles on each double-quote token, which is not itself a
+  token of the code."
+  [tokens]
+  (loop [ts tokens in? false acc []]
+    (if-let [[col w :as t] (first ts)]
+      (if (= "\"" w)
+        (recur (rest ts) (not in?) acc)
+        (recur (rest ts) in? (if in? acc (conj acc [col w]))))
+      acc)))
+
+(defn- call-head
+  "The head of the nearest open parenthesis before `quote-col` on the line,
+  read from tokens outside string literals. nil when no open parenthesis is on
+  the line before it, or when its head comes after the candidate."
+  [tokens quote-col]
+  (let [before (take-while #(< (first %) quote-col) (code-tokens tokens))
+        i (last (keep-indexed (fn [i [_ w]] (when (= "(" w) i)) before))
+        head (when i (nth before (inc i) nil))]
+    (when (and head (< (first head) quote-col))
+      (second head))))
+
+(defn- ordinary-word?
+  "An ordinary word that happens to name a path of the project: a string
+  compared with = or not=, handed to a function of clojure.string, or a bare
+  dot handed to str or format."
+  [candidate head]
+  (and head
+       (or (contains? #{"=" "not="} head)
+           (some #(str/starts-with? head %) ["str/" "string/" "clojure.string/"])
+           (and (= "." candidate)
+                (contains? #{"str" "format" "clojure.core/str" "clojure.core/format"} head)))))
 
 (defn named-paths
   "Places outside the ns form where a string literal names a path of the
   project: {:filename :row :col}, col at the first character of the text.
   A candidate is the whole text between two consecutive double quotes of the
   line, so a path with a space or punctuation inside is one candidate. A
+  candidate handed to =, not= or a function of clojure.string, or a bare dot
+  handed to str or format, is an ordinary word and does not count. A
   whole-line comment (first non-blank character is ;) is skipped; the rest of
   a line is read as a whole."
   [path? filename text ns-forms]
   (for [[i line] (map-indexed vector (str/split-lines text))
         :when (not (str/starts-with? (str/triml line) ";"))
         :let [tokens (line-words line)]
-        [col candidate] (string-literals line tokens)
-        :let [place {:filename filename :row (inc i) :col col}]
+        [open content-col candidate] (string-literals line tokens)
+        :let [place {:filename filename :row (inc i) :col content-col}]
         :when (and (try (boolean (path? candidate)) (catch Exception _ false))
+                   (not (ordinary-word? candidate (call-head tokens open)))
                    (not-any? #(within? % (start place)) ns-forms))]
     place))
 

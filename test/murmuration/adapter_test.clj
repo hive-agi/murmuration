@@ -481,3 +481,34 @@
       (is (contains? (uncertain-owners g) "clojure:a.walk-test/t"))
       (is (= #{"test:clojure:a.walk-test" "test:clojure:a.other-test"}
              (selected g "clojure:a.other/elsewhere"))))))
+
+(deftest ordinary-words-that-happen-to-be-paths-are-not-candidates
+  (testing "a string handed to =, not= or a clojure.string function is no place"
+    (let [p #(= % "test")
+          no-place (fn [line] (clj/named-paths p "src/a/use.clj" (str "(ns a.use)\n" line) []))]
+      (is (empty? (no-place "(defn f [x] (= \"test\" x))\n")))
+      (is (empty? (no-place "(defn f [x] (not= \"test\" x))\n")))
+      (is (empty? (no-place "(defn f [xs] (str/join \"test\" xs))\n")))
+      (is (empty? (no-place "(defn f [xs] (string/join \"test\" xs))\n")))
+      (is (empty? (no-place "(defn f [xs] (clojure.string/upper-case \"test\"))\n")))))
+  (testing "a dot handed to str or format is no place"
+    (let [p #(= % ".")
+          no-place (fn [line] (clj/named-paths p "src/a/use.clj" (str "(ns a.use)\n" line) []))]
+      (is (empty? (no-place "(defn f [a b] (str a \".\" b))\n")))
+      (is (empty? (no-place "(defn f [a] (format \"%s.\" a))\n")))))
+  (testing "a path in a call that is none of those still counts"
+    (is (seq (clj/named-paths #(= % "src") "src/a/use.clj"
+                              "(ns a.use)\n(defn f [] (g \"src\"))\n" []))))
+  (testing "a head is read from tokens outside string literals"
+    (is (seq (clj/named-paths #(= % "src") "src/a/use.clj"
+                              "(ns a.use)\n(defn f [] (f \"(=\" \"src\"))\n" []))))
+  (testing "with no open parenthesis on the line a candidate still counts"
+    (is (seq (clj/named-paths #(= % "src") "src/a/use.clj"
+                              "(ns a.use)\n(def opts \"src\")\n" []))))
+  (testing "an equality check on a real path is no place, so it does not mark its owner"
+    (let [g (analyze {"src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                      "test/a/eq_test.clj" "(ns a.eq-test (:require [clojure.test :refer [deftest is]]))\n(deftest t (is (= \"test\" (System/getProperty \"user.dir\"))))\n"
+                      "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"})]
+      (is (not (contains? (uncertain-owners g) "clojure:a.eq-test/t")))
+      (is (= #{"test:clojure:a.other-test"}
+             (selected g "clojure:a.other/elsewhere"))))))
