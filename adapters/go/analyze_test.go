@@ -220,8 +220,17 @@ func changedSubjects(baseline, after *Graph) []string {
 }
 
 // reachAfterEdit copies the fixture, applies one edit, analyses it beside the
-// baseline and answers which tests the changed subjects select.
+// baseline and answers which tests the changed subjects select, the tests an
+// uncertain lookup always selects left out (see certainTests).
 func reachAfterEdit(t *testing.T, rel, from, to string, tags ...string) map[string]bool {
+	t.Helper()
+	selection, after := reachRawAfterEdit(t, rel, from, to, tags...)
+	return certainTests(after, selection)
+}
+
+// reachRawAfterEdit is the whole selection of one edit, the always-moved
+// tests included, with the graph it was read from.
+func reachRawAfterEdit(t *testing.T, rel, from, to string, tags ...string) (map[string]bool, *Graph) {
 	t.Helper()
 	base := copyFixture(t)
 	baseline := mustAnalyze(t, base, tags...)
@@ -230,7 +239,20 @@ func reachAfterEdit(t *testing.T, rel, from, to string, tags ...string) map[stri
 	after := mustAnalyze(t, edited, tags...)
 	changed := changedSubjects(baseline, after)
 	t.Logf("changed subjects: %v", changed)
-	return selectedTests(after, changed...)
+	return selectedTests(after, changed...), after
+}
+
+// everyTestButUncertain is every test of the graph that no uncertain lookup
+// already moves.
+func everyTestButUncertain(g *Graph) map[string]bool {
+	always := alwaysMovedTests(g)
+	out := map[string]bool{}
+	for _, t := range g.Tests {
+		if !always[t] {
+			out[t] = true
+		}
+	}
+	return out
 }
 
 func TestRuleInterfaceImplementations(t *testing.T) {
@@ -256,13 +278,13 @@ func TestRuleInterfaceImplementations(t *testing.T) {
 		t.Errorf("TenPercentOff.Off selects %v", keys(got))
 	}
 	// and a change of the interface method moves the caller of the interface
-	got = selectedTests(g, "go:shop-go/price.Discount.Off")
+	got = certainTests(g, selectedTests(g, "go:shop-go/price.Discount.Off"))
 	if !sameSet(got, map[string]bool{"test:go:shop-go/price.TestDiscount": true}) {
 		t.Errorf("Discount interface selects %v", keys(got))
 	}
 	// a change of one implementation reaches the other implementation too,
 	// since a caller of the interface may land in either
-	got = selectedTests(g, "go:shop-go/price.FlatOff.Off")
+	got = certainTests(g, selectedTests(g, "go:shop-go/price.FlatOff.Off"))
 	if !got["test:go:shop-go/price.TestDiscount"] {
 		t.Errorf("FlatOff.Off selects %v", keys(got))
 	}
@@ -289,7 +311,7 @@ func TestRulePackageVariablesAndInit(t *testing.T) {
 	if !hasEdge(g, "go:shop-go/cart", "go:shop-go/price", "requires") {
 		t.Errorf("cart does not require price")
 	}
-	everyTest := allTests(g)
+	everyTest := everyTestButUncertain(g)
 	// the initializer of the package variable
 	got := reachAfterEdit(t, "price/price.go", `var Currency = "BRL"`, `var Currency = "USD"`)
 	if !sameSet(got, everyTest) {
@@ -316,10 +338,13 @@ func TestRuleTestMain(t *testing.T) {
 		t.Fatalf("TestMain is not a subject")
 	}
 	reportTests := map[string]bool{
-		"test:go:shop-go/report_test.TestRender":          true,
-		"test:go:shop-go/report_test.TestTemplateEmbed":   true,
-		"test:go:shop-go/report_test.TestReceiptLiteral":  true,
-		"test:go:shop-go/report_test.TestReceiptComputed": true,
+		"test:go:shop-go/report_test.TestRender":         true,
+		"test:go:shop-go/report_test.TestTemplateEmbed":  true,
+		"test:go:shop-go/report_test.TestReceiptLiteral": true,
+	}
+	// TestReceiptComputed reads a computed path, so it is already always moved
+	if always := alwaysMovedTests(g); !always["test:go:shop-go/report_test.TestReceiptComputed"] {
+		t.Errorf("TestReceiptComputed should be always moved, got %v", keys(always))
 	}
 	// a change of what TestMain calls moves every test of the package
 	got := reachAfterEdit(t, "report/report_test.go", "_ = report.Template", "_ = report.Template\n\t_ = 0")
@@ -330,6 +355,41 @@ func TestRuleTestMain(t *testing.T) {
 	got = reachAfterEdit(t, "report/report_test.go", "os.Exit(m.Run())", "os.Exit(m.Run() + 0)")
 	if !sameSet(got, reportTests) {
 		t.Errorf("TestMain selects %v", keys(got))
+	}
+}
+
+func TestRuleLiteralFileRead(t *testing.T) {
+	// a literal path in os.ReadFile and the like is an edge to that file
+	base := copyFixture(t)
+	g := mustAnalyze(t, base)
+	if !hasEdge(g, "test:go:shop-go/report_test.TestReceiptLiteral", "file:report/testdata/receipt.txt", "reads-resource") {
+		t.Errorf("TestReceiptLiteral has no reads-resource edge to its testdata file")
+	}
+	s := subjectByID(t, g, "file:report/testdata/receipt.txt")
+	if s.Kind != "file" || s.Body == "" {
+		t.Errorf("file subject %+v", s)
+	}
+	// a change of that file selects the test that reads it and no other
+	got := reachAfterEdit(t, "report/testdata/receipt.txt", "total 220", "total 222")
+	if !sameSet(got, map[string]bool{"test:go:shop-go/report_test.TestReceiptLiteral": true}) {
+		t.Errorf("receipt.txt selects %v", keys(got))
+	}
+}
+
+func TestRuleComputedPathIsUncertain(t *testing.T) {
+	// a path that is not a literal is an uncertain lookup: the test is moved
+	// by every change
+	base := copyFixture(t)
+	g := mustAnalyze(t, base)
+	if !hasEdge(g, "test:go:shop-go/report_test.TestReceiptComputed", "*", "names-at-run-time") {
+		t.Errorf("TestReceiptComputed has no edge to *")
+	}
+	if !alwaysMovedTests(g)["test:go:shop-go/report_test.TestReceiptComputed"] {
+		t.Errorf("TestReceiptComputed is not always moved")
+	}
+	got, _ := reachRawAfterEdit(t, "price/price.go", "const TaxBasisPoints = 1100", "const TaxBasisPoints = 1200")
+	if !got["test:go:shop-go/report_test.TestReceiptComputed"] {
+		t.Errorf("a change elsewhere did not select TestReceiptComputed: %v", keys(got))
 	}
 }
 
@@ -390,9 +450,41 @@ func TestGraphHasSubjectsCallsAndTests(t *testing.T) {
 		"test:go:shop-go/cart.TestTotal":         true,
 		"test:go:shop-go/report_test.TestRender": true,
 	}
-	if got := selectedTests(g, "go:shop-go/price.WithTax"); !sameSet(got, want) {
+	if got := certainTests(g, selectedTests(g, "go:shop-go/price.WithTax")); !sameSet(got, want) {
 		t.Errorf("WithTax selects %v, want %v", keys(got), keys(want))
 	}
+}
+
+// alwaysMovedTests are the tests a graph says are moved by every change: a
+// test with a V -> "*" edge of its own, or of the package it is in.
+func alwaysMovedTests(g *Graph) map[string]bool {
+	always := map[string]bool{}
+	for _, e := range g.Edges {
+		if e.To == "*" && e.From != "*" {
+			always[e.From] = true
+		}
+	}
+	out := map[string]bool{}
+	for _, t := range g.Tests {
+		if always[t] {
+			out[t] = true
+		}
+	}
+	return out
+}
+
+// certainTests is what a rule selects beyond the always-moved tests: the
+// tests an uncertain lookup puts in every selection are dropped, since a
+// test of its own selection is what each rule is about.
+func certainTests(g *Graph, selected map[string]bool) map[string]bool {
+	always := alwaysMovedTests(g)
+	out := map[string]bool{}
+	for id := range selected {
+		if !always[id] {
+			out[id] = true
+		}
+	}
+	return out
 }
 
 func sameSet(a, b map[string]bool) bool {

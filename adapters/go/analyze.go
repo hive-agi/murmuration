@@ -95,6 +95,7 @@ type analyzer struct {
 	illTyped        map[string]bool
 	unresolvedEdges []string
 	pkgMembers      map[string][]string
+	fileSubjects    map[string]bool
 }
 
 func (a *analyzer) addSubject(s Subject, rel string, from, to int) {
@@ -165,17 +166,18 @@ func analyze(dir string, tags []string) (*Graph, error) {
 		return nil, err
 	}
 	a := &analyzer{
-		root:       root,
-		modPath:    mod,
-		fset:       fset,
-		pkgs:       map[string]*packages.Package{},
-		texts:      map[string]string{},
-		unresolved: map[string]bool{},
-		covered:    map[string][]span{},
-		owners:     map[string][]span{},
-		fileMod:    map[string]string{},
-		illTyped:   map[string]bool{},
-		pkgMembers: map[string][]string{},
+		root:         root,
+		modPath:      mod,
+		fset:         fset,
+		pkgs:         map[string]*packages.Package{},
+		texts:        map[string]string{},
+		unresolved:   map[string]bool{},
+		covered:      map[string][]span{},
+		owners:       map[string][]span{},
+		fileMod:      map[string]string{},
+		illTyped:     map[string]bool{},
+		pkgMembers:   map[string][]string{},
+		fileSubjects: map[string]bool{},
 	}
 	for _, p := range loaded {
 		// the generated test main binary is not a subject of the module
@@ -203,6 +205,8 @@ func analyze(dir string, tags []string) (*Graph, error) {
 	a.implementsEdges()
 	a.packageEdges()
 	a.testMainEdges()
+	a.fileReadEdges(paths)
+	a.embedEdges(paths)
 	a.usesEdges(paths)
 	return a.graph(), nil
 }
