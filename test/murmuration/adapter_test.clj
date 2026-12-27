@@ -422,3 +422,11 @@
       (is (= #{"test:clojure:a.walk-test" "test:clojure:a.other-test"}
              (edit files (update files "src/a/other.clj" #(.replace ^String % "2" "3"))
                    ["src/a/other.clj"]))))))
+
+(deftest a-relative-root-finds-its-own-directories
+  (testing "the predicate built from a relative root: the command line passes root \".\""
+    (let [p (clj/path-predicate ".")]
+      (is (true? (p "src")) "an existing directory under the relative root")
+      (is (true? (p ".")) "the root itself")
+      (is (false? (p "..")) "a path that leaves the root")
+      (is (false? (p "")) "an empty string"))))

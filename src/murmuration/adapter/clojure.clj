@@ -602,14 +602,14 @@
           files)
      (into {} rows)]))
 
-(defn- path-predicate
+(defn path-predicate
   "A predicate on a string: does the string, taken relative to `root`, name an
-  existing file or directory inside `root`? Empty and blank strings are false,
-  as is an absolute path outside the root and a path that leaves it with
-  \"..\". A string that names the root itself (\".\" or \"./\") is true. Never
-  throws."
+  existing file or directory inside `root`? `root` may be relative (the command
+  line passes \".\"). Empty and blank strings are false, as is an absolute
+  path outside the root and a path that leaves it with \"..\". A string that
+  names the root itself (\".\" or \"./\") is true. Never throws."
   [root]
-  (let [root-path (.toPath (io/file root))]
+  (let [root-path (.normalize (.toAbsolutePath (.toPath (io/file root))))]
     (fn [s]
       (try
         (and (string? s)
