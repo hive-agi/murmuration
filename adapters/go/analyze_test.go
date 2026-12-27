@@ -1500,25 +1500,21 @@ func (Sink) Log(v interface{}) {}
 	}
 }
 
-// TestRuleNonPathLiterals: a string literal that is a direct argument of a
-// function or method of strings, bytes, strconv, unicode, regexp, errors or
-// fmt.Errorf, or an operand of a comparison or of a case clause, is not a path
-// string, so a literal like "." handed to strings.Split stays certain.
+// TestRuleNonPathLiterals: an operand of a comparison or of a case clause is
+// not a path string; a direct argument of a call whose result carries no text
+// (here strings.HasPrefix returning bool) is not a path string either (T3).
 func TestRuleNonPathLiterals(t *testing.T) {
 	setup := func(dir string) {
 		write(t, dir, "cart/split_test.go", `package cart
 
 import (
-	"fmt"
-	"regexp"
 	"strings"
 	"testing"
 )
 
 func TestSplitDot(t *testing.T) {
-	parts := strings.Split("a.b", ".")
-	if len(parts) != 2 {
-		t.Fatal("parts")
+	if strings.HasPrefix("a.b", ".") {
+		t.Fatal("prefix")
 	}
 	if "a.b" == "." {
 		t.Fatal("compare")
@@ -1527,10 +1523,6 @@ func TestSplitDot(t *testing.T) {
 	case ".":
 		t.Fatal("case")
 	}
-	if _, err := regexp.Compile("."); err != nil {
-		t.Fatal(err)
-	}
-	_ = fmt.Errorf("bad %s", ".")
 }
 `)
 		// a path held in a variable keeps the rule of R8; in another package,
@@ -1553,7 +1545,7 @@ func TestHeldPath(t *testing.T) {
 	setup(dir)
 	g := mustAnalyze(t, dir)
 	if testReaches(g, "test:go:shop-go/cart.TestSplitDot", "*") {
-		t.Errorf("a literal argument to strings.Split or a comparison operand became a path string")
+		t.Errorf("a bool-returning call, comparison or case operand became a path string")
 	}
 	if !testReaches(g, "test:go:shop-go/report_test.TestHeldPath", "*") {
 		t.Errorf("a path held in a variable lost the path-string rule")
