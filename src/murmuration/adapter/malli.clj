@@ -125,12 +125,31 @@
 (defn- resolved? [u]
   (and (:to u) (not= :clj-kondo/unknown-namespace (:to u))))
 
+(def ^:private malli-predicates
+  "The symbols malli.core/predicate-schemas of malli 0.20.4 registers on every
+  platform: the clojure.core predicates a quoted schema may name."
+  '#{any? some? number? integer? int? pos-int? neg-int? nat-int? pos? neg?
+     float? double? boolean? string? ident? simple-ident? qualified-ident?
+     keyword? simple-keyword? qualified-keyword? symbol? simple-symbol?
+     qualified-symbol? uuid? uri? inst? seqable? indexed? map? vector? list?
+     seq? char? set? nil? false? true? zero? coll? associative? sequential?
+     ifn? fn? empty?})
+
 (defn- accounted-for?
   "Does every symbol of this schema stand for a reference clj-kondo resolved?
   `tokens` are the symbols as written at those references. One that is not
-  among them could mean anything, so the schema is not readable."
-  [tokens schema]
-  (every? #(contains? tokens (str %)) (symbols-in schema)))
+  among them could mean anything, so the schema is not readable. In a quoted
+  schema a symbol is data: malli looks it up in its registry, not in the
+  namespace, so an unqualified name of a malli predicate that the schema's own
+  namespace does not define is accounted for too."
+  [tokens schema quoted? schema-ns defs]
+  (every? (fn [s]
+            (or (contains? tokens (str s))
+                (and quoted?
+                     (nil? (namespace s))
+                     (contains? malli-predicates s)
+                     (not (contains? defs [(symbol (str schema-ns)) s])))))
+          (symbols-in schema)))
 
 (defn- arrow-forms
   "Every malli.core/=> call, read from the span clj-kondo reports. The target
@@ -159,11 +178,13 @@
           target (or (known-target defs target-usage)
                      (when call? (syntactic-target (:from u) (aliases-for fname)
                                                    (second form) defs)))
-          schema (when call? (quote-unwrap (nth form 2)))
+          raw-schema (when call? (nth form 2))
+          schema (when call? (quote-unwrap raw-schema))
+          quoted? (boolean (and raw-schema (not= raw-schema schema)))
           auto-kw? (boolean (and form-text (str/includes? form-text "::")))
           readable? (boolean (and call? (some? schema)
                                   (static-schema? schema) (not auto-kw?)
-                                  (accounted-for? tokens schema)))
+                                  (accounted-for? tokens schema quoted? (:from u) defs)))
           schema-text (when (and call? (some? schema) (not auto-kw?))
                         (pr-str schema))
           refs (into #{}
@@ -189,7 +210,9 @@
   (for [d var-definitions
         :let [m (:meta d)]
         :when (and (map? m) (contains? m :malli/schema))
-        :let [v (quote-unwrap (:malli/schema m))]
+        :let [raw (:malli/schema m)
+              v (quote-unwrap raw)
+              quoted? (not= raw v)]
         :when (some? v)]
     (let [fname (:filename d)
           names (set (map str (symbols-in v)))
@@ -198,7 +221,7 @@
                         (get occurrences-by-file fname))
           refs (into #{} (keep #(known-target defs %)) named)
           readable? (and (static-schema? v)
-                         (accounted-for? (set (map token named)) v))]
+                         (accounted-for? (set (map token named)) v quoted? (:ns d) defs))]
       {:ns (:ns d)
        :name (symbol (str (:name d)))
        :filename (:filename d)
