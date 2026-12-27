@@ -448,3 +448,18 @@
       (is (contains? (uncertain-owners g) "clojure:a.walk-test/t"))
       (is (= #{"test:clojure:a.walk-test" "test:clojure:a.other-test"}
              (selected g "clojure:a.other/elsewhere"))))))
+
+(deftest a-path-with-a-space-or-punctuation-inside-is-one-candidate
+  (testing "the text between two consecutive quotes is one candidate, not one word"
+    (let [places (clj/named-paths #(= % "test/fixtures/sample data.edn") "src/a/use.clj"
+                                  "(ns a.use)\n(defn f [] (load-it \"test/fixtures/sample data.edn\"))\n" [])]
+      (is (= [{:filename "src/a/use.clj" :row 2 :col 22}] places))))
+  (testing "a file with a space in its name marks its owner uncertain"
+    (let [g (analyze {"src/a/walk.clj" "(ns a.walk)\n(defn walk [opts] opts)\n"
+                      "src/a/sample data.edn" "{}\n"
+                      "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                      "test/a/walk_test.clj" "(ns a.walk-test (:require [a.walk :as w] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (w/walk \"src/a/sample data.edn\"))))\n"
+                      "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"})]
+      (is (contains? (uncertain-owners g) "clojure:a.walk-test/t"))
+      (is (= #{"test:clojure:a.walk-test" "test:clojure:a.other-test"}
+             (selected g "clojure:a.other/elsewhere"))))))

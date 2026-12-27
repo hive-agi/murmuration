@@ -186,21 +186,33 @@
                    (not-any? #(within? % (start place)) ns-forms))]
     (assoc place :module (symbol word))))
 
+(defn- quote-cols
+  "Columns of the double-quote tokens on a line."
+  [tokens]
+  (for [[col word] tokens :when (= "\"" word)] col))
+
+(defn- string-literals
+  "The string literals of a line as [content-col text]: the text between two
+  consecutive double quotes. An odd quote left over gives nothing."
+  [line tokens]
+  (for [[open close] (partition 2 2 (quote-cols tokens))
+        :when (< open close)]
+    [(inc open) (subs line open (dec close))]))
+
 (defn named-paths
-  "Places outside the ns form where a string literal of one word names a path
-  of the project: {:filename :row :col}. A word counts only when the token
-  before it and the token after it are both a double quote. A whole-line
-  comment (first non-blank character is ;) is skipped; the rest of a line is
-  read as a whole, so a semicolon inside a string hides nothing and a trailing
-  comment that quotes a path marks its owner too."
+  "Places outside the ns form where a string literal names a path of the
+  project: {:filename :row :col}, col at the first character of the text.
+  A candidate is the whole text between two consecutive double quotes of the
+  line, so a path with a space or punctuation inside is one candidate. A
+  whole-line comment (first non-blank character is ;) is skipped; the rest of
+  a line is read as a whole."
   [path? filename text ns-forms]
   (for [[i line] (map-indexed vector (str/split-lines text))
         :when (not (str/starts-with? (str/triml line) ";"))
-        [[_ before] [col word] [_ after]] (partition 3 1 (concat [nil] (line-words line) [nil]))
+        :let [tokens (line-words line)]
+        [col candidate] (string-literals line tokens)
         :let [place {:filename filename :row (inc i) :col col}]
-        :when (and (= "\"" before)
-                   (= "\"" after)
-                   (try (boolean (path? word)) (catch Exception _ false))
+        :when (and (try (boolean (path? candidate)) (catch Exception _ false))
                    (not-any? #(within? % (start place)) ns-forms))]
     place))
 
