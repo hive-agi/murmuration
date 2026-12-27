@@ -178,6 +178,120 @@
                                  ["mid-test" "leaf-test" "alone-test"])
                    [:value :skipped])))))
 
+(defn- s-mod
+  "A subject carrying :module (nil means no module)."
+  [id kind module]
+  (subject/make {:id id :kind kind :lang "x" :module module
+                 :interface id :body id}))
+
+(defn- gb
+  "Build a graph from [id module] subjects and edge specs, with optional
+  :bounds. Ids ending in -test are test subjects."
+  ([subjects edge-specs] (gb subjects edge-specs nil))
+  ([subjects edge-specs bounds]
+   (let [gr (edges/graph
+             {:lang "x"
+              :subjects (mapv (fn [[id m]]
+                                (s-mod id (if (.endsWith ^String id "-test") :test :definition) m))
+                              subjects)
+              :tests (vec (keep (fn [[id _]] (when (.endsWith ^String id "-test") id)) subjects))
+              :edges (mapv edge-map edge-specs)
+              :bounds bounds})]
+     (is (edges/valid-graph? gr) (str "test graph invalid: " (pr-str gr)))
+     gr)))
+
+(defn- selected [gr change test-ids]
+  (get-in (graph/select gr change test-ids) [:value :selected]))
+
+(deftest bounds-keep-a-test-walk-inside-its-bound
+  (let [gr (gb [["app" "m3"] ["mid" "m2"] ["lib" "m1"] ["shared" nil]
+                ["t1-test" "t1"] ["t2-test" "t2"]]
+               [["t1-test" "app" :uses :body]
+                ["app" "mid" :uses :body]
+                ["mid" "lib" :uses :body]
+                ["t2-test" "shared" :uses :body]]
+               {"t1" ["t1" "m1"] "t2" ["t2" "m3"]})]
+    (testing "an unbounded walk selects t1-test for a move of lib"
+      (is (= #{"t1-test"}
+             (selected (dissoc gr :bounds) {:rev 1 :deltas [(d-body "lib")]}
+                       ["t1-test" "t2-test"]))))
+    (testing "a bounded walk stays inside the bound: m3 and m2 are not steps for t1"
+      (is (= #{}
+             (selected gr {:rev 1 :deltas [(d-body "lib")]}
+                       ["t1-test" "t2-test"]))))
+    (testing "a move inside the bound still reaches the test"
+      (let [gr2 (gb [["app" "m3"] ["lib" "m1"] ["t1-test" "t1"]]
+                    [["t1-test" "app" :uses :body]
+                     ["app" "lib" :uses :body]]
+                    {"t1" ["t1" "m1" "m3"]})]
+        (is (= #{"t1-test"}
+               (selected gr2 {:rev 1 :deltas [(d-body "lib")]} ["t1-test"])))))
+    (testing "a module is always inside its own bound, also when the vector does not list it"
+      (let [gr-narrow (gb [["app" "m3"] ["lib" "m1"] ["t1-test" "t1"]]
+                          [["t1-test" "app" :uses :body]
+                           ["app" "lib" :uses :body]]
+                          {"t1" ["m1" "m3"]})]
+        (is (= #{"t1-test"} (selected gr-narrow {:rev 1 :deltas [(d-body "lib")]} ["t1-test"])))))
+    (testing "a delta on a module outside the bound does not move the test"
+      (let [gr3 (gb [["app" "m3"] ["lib" "m1"] ["t1-test" "t1"]]
+                    [["t1-test" "app" :uses :body]
+                     ["app" "lib" :uses :body]]
+                    {"t1" ["t1" "m1"]})]
+        (is (= #{} (selected gr3 {:rev 1 :deltas [(d-body "app")]} ["t1-test"])))))
+    (testing "a subject without :module, and an id no graph describes, are always inside"
+      (let [gr4 (gb [["shared" nil] ["t1-test" "t1"]]
+                    [["t1-test" "shared" :uses :body]]
+                    {"t1" ["t1"]})]
+        (is (= #{"t1-test"} (selected gr4 {:rev 1 :deltas [(d-body "shared")]} ["t1-test"])))))
+    (testing "a module that is not a key of :bounds has no bound"
+      (let [gr5 (gb [["app" "m3"] ["lib" "m1"] ["t9-test" "t9"]]
+                    [["t9-test" "app" :uses :body]
+                     ["app" "lib" :uses :body]]
+                    {"t1" ["m1"]})]
+        (is (= #{"t9-test"} (selected gr5 {:rev 1 :deltas [(d-body "lib")]} ["t9-test"])))))))
+
+(deftest bounds-decide-after-affects-all
+  (let [gr (gb [["app" "m3"] ["lib" "m1"] ["t1-test" "t1"]]
+               [["t1-test" "app" :uses :body]
+                ["app" "lib" :uses :body]
+                ["*" "lib" :affects-all]]
+               {"t1" ["t1" "m1"]})]
+    (testing "a trigger still selects all"
+      (is (= #{"t1-test"}
+             (selected gr {:rev 1 :deltas [(d-body "lib")]} ["t1-test"]))))
+    (testing "an affects-all change still selects all"
+      (is (= #{"t1-test"}
+             (selected gr {:rev 1 :deltas [] :affects-all? true} ["t1-test"]))))))
+
+(deftest bounds-with-several-graphs-and-unions
+  (testing "the bound of a module is the union of its bounds in the graphs that bound it"
+    (let [old (gb [["app" "m1"] ["lib" "m2"] ["t1-test" "t1"]]
+                  [["t1-test" "app" :uses :body]
+                   ["app" "lib" :uses :body]]
+                  {"t1" ["t1" "m1"]})
+          new (gb [["app" "m1"] ["lib" "m2"] ["t1-test" "t1"]]
+                  [["t1-test" "app" :uses :body]
+                   ["app" "lib" :uses :body]]
+                  {"t1" ["t1" "m1" "m2"]})]
+      (is (= #{"t1-test"}
+             (get-in (graph/select [old new] {:rev 2 :deltas [(d-body "lib")]} ["t1-test"])
+                     [:value :selected])))))
+  (testing "an uncertain lookup outside the bound does not move the test"
+    (let [gr (gb [["a" "m1"] ["t1-test" "t1"]]
+                 [["t1-test" "a" :uses :body]
+                  (edges/unresolved-edge "a")]
+                 {"t1" ["t1"]})]
+      (is (= #{} (selected gr {:rev 1 :deltas [(d-body "a")]} ["t1-test"])))))
+  (testing "a graph with tests of the module but no bound means no bound"
+    (let [old (gb [["app" "m1"] ["t1-test" "t1"]]
+                  [["t1-test" "app" :uses :body]]
+                  {"t1" ["t1" "m1"]})
+          new (gb [["app" "m1"] ["t1-test" "t1"]]
+                  [["t1-test" "app" :uses :body]])]
+      (is (= #{"t1-test"}
+             (get-in (graph/select [old new] {:rev 2 :deltas [(d-body "app")]} ["t1-test"])
+                     [:value :selected]))))))
+
 (def gen-id (gen/elements ["a" "b" "c" "d" "e" "t1-test" "t2-test"]))
 (def gen-kind (gen/elements [:uses :requires :names-at-run-time :reads-resource]))
 (def gen-on (gen/elements [:body :interface]))
@@ -195,6 +309,97 @@
                 (g ids es)))
             (gen/tuple (gen/vector gen-id 0 4) (gen/vector gen-edge 0 10))))
 (def gen-changed (gen/vector gen-id 1 3))
+
+(defn- reference-impact
+  "The old impact walk, kept here as the reference the frontier walk must equal."
+  [graphs change]
+  (let [graphs (if (map? graphs) [graphs] graphs)
+        union (vec (mapcat :edges graphs))
+        all-ids (set (mapcat #(map :id (:subjects %)) graphs))
+        whole (cond
+                (:affects-all? change) "change marked affects-all"
+                (some edges/affects-all? graphs) "graph marked affects-all"
+                :else nil)
+        by-to (reduce (fn [m e]
+                        (if (= "*" (:to e))
+                          m
+                          (update m (:to e) (fnil conj []) e)))
+                      {} union)
+        always (set (for [e union
+                          :when (and (= "*" (:to e))
+                                     (not= "*" (:from e)))]
+                      (:from e)))
+        triggers (set (for [e union
+                            :when (and (= :affects-all (:kind e))
+                                       (= "*" (:from e)))]
+                        (:to e)))
+        initial (reduce (fn [acc d]
+                          (let [has-i (or (contains? d :old-interface) (contains? d :new-interface))
+                                has-b (or (contains? d :old-body) (contains? d :new-body))
+                                interface? (if-not (or has-i has-b)
+                                             true
+                                             (and has-i (not= (:old-interface d) (:new-interface d))))
+                                body? (if-not (or has-i has-b)
+                                        true
+                                        (and has-b (not= (:old-body d) (:new-body d))))]
+                            (cond-> acc
+                              (or interface? body?)
+                              (-> (update :affected conj (:id d))
+                                  (cond-> interface? (update :iface conj (:id d)))))))
+                        {:affected #{} :iface #{}}
+                        (:deltas change))]
+    (cond
+      whole
+      {:ids all-ids :affects-all? true :reason whole}
+
+      (empty? (:affected initial))
+      {:ids #{} :affects-all? false :reason nil}
+
+      :else
+      (let [start {:affected (into (:affected initial) always)
+                   :iface (into (:iface initial) always)}
+            step (fn [{:keys [affected iface]}]
+                   (let [body-adds (for [x affected
+                                         e (by-to x)
+                                         :when (= :body (:on e))]
+                                     [(:from e) (contains? iface x)])
+                         iface-adds (for [x iface
+                                          e (by-to x)]
+                                      [(:from e) true])
+                         all-adds (concat body-adds iface-adds)
+                         new-iface (into iface
+                                         (keep (fn [[id via-iface?]]
+                                                 (when (and via-iface?
+                                                            (not (contains? iface id)))
+                                                   id))
+                                               all-adds))
+                         new-affected (into affected (map first all-adds))]
+                     (when (or (not= new-affected affected)
+                               (not= new-iface iface))
+                       {:affected new-affected :iface new-iface})))
+            final (loop [state start]
+                    (if-let [next (step state)]
+                      (recur next)
+                      state))
+            displaced (:affected final)]
+        (if (some displaced triggers)
+          {:ids all-ids :affects-all? true :reason "affects-all trigger moved"}
+          {:ids displaced :affects-all? false :reason nil})))))
+
+(def gen-delta
+  (gen/one-of [(gen/fmap d-body gen-id) (gen/fmap d-iface gen-id)]))
+
+(def gen-change
+  (gen/fmap (fn [[ds aa?]]
+              (cond-> {:rev 1 :deltas ds}
+                aa? (assoc :affects-all? true)))
+            (gen/tuple (gen/vector gen-delta 0 4) gen/boolean)))
+
+(defspec frontier-walk-equals-reference-walk
+  40
+  (prop/for-all [gr gen-graph
+                 change gen-change]
+    (= (reference-impact gr change) (graph/impact gr change))))
 
 (defspec selection-is-a-partition
   50
