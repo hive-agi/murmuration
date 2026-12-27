@@ -1132,6 +1132,49 @@ func TestExec(t *testing.T) {
 	}
 }
 
+// TestRuleSourceParsers: a use of a source parser (go/parser, go/build, the
+// x/tools go/packages loader, analysistest) makes the owner of the use an
+// uncertain lookup, in any package and not only in a package that holds tests,
+// because it can read any file of the repository.
+func TestRuleSourceParsers(t *testing.T) {
+	setup := func(dir string) {
+		write(t, dir, "report/parse.go", `package report
+
+import (
+	"go/parser"
+	"go/token"
+)
+
+// CountDecls parses a Go file.
+func CountDecls(name string) (int, error) {
+	f, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
+	if err != nil {
+		return 0, err
+	}
+	return len(f.Decls), nil
+}
+
+// RenderCart is untouched by the parser.
+func RenderCart(n int) string { return "plain" }
+`)
+	}
+	dir := copyFixture(t)
+	setup(dir)
+	g := mustAnalyze(t, dir)
+	if !hasEdge(g, "go:shop-go/report.CountDecls", "*", "names-at-run-time") {
+		t.Errorf("a non-test function that parses source is not an uncertain lookup")
+	}
+	if hasEdge(g, "go:shop-go/report.RenderCart", "*", "names-at-run-time") {
+		t.Errorf("a function that does not parse source was made uncertain")
+	}
+	// a test of the package reaches it through the package's uses of it
+	got := reachAfterEditIn(t, setup, "price/price.go",
+		"const TaxBasisPoints = 1100", "const TaxBasisPoints = 1200")
+	if !got["test:go:shop-go/report_test.TestRender"] {
+		t.Errorf("a change elsewhere did not select report_test.TestRender, which reaches a parser: %v", keys(got))
+	}
+}
+
 func TestGraphHasSubjectsCallsAndTests(t *testing.T) {
 	dir := copyFixture(t)
 	g := mustAnalyze(t, dir)

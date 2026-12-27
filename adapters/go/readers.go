@@ -46,6 +46,10 @@ var uncertainReaders = map[string]bool{
 var uncertainReaderPackages = map[string]bool{
 	"os/exec":  true,
 	"go/build": true,
+
+	"go/parser":                                   true,
+	"golang.org/x/tools/go/packages":              true,
+	"golang.org/x/tools/go/analysis/analysistest": true,
 }
 
 // templateMethods are the template methods that read files: an interface

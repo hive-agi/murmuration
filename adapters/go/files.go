@@ -40,14 +40,6 @@ const (
 	walker
 )
 
-// sourceParsers are the packages whose use in a test makes what the test reads
-// unbounded: the test can parse any source file of the repository.
-var sourceParsers = map[string]bool{
-	"go/parser":   true,
-	"go/packages": true,
-	"go/ast":      true,
-}
-
 // fileReadEdges follows every reader function by use, not only by call: a
 // reader used as a value, as an argument, through a dot import or in any
 // other form names files the source does not bound, so its owner is an
@@ -110,7 +102,6 @@ func (a *analyzer) fileReadEdges(paths []string) {
 			}
 			a.fileEdge(owner, p.Dir, lit)
 		}
-		a.sourceParserEdges(path)
 	}
 }
 
@@ -202,27 +193,6 @@ func (a *analyzer) addFileSubject(rel string) bool {
 		Interface: "", Body: a.text(rel),
 	})
 	return true
-}
-
-// sourceParserEdges: a test package that parses Go source reads files no name
-// in the test bounds, so every test of the package is always selected.
-func (a *analyzer) sourceParserEdges(pkgPath string) {
-	p := a.pkgs[pkgPath]
-	parses := false
-	for imp := range p.Imports {
-		if sourceParsers[imp] {
-			parses = true
-			break
-		}
-	}
-	if !parses {
-		return
-	}
-	for _, t := range a.tests {
-		if testPackage(t) == pkgPath {
-			a.addEdge(unresolvedEdge(t))
-		}
-	}
 }
 
 // embedEdges: a go:embed variable reads the files its patterns name; a pattern
