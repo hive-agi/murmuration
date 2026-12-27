@@ -192,8 +192,11 @@
       (is (identical? (force (:go run/adapters)) (run/adapter-for root))))))
 
 (defn- build-analyzer!
-  "Build adapters/go into a temp binary with a private GOCACHE; returns its
-  absolute path. Fails loudly when no go toolchain is present."
+  "Build adapters/go into a temp binary with a private GOCACHE and return its
+  absolute path, or nil when the go program cannot be started: then the test
+  prints one line \"skipped: no go program\" and passes, unless CI is true,
+  where a missing go stays an error. A go build that starts and fails is an
+  error."
   []
   (let [dir (.toFile (Files/createTempDirectory "murmuration-go-build" (make-array FileAttribute 0)))
         exe (io/file dir "murmuration-go")
@@ -203,32 +206,43 @@
                    "GOCACHE" (.getAbsolutePath cache)
                    "HOME" home
                    "GOPATH" (str home "/go"))
-        {:keys [exit out err]} (shell/sh "go" "build" "-o" (.getAbsolutePath exe) "."
-                                         :dir (.getAbsolutePath (io/file "adapters/go"))
-                                         :env env)]
-    (when-not (zero? exit)
-      (throw (ex-info (str "go build of the analyzer failed (a go toolchain is required): " err out)
-                      {:exit exit})))
-    (.getAbsolutePath exe)))
+        result (try
+                 (shell/sh "go" "build" "-o" (.getAbsolutePath exe) "."
+                           :dir (.getAbsolutePath (io/file "adapters/go"))
+                           :env env)
+                 (catch java.io.IOException e
+                   (if (str/blank? (System/getenv "CI"))
+                     {:no-go true}
+                     (throw (ex-info (str "go build of the analyzer could not start (a go toolchain is required): "
+                                          (or (ex-message e) (str e)))
+                                     {})))))]
+    (if (:no-go result)
+      (do (println "skipped: no go program")
+          nil)
+      (let [{:keys [exit out err]} result]
+        (when-not (zero? exit)
+          (throw (ex-info (str "go build of the analyzer failed (a go toolchain is required): " err out)
+                          {:exit exit})))
+        (.getAbsolutePath exe)))))
 
 (deftest an-unchanged-tree-with-a-test-naming-git-selects-nothing
-  (let [{:keys [root]} (copy!)
-        analyzer (build-analyzer!)]
-    (put-file! root "murmuration.edn" (pr-str {:analyzer [analyzer]}))
-    (put-file! root "report/gitname_test.go"
-               (str "package report_test\n\nimport \"testing\"\n\n"
-                    "var gitName = \".git\"\n\n"
-                    "func TestGitName(t *testing.T) {\n"
-                    "\tif gitName == \"\" {\n\t\tt.Fatal(\"git\")\n\t}\n}\n"))
-    (git! root "add" ".")
-    (git! root "commit" "-q" "-m" "git name test")
-    (let [found (run/plan {:root root :since "HEAD" :classpath []})
-          data (run/plan-data found)]
-      (is (nil? (:all? found)))
-      (is (= [] (:run found))
-          "an unchanged tree with a test naming .git selects nothing")
-      (is (= 10 (:skipped data)))
-      (is (= "nothing changed" (:say data))))))
+  (when-let [analyzer (build-analyzer!)]
+    (let [{:keys [root]} (copy!)]
+      (put-file! root "murmuration.edn" (pr-str {:analyzer [analyzer]}))
+      (put-file! root "report/gitname_test.go"
+                 (str "package report_test\n\nimport \"testing\"\n\n"
+                      "var gitName = \".git\"\n\n"
+                      "func TestGitName(t *testing.T) {\n"
+                      "\tif gitName == \"\" {\n\t\tt.Fatal(\"git\")\n\t}\n}\n"))
+      (git! root "add" ".")
+      (git! root "commit" "-q" "-m" "git name test")
+      (let [found (run/plan {:root root :since "HEAD" :classpath []})
+            data (run/plan-data found)]
+        (is (nil? (:all? found)))
+        (is (= [] (:run found))
+            "an unchanged tree with a test naming .git selects nothing")
+        (is (= 10 (:skipped data)))
+        (is (= "nothing changed" (:say data)))))))
 
 (deftest tags-from-the-command-line-win-over-murmuration-edn
   (let [{:keys [root]} (copy!)]

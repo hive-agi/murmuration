@@ -239,8 +239,8 @@
                        (conj acc (nth ts (inc i)))
                        acc))))
 
-          (= "replace" (first ts))
-          (let [r (rest ts)]
+          (or (= "replace" (first ts)) (= "replace(" (first ts)))
+          (let [r (if (= "replace(" (first ts)) (cons "(" (rest ts)) (rest ts))]
             (if (= "(" (first r))
               (recur (rest ls) true acc)
               (let [rv (vec r)
@@ -266,8 +266,8 @@
             (recur (rest ls) false acc)
             (recur (rest ls) true (into acc ts)))
 
-          (= "use" (first ts))
-          (let [r (rest ts)]
+          (or (= "use" (first ts)) (= "use(" (first ts)))
+          (let [r (if (= "use(" (first ts)) (cons "(" (rest ts)) (rest ts))]
             (if (= "(" (first r))
               (recur (rest ls) true acc)
               (recur (rest ls) false (into acc r))))

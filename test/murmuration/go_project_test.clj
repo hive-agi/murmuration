@@ -245,3 +245,29 @@
       (is (re-find #"test id without a subject" (ex-message e)))
       (is (re-find #"TestGhost" (ex-message e)))
       (is (not (str/includes? (ex-message e) "\n"))))))
+
+(deftest replace-and-use-brackets-without-a-space-open-a-block
+  (let [top (.toFile (java.nio.file.Files/createTempDirectory
+                      "murmuration-gowork-nospace" (make-array java.nio.file.attribute.FileAttribute 0)))
+        root (io/file top "mods/one")]
+    (.mkdirs root)
+    (spit (io/file root "go.mod") "module example.com/one\n\ngo 1.24\n")
+    (testing "replace( without a space opens a block"
+      (spit (io/file root "go.mod")
+            "module example.com/one\n\ngo 1.24\n\nreplace(\n\texample.com/other => ../other\n)\n")
+      (is (some? (go/outside-build? root {"GOWORK" "off"}))
+          "replace( ... ) names ../other outside root"))
+    (testing "use( without a space opens a block"
+      (spit (io/file root "go.mod") "module example.com/one\n\ngo 1.24\n")
+      (spit (io/file root "go.work")
+            "go 1.24\n\nuse(\n\t.\n\t../other\n)\n")
+      (is (= "go.work" (:because (go/outside-build?
+                                 root {"GOWORK" (.getAbsolutePath (io/file root "go.work"))})))
+          "use( ... ) in the root's own go.work names ../other outside root"))
+    (testing "replace( inside root and use( inside root change nothing"
+      (.mkdirs (io/file root "sub"))
+      (spit (io/file root "go.mod")
+            "module example.com/one\n\ngo 1.24\n\nreplace(\n\texample.com/sub => ./sub\n)\n")
+      (spit (io/file root "go.work")
+            "go 1.24\n\nuse(\n\t.\n\t./sub\n)\n")
+      (is (nil? (go/outside-build? root {"GOWORK" (.getAbsolutePath (io/file root "go.work"))}))))))
