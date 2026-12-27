@@ -430,3 +430,21 @@
       (is (true? (p ".")) "the root itself")
       (is (false? (p "..")) "a path that leaves the root")
       (is (false? (p "")) "an empty string"))))
+
+(deftest a-semicolon-inside-a-string-does-not-hide-a-path-on-the-same-line
+  (testing "(f \"a;b\" \"src\"): the string after a semicolon in a string is still a place"
+    (let [places (clj/named-paths #(= % "src") "src/a/use.clj"
+                                  "(ns a.use)\n(defn f [] (g \"a;b\" \"src\"))\n" [])]
+      (is (= 1 (count places)))
+      (is (= 2 (:row (first places))))))
+  (testing "a whole-line comment gives none"
+    (is (empty? (clj/named-paths #(= % "src") "src/a/use.clj"
+                                 "(ns a.use)\n   ;; \"src\" is the code\n(defn f [] 1)\n" []))))
+  (testing "a place in a file marks its owner uncertain"
+    (let [g (analyze {"src/a/walk.clj" "(ns a.walk)\n(defn walk [opts] opts)\n"
+                      "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                      "test/a/walk_test.clj" "(ns a.walk-test (:require [a.walk :as w] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (w/walk [\"a;b\" \"src\"]))))\n"
+                      "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"})]
+      (is (contains? (uncertain-owners g) "clojure:a.walk-test/t"))
+      (is (= #{"test:clojure:a.walk-test" "test:clojure:a.other-test"}
+             (selected g "clojure:a.other/elsewhere"))))))

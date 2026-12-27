@@ -189,11 +189,14 @@
 (defn named-paths
   "Places outside the ns form where a string literal of one word names a path
   of the project: {:filename :row :col}. A word counts only when the token
-  before it and the token after it are both a double quote."
+  before it and the token after it are both a double quote. A whole-line
+  comment (first non-blank character is ;) is skipped; the rest of a line is
+  read as a whole, so a semicolon inside a string hides nothing and a trailing
+  comment that quotes a path marks its owner too."
   [path? filename text ns-forms]
   (for [[i line] (map-indexed vector (str/split-lines text))
-        :let [tokens (take-while #(not= ";" (second %)) (line-words line))]
-        [[_ before] [col word] [_ after]] (partition 3 1 (concat [nil] tokens [nil]))
+        :when (not (str/starts-with? (str/triml line) ";"))
+        [[_ before] [col word] [_ after]] (partition 3 1 (concat [nil] (line-words line) [nil]))
         :let [place {:filename filename :row (inc i) :col col}]
         :when (and (= "\"" before)
                    (= "\"" after)

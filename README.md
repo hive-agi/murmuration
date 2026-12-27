@@ -185,8 +185,8 @@ What static reading cannot settle selects more tests, not fewer:
 | a changed file nothing explains | all tests run |
 
 A string that names a path of the project (such as `"src"`) is an uncertain
-lookup too: a library that reads the project's files by a default path that the
-project never names is not seen.
+lookup too, so its test is always selected. A library that reads the project's
+files by a default path that the project never names is not seen.
 
 The selection works on whole test namespaces.
 
