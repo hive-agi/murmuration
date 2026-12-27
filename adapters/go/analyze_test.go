@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -1236,6 +1237,47 @@ func TestImportPathIsNoPath(t *testing.T) {
 	pg := mustAnalyze(t, plain)
 	if testReaches(pg, "test:go:shop-go/cart.TestImportPathIsNoPath", "*") {
 		t.Errorf("an import path string made its owner uncertain")
+	}
+}
+
+// TestRuleFileSubjectIsBytesHash: a file subject whose content is not valid
+// UTF-8 would lose bytes in the JSON. Its Body is a SHA-256 hex of the bytes,
+// so any change of any byte moves it.
+func TestRuleFileSubjectIsBytesHash(t *testing.T) {
+	setup := func(dir string) {
+		// 0xff is not valid UTF-8
+		write(t, dir, "report/testdata/binary.bin", "\xff\xfe\x00total")
+		write(t, dir, "report/binary_test.go", `package report_test
+
+import (
+	"os"
+	"testing"
+)
+
+func TestBinaryRead(t *testing.T) {
+	b, err := os.ReadFile("testdata/binary.bin")
+	if err != nil || len(b) == 0 {
+		t.Fatal(err)
+	}
+}
+`)
+	}
+	dir := copyFixture(t)
+	setup(dir)
+	g := mustAnalyze(t, dir)
+	s := subjectByID(t, g, "file:report/testdata/binary.bin")
+	if len(s.Body) != 64 {
+		t.Errorf("file body is not a sha256 hex: %q", s.Body)
+	}
+	for _, r := range s.Body {
+		if !strings.ContainsRune("0123456789abcdef", r) {
+			t.Errorf("file body has a non-hex character: %q", s.Body)
+			break
+		}
+	}
+	got := reachAfterEditIn(t, setup, "report/testdata/binary.bin", "total", "total\x01")
+	if !got["test:go:shop-go/report_test.TestBinaryRead"] {
+		t.Errorf("a byte change in a binary file selects %v", keys(got))
 	}
 }
 

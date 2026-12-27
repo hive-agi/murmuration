@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"go/ast"
 	"go/types"
 	"os"
@@ -176,8 +178,10 @@ func (a *analyzer) fileEdge(owner, dir, path string) {
 		Source: "analysis", Confidence: "seen"})
 }
 
-// addFileSubject adds a file subject once, its body the file's text; it
-// answers false when the file cannot be read.
+// addFileSubject adds a file subject once; it answers false when the file
+// cannot be read. Its Body is a SHA-256 hex of the bytes, not the text: a file
+// whose content is not valid UTF-8 would lose bytes in the JSON, and any
+// change of any byte moves the subject.
 func (a *analyzer) addFileSubject(rel string) bool {
 	if a.fileSubjects[rel] {
 		return true
@@ -187,10 +191,15 @@ func (a *analyzer) addFileSubject(rel string) bool {
 	if err != nil || info.IsDir() {
 		return false
 	}
+	data, err := os.ReadFile(abs)
+	if err != nil {
+		return false
+	}
+	sum := sha256.Sum256(data)
 	a.fileSubjects[rel] = true
 	a.subjects = append(a.subjects, Subject{
 		ID: "file:" + rel, Kind: "file", Lang: lang, File: rel,
-		Interface: "", Body: a.text(rel),
+		Interface: "", Body: hex.EncodeToString(sum[:]),
 	})
 	return true
 }
