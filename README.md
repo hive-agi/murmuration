@@ -133,6 +133,48 @@ The alias form that works for a later alias: this repository's own
 `:murmur {:main-opts ["-m" "murmuration.run"]}` runs as `clojure -M:test:murmur`
 (the last alias's `:main-opts` replaces the earlier one).
 
+### With kaocha
+
+A project that runs kaocha adds murmuration to the alias that runs it (kaocha
+itself is the project's), and one line to its `tests.edn`:
+
+```clojure
+;; tests.edn - keep murmuration's plugin LAST, so it sees what the others changed
+{:plugins [:kaocha.plugin/filter :murmuration.adapter.kaocha/plugin]}
+```
+
+```clojure
+;; deps.edn
+{:aliases {:test {:extra-deps {lambdaisland/kaocha {:mvn/version "1.91.1392"}
+                               murmuration/murmuration {:local/root "/path/to/murmuration"}}
+                  :main-opts ["-m" "kaocha.runner"]}}}
+```
+
+Then the project's own `clojure -M:test` runs only what the change can reach.
+The skipped namespaces are marked through kaocha's own `:kaocha.testable/skip`,
+so `--focus`, `--skip`, suites, ns-patterns and reporters keep working.
+
+- The same rules as above: the first run records, a failed run records nothing,
+  `MURMURATION=off` runs everything, CI runs everything unless
+  `MURMURATION=on`, and an error of murmuration runs everything.
+- Suite ids, `--focus` and `--focus-meta` on the command line name tests: they
+  always run and nothing is recorded. `--skip` and `--skip-meta` apply the plan
+  and record nothing. Focus and skip in `tests.edn` are the project's normal
+  run: the plan applies and the run is recorded.
+- Watch mode runs everything and records nothing.
+- Only `clojure.test` namespaces are skipped. Another test type (cucumber,
+  cljs) is not known to murmuration and is never skipped.
+- A `:kaocha.filter/focus-meta` key in `tests.edn` or in a suite that matches
+  any test (one namespace you marked, say) means the rest did not run, so
+  nothing is recorded and one line says so. Same when another plugin drops a
+  namespace the plan wanted, or when any testable carries a load error. A
+  `:kaocha.filter/skip` or `:kaocha.filter/focus` standing in `tests.edn` is
+  the project's normal run and is recorded.
+- A profile or `#env` value that changes `:kaocha/tests`, the `:kaocha.filter/*`
+  keys, `:kaocha/bindings` or `:kaocha/plugins` makes the baseline no longer
+  apply, and everything runs.
+- When nothing is left kaocha warns and exits 0, and the old record stays.
+
 ### The other way: `murmuration.run`
 
 The project needs a `deps.edn`, a git history and `clojure.test` tests. From its
@@ -238,6 +280,8 @@ in adapters.
 | `murmuration.adapter.git` | a diff into a change |
 | `murmuration.adapter.baseline` | the state of the last green run |
 | `murmuration.adapter.cognitect` | cognitect.test-runner with murmuration in front of it |
+| `murmuration.adapter.kaocha` | kaocha plugin with murmuration in front of it |
+| `murmuration.adapter.selection` | what the two runners share: state, plan, decision, record |
 | `murmuration.run` | the command above |
 
 Run its own tests with `clojure -M:test`.

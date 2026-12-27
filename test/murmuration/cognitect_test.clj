@@ -1,13 +1,15 @@
 (ns murmuration.cognitect-test
-  "murmuration.adapter.cognitect: the pure decision first, then the acceptance
-  list on a copy of examples/shop. The runner is a stand-in that records what
-  it is asked to run, so no shop test namespace is loaded here."
+  "murmuration.adapter.cognitect: the pure decision first (selection/decide),
+  then the acceptance list on a copy of examples/shop. The runner is a stand-in
+  that records what it is asked to run, so no shop test namespace is loaded
+  here."
   (:require [clojure.java.io :as io]
             [clojure.java.shell :as shell]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [murmuration.adapter.baseline :as baseline]
-            [murmuration.adapter.cognitect :as cognitect])
+            [murmuration.adapter.cognitect :as cognitect]
+            [murmuration.adapter.selection :as selection])
   (:import (java.nio.file Files)
            (java.nio.file.attribute FileAttribute)))
 
@@ -16,7 +18,7 @@
 (def state {:tree "aaaa" :aliases [:test] :java "27" :murmuration "0.1.0" :classpath "c1"})
 
 (defn- decide [m]
-  (cognitect/decide (merge {:options {} :candidates '[a-test b-test]
+  (selection/decide (merge {:candidates '[a-test b-test] :named? false :narrowed? false
                             :env {} :recorded state :baseline state
                             :state (assoc state :tree "newtree")
                             :plan {:run [{:ns 'a-test :why []}] :skip '[b-test]
@@ -47,18 +49,15 @@
       (is (= ["murmuration: all 2 test namespaces, everything runs: change marked affects-all data.edn"]
              (:lines d)))))
   (testing "the user names tests with -n, -r or -v: the runner gets the original options"
-    (doseq [opts [{:namespace '#{b-test}} {:namespace-regex #{#"b.*"}} {:var '#{b-test/t}}
-                  {:var '#{a-test/t}}]]
-      (let [d (decide {:options opts})]
-        (is (= :all (:mode d)))
-        (is (true? (:delegate? d)) "no plan, the runner gets the original options")
-        (is (= '[a-test b-test] (:run d)))
-        (is (false? (:record? d)))
-        (is (nil? (:state d)))
-        (is (= ["murmuration: the tests you named, nothing left out"] (:lines d))))))
+    (let [d (decide {:named? true})]
+      (is (= :all (:mode d)))
+      (is (true? (:delegate? d)) "no plan, the runner gets the original options")
+      (is (= '[a-test b-test] (:run d)))
+      (is (false? (:record? d)))
+      (is (nil? (:state d)))
+      (is (= ["murmuration: the tests you named, nothing left out"] (:lines d)))))
   (testing "-i, -e and -d narrow a run too"
-    (doseq [opt [:include :exclude :dir]]
-      (is (false? (:record? (decide {:options {opt #{:x}}}))))))
+    (is (false? (:record? (decide {:narrowed? true})))))
   (testing "MURMURATION=off delegates the original options and records nothing"
     (let [d (decide {:env {"MURMURATION" "off"}})]
       (is (true? (:delegate? d)))
