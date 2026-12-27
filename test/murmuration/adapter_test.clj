@@ -91,6 +91,19 @@
                     "test/s/run_test.clj" "(ns s.run-test (:require s.suite [clojure.test :as test :refer [deftest is]]))\n(deftest t (is (test/run-tests 's.suite)))\n"})]
     (is (= #{"test:clojure:s.run-test"} (selected g "clojure:s.suite/fresh")))))
 
+(deftest an-unknown-symbol-is-an-uncertain-lookup
+  (testing "a name the analysis cannot resolve moves its owner on every change, reaching the tests that reach it"
+    (let [g (analyze {"src/a/use.clj" "(ns a.use)\n(defn caller [] (made-by-an-unknown-macro))\n"
+                      "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                      "src/a/quiet.clj" "(ns a.quiet)\n(defn quiet-fn [] 3)\n"
+                      "test/a/use_test.clj" "(ns a.use-test (:require [a.use :as u] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (u/caller))))\n"
+                      "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"
+                      "test/a/quiet_test.clj" "(ns a.quiet-test (:require [a.quiet :as q] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 3 (q/quiet-fn))))\n"})]
+      (is (= #{"test:clojure:a.use-test" "test:clojure:a.quiet-test"}
+             (selected g "clojure:a.quiet/quiet-fn"))
+          "a change elsewhere moves the unresolved owner and selects its test, not an unrelated one")
+      (is (not (contains? (selected g "clojure:a.quiet/quiet-fn") "test:clojure:a.other-test"))))))
+
 (def outside-lib
   {"lib/api.clj" "(ns lib.api (:require [lib.inner :as i]))\n(defmacro check [x] `(i/work ~x))\n"
    "lib/inner.clj" "(ns lib.inner (:require [a.core :as c]))\n(defn work [x] (c/lonely))\n"

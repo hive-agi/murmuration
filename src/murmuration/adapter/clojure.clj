@@ -215,6 +215,24 @@
       (and (core? (:to u)) (contains? open-vars (:name u)))
       [(edges/unresolved-edge v)])))
 
+(def ^:private unresolved-finding-types
+  "clj-kondo findings that say a name could not be resolved to a definition."
+  #{:unresolved-symbol :unresolved-var :unresolved-namespace})
+
+(defn- unresolved-findings-edges
+  "An unresolved reference is an uncertain lookup: it moves its owner on every
+  change. clj-kondo reports these findings only for names it could not
+  resolve, so local bindings and syntax-quoted gensyms are not among them.
+  A finding whose file has no namespace is already in :unresolved."
+  [owner ns-by-file findings]
+  (for [f findings
+        :when (and (contains? unresolved-finding-types (:type f))
+                   (:filename f) (:row f) (:col f))
+        :let [from (ns-by-file (:filename f))]
+        :when from]
+    (edges/unresolved-edge
+     (owner {:filename (:filename f) :row (:row f) :col (:col f) :from from}))))
+
 (defn- impl-edges
   "An implementer and what it implements reach each other. A caller of the
   method may land in any implementation."
@@ -270,11 +288,14 @@
     :texts       file name -> text, for every source file
     :test-file?  predicate on a file name
     :unresolved  file names clj-kondo could not read
+    :findings    clj-kondo findings; an unresolved name in one is an uncertain
+                 lookup, so its owner is moved by every change
   A source file that gives no namespace is unresolved too."
-  [{:keys [analysis texts test-file? unresolved source-tool]}]
+  [{:keys [analysis texts test-file? unresolved findings source-tool]}]
   (let [definitions (filter #(contains? texts (:filename %)) (:var-definitions analysis))
         namespaces (:namespace-definitions analysis)
         modules (set (map :name namespaces))
+        ns-by-file (into {} (map (juxt :filename :name)) namespaces)
         by-id (group-by #(definition-id (:ns %) (:name %)) definitions)
         definition-ids (set (keys by-id))
         ids-by-name (update-vals (group-by (comp str :name) definitions)
@@ -310,6 +331,7 @@
         (sibling-edges definitions)
         (mapcat #(usage-edges owner definition-ids ids-by-name modules symbols-by-file %)
                 (:var-usages analysis))
+        (unresolved-findings-edges owner ns-by-file findings)
         (mapcat #(symbol-edges owner definition-ids modules %) (:symbols analysis))
         (for [[filename forms] (group-by :filename namespaces)
               place (named-modules modules filename (texts filename) forms)
@@ -377,4 +399,5 @@
               :texts (into {} (map (juxt rel slurp)) files)
               :test-file? (fn [f] (boolean (some #(str/starts-with? f (str % "/")) test-paths)))
               :unresolved (for [f findings :when (= :syntax (:type f))] (rel (:filename f)))
+              :findings (map rename findings)
               :source-tool {:name "clj-kondo"}})))
