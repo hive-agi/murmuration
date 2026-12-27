@@ -393,6 +393,26 @@ func TestRuleComputedPathIsUncertain(t *testing.T) {
 	}
 }
 
+func TestRuleEmbed(t *testing.T) {
+	// a go:embed variable reads the files its pattern names
+	base := copyFixture(t)
+	g := mustAnalyze(t, base)
+	if !hasEdge(g, "go:shop-go/report.Template", "file:report/template.txt", "reads-resource") {
+		t.Errorf("Template has no reads-resource edge to its embedded file")
+	}
+	got := reachAfterEdit(t, "report/template.txt", "total %d", "total %d\n")
+	// TestMain calls setup, which reads report.Template, so every test of
+	// report_test moves, and no test of another package does
+	want := map[string]bool{
+		"test:go:shop-go/report_test.TestTemplateEmbed":  true,
+		"test:go:shop-go/report_test.TestRender":         true,
+		"test:go:shop-go/report_test.TestReceiptLiteral": true,
+	}
+	if !sameSet(got, want) {
+		t.Errorf("template.txt selects %v", keys(got))
+	}
+}
+
 func TestGraphHasSubjectsCallsAndTests(t *testing.T) {
 	dir := copyFixture(t)
 	g := mustAnalyze(t, dir)
