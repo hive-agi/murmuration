@@ -232,9 +232,22 @@ func reachAfterEdit(t *testing.T, rel, from, to string, tags ...string) map[stri
 // tests included, with the graph it was read from.
 func reachRawAfterEdit(t *testing.T, rel, from, to string, tags ...string) (map[string]bool, *Graph) {
 	t.Helper()
+	return reachRawAfterEditIn(t, nil, rel, from, to, tags...)
+}
+
+// reachRawAfterEditIn does the same on two copies of the fixture that both go
+// through `setup` first, so a rule may be exercised on a fixture of its own.
+func reachRawAfterEditIn(t *testing.T, setup func(dir string), rel, from, to string, tags ...string) (map[string]bool, *Graph) {
+	t.Helper()
 	base := copyFixture(t)
+	if setup != nil {
+		setup(base)
+	}
 	baseline := mustAnalyze(t, base, tags...)
 	edited := copyFixture(t)
+	if setup != nil {
+		setup(edited)
+	}
 	edit(t, edited, rel, from, to)
 	after := mustAnalyze(t, edited, tags...)
 	changed := changedSubjects(baseline, after)
@@ -410,6 +423,85 @@ func TestRuleEmbed(t *testing.T) {
 	}
 	if !sameSet(got, want) {
 		t.Errorf("template.txt selects %v", keys(got))
+	}
+}
+
+func TestRuleGoModAndBuildScripts(t *testing.T) {
+	// go.mod, go.sum, vendor and the build scripts reach everything: each is
+	// a file subject with the trigger edge "*" -> file:<path>
+	base := copyFixture(t)
+	write(t, base, "Makefile", "test:\n\tgo test ./...\n")
+	g := mustAnalyze(t, base)
+	for _, id := range []string{"file:go.mod", "file:Makefile"} {
+		if !hasSubject(g, id) {
+			t.Errorf("no file subject %q", id)
+		}
+		if !hasEdge(g, "*", id, "affects-all") {
+			t.Errorf("no affects-all edge to %q", id)
+		}
+	}
+	// an edit of go.mod selects every test, the always-moved ones included
+	got, after := reachRawAfterEdit(t, "go.mod", "go 1.24", "go 1.24\n\n// edited")
+	if !sameSet(got, allTests(after)) {
+		t.Errorf("go.mod selects %v, want every test", keys(got))
+	}
+}
+
+func TestRuleReflectIsUncertain(t *testing.T) {
+	// a subject that uses reflect names at run time what the source does not:
+	// it is an uncertain lookup, and its test is always moved
+	reflectTest := func(dir string) {
+		write(t, dir, "price/reflect_test.go", `package price
+
+import (
+	"reflect"
+	"testing"
+)
+
+func TestFieldByName(t *testing.T) {
+	it := Item{Name: "tea", Cents: 100, Quantity: 2}
+	v := reflect.ValueOf(it)
+	if v.FieldByName("Cents").Int() != 100 {
+		t.Fatal("cents")
+	}
+}
+`)
+	}
+	dir := copyFixture(t)
+	reflectTest(dir)
+	g := mustAnalyze(t, dir)
+	if !hasEdge(g, "test:go:shop-go/price.TestFieldByName", "*", "names-at-run-time") {
+		t.Errorf("TestFieldByName is not an uncertain lookup")
+	}
+	got, _ := reachRawAfterEditIn(t, reflectTest, "price/price.go",
+		"const TaxBasisPoints = 1100", "const TaxBasisPoints = 1200")
+	if !got["test:go:shop-go/price.TestFieldByName"] {
+		t.Errorf("a change of the tax did not select TestFieldByName: %v", keys(got))
+	}
+}
+
+func TestRuleTypeErrorMakesThePackageUncertain(t *testing.T) {
+	// a type error in a package makes the whole package uncertain: the package
+	// and every subject of it are uncertain lookups, so every test of it and
+	// of what links it always runs. The graph is not marked whole-domain.
+	dir := copyFixture(t)
+	edit(t, dir, "cart/cart.go", "n += line", "n += line + \"oops\"")
+	g := mustAnalyze(t, dir)
+	if len(g.Unresolved) != 0 {
+		t.Errorf("a type error marked the whole domain: %v", g.Unresolved)
+	}
+	if !hasEdge(g, "go:shop-go/cart", "*", "names-at-run-time") {
+		t.Errorf("the package with a type error is not an uncertain lookup")
+	}
+	if !hasEdge(g, "go:shop-go/cart.Cart.Total", "*", "names-at-run-time") {
+		t.Errorf("a subject of the package with a type error is not uncertain")
+	}
+	if always := alwaysMovedTests(g); !always["test:go:shop-go/cart.TestTotal"] {
+		t.Errorf("TestTotal is not always moved: %v", keys(always))
+	}
+	// a test of another package that does not link cart is not always moved
+	if always := alwaysMovedTests(g); always["test:go:shop-go/price.TestWithTax"] {
+		t.Errorf("price.TestWithTax was made uncertain by a cart type error")
 	}
 }
 

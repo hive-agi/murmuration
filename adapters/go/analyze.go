@@ -88,7 +88,7 @@ type analyzer struct {
 	subjects        []Subject
 	edges           []Edge
 	tests           []string
-	unresolved      map[string]bool
+	unresolved      map[string]bool // subject ids that are uncertain lookups
 	covered         map[string][]span
 	owners          map[string][]span
 	fileMod         map[string]string
@@ -107,7 +107,8 @@ func (a *analyzer) addSubject(s Subject, rel string, from, to int) {
 
 func (a *analyzer) addEdge(e Edge) { a.edges = append(a.edges, e) }
 
-func (a *analyzer) addUnresolved(id string) { a.unresolvedEdges = append(a.unresolvedEdges, id) }
+// addUnresolved marks a subject as an uncertain lookup: it depends on "*".
+func (a *analyzer) addUnresolved(id string) { a.unresolved[id] = true }
 
 func (a *analyzer) ownerAt(rel string, off int) string {
 	var best *span
@@ -207,6 +208,8 @@ func analyze(dir string, tags []string) (*Graph, error) {
 	a.testMainEdges()
 	a.fileReadEdges(paths)
 	a.embedEdges(paths)
+	a.uncertainEdges(paths)
+	a.triggerEdges()
 	a.usesEdges(paths)
 	return a.graph(), nil
 }
@@ -449,13 +452,18 @@ func (a *analyzer) usesEdges(paths []string) {
 }
 
 func (a *analyzer) graph() *Graph {
+	// a package that did not type-check is uncertain as a whole: the package
+	// and every subject of it are uncertain lookups, so every test of it and
+	// every test whose binary links it always runs. The rest of the module is
+	// not marked: :unresolved stays empty.
 	for pkgPath := range a.illTyped {
-		a.addUnresolved("go:" + pkgPath)
+		a.unresolved["go:"+pkgPath] = true
 	}
-	for _, id := range a.unresolvedEdges {
-		a.addEdge(unresolvedEdge(id))
+	for id := range a.unresolved {
+		a.edges = append(a.edges, unresolvedEdge(id))
+		module := strings.TrimPrefix(id, "go:")
 		for _, s := range a.subjects {
-			if s.Module == strings.TrimPrefix(id, "go:") && s.ID != id {
+			if s.Module == module && s.ID != id {
 				a.edges = append(a.edges, unresolvedEdge(s.ID))
 			}
 		}
@@ -482,18 +490,15 @@ func (a *analyzer) graph() *Graph {
 	})
 	tests := append([]string(nil), a.tests...)
 	sort.Strings(tests)
-	unresolved := make([]string, 0, len(a.unresolved))
-	for u := range a.unresolved {
-		unresolved = append(unresolved, u)
-	}
-	sort.Strings(unresolved)
+	// :unresolved stays empty: an unanalysed part of the module is an
+	// uncertain lookup of its subjects, never the whole domain
 	return &Graph{
 		FormatVersion: 1,
 		Lang:          lang,
 		Subjects:      subjects,
 		Tests:         tests,
 		Edges:         edges,
-		Unresolved:    unresolved,
+		Unresolved:    []string{},
 	}
 }
 
