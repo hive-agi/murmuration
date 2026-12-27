@@ -253,19 +253,30 @@ func (a *analyzer) processPackage(pkgPath string, p *packages.Package) {
 	}
 	files := make([]string, 0, len(p.Syntax))
 	stripped := map[string]string{}
+	hasNonTestFile := false
 	for _, f := range p.Syntax {
 		rel := a.rel(a.fset.Position(f.Pos()).Filename)
 		text := a.text(rel)
 		files = append(files, rel)
 		stripped[rel] = stripComments(text, a.commentKeepSet(f))
-		a.fileMod[rel] = modID
 		isTestFile := strings.HasSuffix(rel, "_test.go")
+		if !isTestFile {
+			hasNonTestFile = true
+		}
+		// a subject declared in a _test.go file is compiled only into the
+		// test binary of its own directory, never into another package's
+		// binary: its module is "<pkg>.test" (R21)
+		module := pkgPath
+		if isTestFile {
+			module = testBinary(pkgPath) + ".test"
+		}
+		a.fileMod[rel] = modID
 		for _, d := range f.Decls {
 			switch decl := d.(type) {
 			case *ast.FuncDecl:
-				a.funcDecl(p, pkgPath, rel, text, isTestFile, decl)
+				a.funcDecl(p, pkgPath, module, rel, text, isTestFile, decl)
 			case *ast.GenDecl:
-				a.genDecl(p, pkgPath, rel, text, decl)
+				a.genDecl(p, pkgPath, module, rel, text, decl)
 			}
 		}
 	}
@@ -275,8 +286,13 @@ func (a *analyzer) processPackage(pkgPath string, p *packages.Package) {
 	for _, rel := range files {
 		parts = append(parts, outside(stripped[rel], a.covered[rel]))
 	}
+	// the external test package P_test is compiled only into P's test binary
+	pkgModule := pkgPath
+	if !hasNonTestFile {
+		pkgModule = testBinary(pkgPath) + ".test"
+	}
 	a.subjects = append(a.subjects, Subject{
-		ID: modID, Kind: "module", Lang: lang, Module: pkgPath, Name: p.Name,
+		ID: modID, Kind: "module", Lang: lang, Module: pkgModule, Name: p.Name,
 		File: first(files), Interface: "package " + p.Name, Body: strings.Join(parts, "\n"),
 	})
 	a.subjectIDs[modID] = true
@@ -299,7 +315,7 @@ func (a *analyzer) isProject(path string) bool {
 	return ok
 }
 
-func (a *analyzer) funcDecl(p *packages.Package, pkgPath, rel, text string, isTestFile bool, decl *ast.FuncDecl) {
+func (a *analyzer) funcDecl(p *packages.Package, pkgPath, module, rel, text string, isTestFile bool, decl *ast.FuncDecl) {
 	name := decl.Name.Name
 	obj, _ := p.TypesInfo.Defs[decl.Name].(*types.Func)
 	if obj == nil {
@@ -318,7 +334,7 @@ func (a *analyzer) funcDecl(p *packages.Package, pkgPath, rel, text string, isTe
 	if isTestFile && decl.Recv == nil && isTestFuncName(name) && isTestSignature(name, sig) {
 		id := "test:go:" + pkgPath + "." + name
 		a.addSubject(Subject{
-			ID: id, Kind: "test", Lang: lang, Module: pkgPath, Name: name, File: rel,
+			ID: id, Kind: "test", Lang: lang, Module: module, Name: name, File: rel,
 			Interface: a.sigText(pkgPath, sig), Body: body,
 		}, rel, from, to)
 		a.tests = append(a.tests, id)
@@ -336,13 +352,13 @@ func (a *analyzer) funcDecl(p *packages.Package, pkgPath, rel, text string, isTe
 		subjectName = recv + "." + name
 	}
 	a.addSubject(Subject{
-		ID: id, Kind: "definition", Lang: lang, Module: pkgPath, Name: subjectName, File: rel,
+		ID: id, Kind: "definition", Lang: lang, Module: module, Name: subjectName, File: rel,
 		Interface: a.sigText(pkgPath, sig), Body: body,
 	}, rel, from, to)
 	a.addEdge(edge(id, "go:"+pkgPath, "requires"))
 }
 
-func (a *analyzer) genDecl(p *packages.Package, pkgPath, rel, text string, decl *ast.GenDecl) {
+func (a *analyzer) genDecl(p *packages.Package, pkgPath, module, rel, text string, decl *ast.GenDecl) {
 	switch decl.Tok {
 	case token.TYPE:
 		for _, spec := range decl.Specs {
@@ -362,7 +378,7 @@ func (a *analyzer) genDecl(p *packages.Package, pkgPath, rel, text string, decl 
 				kind = "dispatch"
 			}
 			a.addSubject(Subject{
-				ID: id, Kind: kind, Lang: lang, Module: pkgPath, Name: ts.Name.Name,
+				ID: id, Kind: kind, Lang: lang, Module: module, Name: ts.Name.Name,
 				File: rel, Interface: a.typeInterface(pkgPath, obj), Body: "",
 			}, rel, from, to)
 			a.addEdge(edge(id, "go:"+pkgPath, "requires"))
@@ -375,7 +391,7 @@ func (a *analyzer) genDecl(p *packages.Package, pkgPath, rel, text string, decl 
 					}
 					mid := "go:" + pkgPath + "." + ts.Name.Name + "." + m.Name()
 					a.addSubject(Subject{
-						ID: mid, Kind: "definition", Lang: lang, Module: pkgPath,
+						ID: mid, Kind: "definition", Lang: lang, Module: module,
 						Name: ts.Name.Name + "." + m.Name(), File: rel,
 						Interface: a.sigText(pkgPath, msig), Body: "",
 					}, rel, from, to)
@@ -400,7 +416,7 @@ func (a *analyzer) genDecl(p *packages.Package, pkgPath, rel, text string, decl 
 				}
 				id := "go:" + pkgPath + "." + nm.Name
 				a.addSubject(Subject{
-					ID: id, Kind: "definition", Lang: lang, Module: pkgPath, Name: nm.Name,
+					ID: id, Kind: "definition", Lang: lang, Module: module, Name: nm.Name,
 					File: rel, Interface: a.valueInterface(pkgPath, obj, vs, rel, text), Body: "",
 				}, rel, from, to)
 				a.addEdge(edge(id, "go:"+pkgPath, "requires"))
@@ -481,9 +497,13 @@ func (a *analyzer) graph() *Graph {
 	}
 	for id := range a.unresolved {
 		a.edges = append(a.edges, unresolvedEdge(id))
-		module := strings.TrimPrefix(id, "go:")
+		pkgPath := strings.TrimPrefix(id, "go:")
+		binary := testBinary(pkgPath) + ".test"
 		for _, s := range a.subjects {
-			if s.Module == module && s.ID != id {
+			if s.Module != pkgPath && s.Module != binary {
+				continue
+			}
+			if s.ID != id {
 				a.edges = append(a.edges, unresolvedEdge(s.ID))
 			}
 		}

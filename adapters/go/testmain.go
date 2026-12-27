@@ -11,16 +11,19 @@ func testBinary(pkgPath string) string {
 // testMainEdges: TestMain runs before every test of its binary and what it
 // calls runs with it, so every test of the binary depends on TestMain. Since x
 // and x_test share one binary, TestMain of either reaches every test of both.
+// A subject declared in a _test.go file carries its test binary "<pkg>.test"
+// as its module (R21), which is the key that joins the two sides.
 // TestMain's own body names its calls as any other definition does.
 func (a *analyzer) testMainEdges() {
 	mainByBinary := map[string]string{}
 	for _, s := range a.subjects {
-		if s.Name == "TestMain" && s.Kind == "definition" {
-			mainByBinary[testBinary(s.Module)] = s.ID
+		if s.Name == "TestMain" && s.Kind == "definition" && strings.HasSuffix(s.Module, ".test") {
+			mainByBinary[s.Module] = s.ID
 		}
 	}
 	for _, t := range a.tests {
-		if id, ok := mainByBinary[testBinary(testPackage(t))]; ok && id != t {
+		binary := testBinary(testPackage(t)) + ".test"
+		if id, ok := mainByBinary[binary]; ok && id != t {
 			a.addEdge(edge(t, id, "uses"))
 		}
 	}

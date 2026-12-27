@@ -7,14 +7,15 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
-// addBounds fills the "bounds" key of a graph: for every package path that
-// has tests, the sorted import paths of all packages of this module that are
-// in its test binary, itself included.
+// addBounds fills the "bounds" key of a graph: for every test binary "<pkg>.test"
+// that has a generated test main, the sorted import paths of all packages of
+// this module in that binary, plus the binary key "<pkg>.test" itself.
 //
 // The information comes from the loaded packages: go/packages loads a
 // generated <pkg>.test main for each package with tests, and its Imports are
-// the packages compiled into that binary. x and x_test are one binary, so both
-// package paths get the same list. Only packages of this module are listed.
+// the packages compiled into that binary. x and x_test are one binary, so there
+// is a single key "<pkg>.test" and no key for the package paths themselves
+// (R21). Only packages of this module are listed.
 func (a *analyzer) addBounds(loaded []*packages.Package) {
 	// the module packages of the loader, to keep only project paths in a binary
 	project := map[string]bool{}
@@ -57,34 +58,32 @@ func (a *analyzer) addBounds(loaded []*packages.Package) {
 			}
 		}
 		walk(p)
-		// the package paths that carry tests: the test main's directory and
-		// the external test package x_test, both keys of the same list
-		var keys []string
+		// one key per test binary: x and x_test share "<pkg>.test"
 		base := strings.TrimSuffix(p.PkgPath, ".test")
-		if project[base] {
-			keys = append(keys, base)
+		key := p.PkgPath
+		if !project[base] && !project[base+"_test"] {
+			continue
 		}
-		if project[base+"_test"] {
-			keys = append(keys, base+"_test")
-		}
+		inBinary[key] = true
 		list := make([]string, 0, len(inBinary))
 		for path := range inBinary {
 			list = append(list, path)
 		}
 		sort.Strings(list)
-		for _, k := range keys {
-			bounds[k] = list
-		}
+		bounds[key] = list
 	}
 	// a package with tests but no test main seen: it is its own binary
 	for _, pkgPath := range sortedPaths(a.pkgs) {
-		if _, ok := bounds[pkgPath]; ok {
+		key := testBinary(pkgPath) + ".test"
+		if _, ok := bounds[key]; ok {
 			continue
 		}
 		if !a.packageHasTests(pkgPath) {
 			continue
 		}
-		bounds[pkgPath] = []string{pkgPath}
+		list := []string{pkgPath, key}
+		sort.Strings(list)
+		bounds[key] = list
 	}
 	a.bounds = bounds
 }
