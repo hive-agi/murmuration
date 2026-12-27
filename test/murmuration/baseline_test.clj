@@ -74,7 +74,7 @@
 (deftest the-record-is-usable-when-what-it-depends-on-agrees
   (let [root (io/file (repo! files) ".")
         s (baseline/state root {:aliases [:test]})]
-    (is (= #{:tree :aliases :java :murmuration} (set (keys s))))
+    (is (= #{:tree :aliases :java :murmuration :classpath} (set (keys s))))
     (is (= [:test] (:aliases s)))
     (is (string? (:tree s)))
     (is (string? (:murmuration s)))
@@ -121,3 +121,32 @@
         (spit f (str/replace data (:tree s)
                              "1111111111111111111111111111111111111111"))
         (is (nil? (baseline/load root)))))))
+
+(deftest state-sees-the-classpath
+  (testing "a changed file in an outside classpath directory makes the record unusable"
+    (let [root (io/file (repo! files) ".")
+          outside (.toFile (Files/createTempDirectory "murmuration-lib"
+                                                      (make-array FileAttribute 0)))
+          dep (io/file outside "src/dep.clj")]
+      (io/make-parents dep)
+      (spit dep "(ns dep)\n")
+      (let [s1 (baseline/state root {:aliases [:test]} [outside])
+            s2 (baseline/state root {:aliases [:test]} [outside])
+            _ (.setLastModified dep (+ (.lastModified dep) 2000))
+            _ (spit dep "(ns dep)\n(defn x [] 1)\n")
+            s3 (baseline/state root {:aliases [:test]} [outside])]
+        (is (string? (:classpath s1)))
+        (is (= (:classpath s1) (:classpath s2)))
+        (is (baseline/usable? s1 s2))
+        (is (not= (:classpath s1) (:classpath s3)))
+        (is (not (baseline/usable? s1 s3))))))
+  (testing "a changed ignored file in a classpath directory inside the root"
+    (let [top (repo! files)
+          root (io/file top ".")
+          ignored (io/file root "ignored.txt")
+          _ (spit ignored "one\n")
+          s1 (baseline/state root {:aliases [:test]} [root])
+          _ (spit ignored "two\n")
+          s2 (baseline/state root {:aliases [:test]} [root])]
+      (is (not= (:classpath s1) (:classpath s2)))
+      (is (not (baseline/usable? s1 s2))))))

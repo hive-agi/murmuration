@@ -62,17 +62,21 @@
          (some (fn [r] (re-matches r (name ns-name))) regs)))))
 
 (defn decide
-  "What runs, and whether the result may be recorded. Pure.
+  "What runs, whether the result may be recorded, and which state that record
+  holds. Pure.
     :options    parsed options of cognitect.test-runner
     :candidates namespaces (symbols) those options select, before murmuration
     :plan       murmuration.run/plan result, or nil when there is none to use
     :baseline   the usable recorded state, or nil
     :recorded   the recorded state when one exists, usable or not
+    :state      the state of the project computed BEFORE the run
     :failure    a line saying why murmuration could not select, if it could not
     :env        the environment map, as System/getenv gives it
   Returns {:mode :all|:select :delegate? bool :run [sym] :skip [sym]
-           :record? bool :lines [string]}."
-  [{:keys [options candidates plan recorded baseline failure env]}]
+           :record? bool :state state-or-nil :lines [string]}.
+  Only a state computed before the run is ever recorded: a file saved while
+  the tests run must not be recorded as green."
+  [{:keys [options candidates plan recorded baseline state failure env]}]
   (let [options (or options {})
         candidates (vec (sort (distinct candidates)))
         total (count candidates)
@@ -83,22 +87,27 @@
     (cond
       (off? env)
       {:mode :all :delegate? true :run candidates :skip [] :record? false
+       :state nil
        :lines [(all-line "MURMURATION=off")]}
 
       (ci-gate? env)
       {:mode :all :delegate? true :run candidates :skip [] :record? false
+       :state nil
        :lines [(all-line "CI")]}
 
       failure
-      {:mode :all :delegate? false :run candidates :skip []
-       :record? (not narrowed)
+      {:mode :all :delegate? false :run candidates :skip [] :record? false
+       :state nil
        :lines [(all-line (str "murmuration failed, running everything: " failure))]}
 
       (nil? baseline)
       {:mode :all :delegate? false :run candidates :skip []
-       :record? (not narrowed)
+       :record? (and (not narrowed) (some? state))
+       :state (when-not narrowed state)
        :lines [(all-line (if recorded
-                           "the recorded baseline no longer applies"
+                           (str "the recorded baseline no longer applies ("
+                                (str/join ", " (map name (baseline/differing-keys recorded state)))
+                                ")")
                            "no baseline recorded yet"))]}
 
       :else
@@ -108,7 +117,8 @@
          :delegate? false
          :run run-set
          :skip (vec (filter skipped candidates))
-         :record? (not narrowed)
+         :record? (and (not narrowed) (some? state))
+         :state (when-not narrowed state)
          :lines
          (if (:all? plan)
            [(all-line (str "everything runs: " (:all? plan)
@@ -148,33 +158,35 @@
                                      File/pathSeparator)))
 
 (defn- plan-for
-  "The plan from the last green tree to the working tree, or nil with what
-  happened when there is no usable baseline or murmuration fails."
+  "The plan from the last green tree to the working tree. The state of the
+  project is computed here, before any test runs, and travels on the decision's
+  :state so a run records exactly what it tested. A failure carries no state,
+  so nothing is recorded."
   [root options env]
   (let [candidates (candidate-namespaces options root)]
     (if (or (off? env) (ci-gate? env))
       (decide {:options options :candidates candidates :env env})
       (try
-        (let [state (baseline/state root)
+        (let [state (baseline/state root {} (classpath-entries))
               recorded (baseline/load root)
               usable (when (baseline/usable? recorded state) recorded)]
           (if usable
             (decide {:options options :candidates candidates :env env
-                     :recorded recorded :baseline usable
+                     :recorded recorded :baseline usable :state state
                      :plan (run/plan {:root root
                                       :since (:tree usable)
                                       :tree (:tree state)
                                       :classpath (classpath-entries)})})
             (decide {:options options :candidates candidates :env env
-                     :recorded recorded :baseline nil})))
+                     :recorded recorded :baseline nil :state state})))
         (catch Throwable t
           (decide {:options options :candidates candidates :env env
                    :failure (one-line t)}))))))
 
 (defn- record! [root decision]
-  (when (:record? decision)
+  (when (and (:record? decision) (some? (:state decision)))
     (try
-      (baseline/save! root (baseline/state root))
+      (baseline/save! root (:state decision))
       (catch Throwable t
         (println "murmuration: the baseline could not be recorded:" (one-line t))))))
 

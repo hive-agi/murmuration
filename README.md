@@ -105,6 +105,9 @@ The exact lines a project adds to `deps.edn` (with the path of your checkout):
 - In CI (`CI` set) everything runs unless `MURMURATION=on`.
 - When murmuration itself cannot tell, it says so in one line and runs
   everything.
+- A changed dependency in the classpath, a local checkout (`:local/root`), an
+  ignored file on a classpath directory, or a different Java version makes the
+  recorded baseline no longer apply, and everything runs.
 
 The baseline is kept in `.git/murmuration/baseline.edn` inside git's own
 directory: outside the working tree, one entry per project directory, so no

@@ -105,20 +105,90 @@
       (try (pom-version) (catch Exception _ nil))
       "unknown"))
 
+(defn- file-stamp [^File f]
+  [(str (.getName f)) (.length f) (.lastModified f)])
+
+(defn- tree-stamp
+  "Files under `dir` as [relative-path size last-modified], sorted, skipping
+  .git and .cpcache. When `ignored-only?` is true, only the files git
+  ignores under it."
+  [^File root ^File dir ignored-only?]
+  (let [base (.toPath dir)]
+    (if ignored-only?
+      (try
+        (let [rel (str (.relativize (.toPath root) base))
+              rel (if (str/blank? rel) "." rel)
+              out (git-out root "ls-files" "-o" "-i" "--exclude-standard" "-z" "--" rel)
+              paths (remove str/blank? (str/split out #"\u0000"))]
+          (sort (for [p paths
+                      :let [f (io/file root p)]
+                      :when (.isFile f)]
+                  [(str (.relativize (.toPath root) (.toPath f)))
+                   (.length f) (.lastModified f)])))
+        (catch Exception _ []))
+      (sort
+       (for [^File f (file-seq dir)
+             :let [rel (str (.relativize base (.toPath f)))]
+             :when (and (.isFile f)
+                        (not (str/starts-with? rel ".git"))
+                        (not (str/starts-with? rel ".cpcache")))]
+         [rel (.length f) (.lastModified f)])))))
+
+(defn- sha256 [s]
+  (let [d (java.security.MessageDigest/getInstance "SHA-256")
+        bs (.digest d (.getBytes (str s) "UTF-8"))]
+    (apply str (map #(format "%02x" (bit-and % 0xff)) bs))))
+
+(defn classpath-digest
+  "A sha-256 over the classpath entries in order: each entry's absolute path,
+  and what is in it. A jar or other file contributes its size and
+  last-modified. A directory outside `root` contributes every file below it
+  (path, size, last-modified, sorted, without .git and .cpcache); a directory
+  inside `root` only the files git ignores there, which the tree id cannot
+  see."
+  [root entries]
+  (let [root-file (.getCanonicalFile (io/file root))
+        root-path (.toPath root-file)]
+    (sha256
+     (pr-str
+      (for [entry entries
+            :let [f (.getCanonicalFile (io/file entry))]
+            :when (.exists f)]
+        (cond
+          (.isDirectory f)
+          (let [inside? (.startsWith (.toPath f) root-path)]
+            ["dir" (str f) (tree-stamp root-file f inside?)])
+          :else
+          ["file" (str f) (.length f) (.lastModified f)]))))))
+
 (defn state
   "The state of the project in `root` now. `settings` is murmuration.run/settings
-  (its :aliases are used); read from murmuration.edn when absent."
-  ([root] (state root nil))
-  ([root settings]
+  (its :aliases are used); read from murmuration.edn when absent. `classpath`
+  is the list of classpath entries of the test run, for what is outside the
+  git tree."
+  ([root] (state root nil []))
+  ([root settings] (state root settings []))
+  ([root settings classpath]
    {:tree (current-tree root)
     :aliases (aliases-of root settings)
     :java (System/getProperty "java.version")
-    :murmuration (version)}))
+    :murmuration (version)
+    :classpath (classpath-digest root classpath)}))
+
+(defn differing-keys
+  "The keys on which a recorded state and the current one disagree, :tree
+  excepted, sorted."
+  [recorded now]
+  (vec (sort (for [k (distinct (concat (keys recorded) (keys now)))
+                   :when (not= k :tree)
+                   :when (not= (get recorded k) (get now k))]
+               k))))
 
 (defn usable?
   "May a recorded state be compared with the current one? Everything the result
-  depends on must agree: the test aliases, the Java version and the murmuration
-  version. The tree is what changes from run to run and is not compared."
+  depends on must agree: the test aliases, the Java version, the murmuration
+  version and the classpath around the project. The tree is what changes from
+  run to run and is not compared."
   [recorded now]
   (boolean
    (and (map? recorded) (map? now)

@@ -13,11 +13,12 @@
 
 (def shop (io/file "examples/shop"))
 
-(def state {:tree "aaaa" :aliases [:test] :java "27" :murmuration "0.1.0"})
+(def state {:tree "aaaa" :aliases [:test] :java "27" :murmuration "0.1.0" :classpath "c1"})
 
 (defn- decide [m]
   (cognitect/decide (merge {:options {} :candidates '[a-test b-test]
                             :env {} :recorded state :baseline state
+                            :state (assoc state :tree "newtree")
                             :plan {:run [{:ns 'a-test :why []}] :skip '[b-test]
                                    :all? nil :because []}}
                            m)))
@@ -25,8 +26,9 @@
 (deftest the-decision-is-pure
   (testing "a usable baseline runs what the plan selects and may record"
     (is (= {:mode :select :delegate? false :run '[a-test] :skip '[b-test]
-            :record? true}
-           (dissoc (decide {}) :lines)))
+            :record? true :state (assoc state :tree "newtree")}
+           (dissoc (decide {}) :lines))
+        "the state recorded is the one computed before the run")
     (is (= ["murmuration: 1 of 2 test namespaces, 1 not reached by the change since the last green run"]
            (:lines (decide {})))))
   (testing "with no baseline, or one that no longer applies, all run and record"
@@ -36,8 +38,8 @@
       (is (false? (:delegate? (decide m)))))
     (is (= ["murmuration: all 2 test namespaces, no baseline recorded yet"]
            (:lines (decide {:baseline nil :recorded nil}))))
-    (is (= ["murmuration: all 2 test namespaces, the recorded baseline no longer applies"]
-           (:lines (decide {:baseline nil})))))
+    (is (= ["murmuration: all 2 test namespaces, the recorded baseline no longer applies (java, murmuration)"]
+           (:lines (decide {:baseline nil :recorded (assoc state :java "17", :murmuration "0.0.9")})))))
   (testing "a plan that marks everything records nothing extra and says why"
     (let [d (decide {:plan {:run [{:ns 'a-test :why []} {:ns 'b-test :why []}] :skip []
                              :all? "change marked affects-all" :because ["data.edn"]}})]
@@ -71,10 +73,12 @@
       (is (false? (:record? d))))
     (is (false? (:delegate? (decide {:env {"CI" "true" "MURMURATION" "on"}}))))
     (is (= '[a-test] (:run (decide {:env {"CI" "true" "MURMURATION" "on"}})))))
-  (testing "a failure of murmuration runs everything in one line"
+  (testing "a failure of murmuration runs everything in one line and records nothing"
     (let [d (decide {:failure "git failed: not a repository"})]
       (is (= '[a-test b-test] (:run d)))
       (is (false? (:delegate? d)))
+      (is (false? (:record? d)))
+      (is (nil? (:state d)))
       (is (= ["murmuration: all 2 test namespaces, murmuration failed, running everything: git failed: not a repository"]
              (:lines d)))))
   (testing "nothing selected runs nothing"
@@ -114,10 +118,11 @@
     [root files]))
 
 (defn- execute!
-  [root args & {:keys [env fail?]}]
+  [root args & {:keys [env fail? during]}]
   (let [calls (atom [])
         runner (fn [opts]
                  (swap! calls conj opts)
+                 (when during (during))
                  (if fail? {:fail 1 :error 0} {:pass 1 :fail 0 :error 0}))
         code (atom nil)
         out (with-out-str
@@ -194,6 +199,14 @@
         (is (= 0 code))
         (is (= :delegated ran))
         (is (re-find #"MURMURATION=off" out))))
+    (testing "a file saved while the tests run is not recorded as green"
+      (let [{:keys [code]} (execute! root [] :during #(edit! root files "src/shop/price.clj" "110" "120"))]
+        (is (= 0 code) "the run itself was green")
+        (let [{:keys [code ran]} (execute! root [] :fail? true)]
+          (is (= 1 code))
+          (is (= '#{shop.cart-test shop.price-test} ran)
+              "the edit made during the run is selected next time"))
+        (spit (io/file root "src/shop/price.clj") (files "src/shop/price.clj"))))
     (testing "murmuration failing says so and runs everything"
       (let [git-dir (io/file root ".git")
             gone (io/file (str root) ".git-away")]
