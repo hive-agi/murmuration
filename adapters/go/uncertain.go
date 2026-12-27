@@ -1,7 +1,6 @@
 package main
 
 import (
-	"go/ast"
 	"go/types"
 	"os"
 	"path/filepath"
@@ -35,18 +34,17 @@ func (a *analyzer) uncertainEdges(paths []string) {
 			if strings.Contains(a.text(rel), "//go:linkname") {
 				a.uncertainPackage(path)
 			}
-			for ident, obj := range p.TypesInfo.Uses {
-				pkgName, ok := obj.(*types.PkgName)
-				if !ok || pkgName.Imported() == nil || pkgName.Imported().Path() != "reflect" {
-					continue
-				}
-				pos := a.fset.Position(ident.Pos())
-				if a.rel(pos.Filename) != rel {
-					continue
-				}
-				if owner := a.ownerAt(rel, pos.Offset); owner != "" {
-					a.addEdge(unresolvedEdge(owner))
-				}
+		}
+		// the uses of the package, walked once and not once per file
+		for ident, obj := range p.TypesInfo.Uses {
+			pkgName, ok := obj.(*types.PkgName)
+			if !ok || pkgName.Imported() == nil || pkgName.Imported().Path() != "reflect" {
+				continue
+			}
+			pos := a.fset.Position(ident.Pos())
+			rel := a.rel(pos.Filename)
+			if owner := a.ownerAt(rel, pos.Offset); owner != "" {
+				a.addEdge(unresolvedEdge(owner))
 			}
 		}
 		for _, other := range p.OtherFiles {
@@ -100,6 +98,3 @@ func (a *analyzer) fileExists(rel string) bool {
 	info, err := os.Stat(filepath.Join(a.root, filepath.FromSlash(rel)))
 	return err == nil && !info.IsDir()
 }
-
-// unusedAST keeps go/ast referred to when a rule is trimmed.
-var _ = ast.Inspect

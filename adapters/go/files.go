@@ -201,6 +201,7 @@ func (a *analyzer) addFileSubject(rel string) bool {
 		ID: "file:" + rel, Kind: "file", Lang: lang, File: rel,
 		Interface: "", Body: hex.EncodeToString(sum[:]),
 	})
+	a.subjectIDs["file:"+rel] = true
 	return true
 }
 
@@ -291,11 +292,7 @@ func (a *analyzer) embedPatternEdges(owner, dir, pattern string) {
 	}
 }
 
+// hasSubjectID answers whether a subject of that id exists, in one lookup.
 func (a *analyzer) hasSubjectID(id string) bool {
-	for _, s := range a.subjects {
-		if s.ID == id {
-			return true
-		}
-	}
-	return false
+	return a.subjectIDs[id]
 }

@@ -96,10 +96,12 @@ type analyzer struct {
 	unresolvedEdges []string
 	pkgMembers      map[string][]string
 	fileSubjects    map[string]bool
+	subjectIDs      map[string]bool
 }
 
 func (a *analyzer) addSubject(s Subject, rel string, from, to int) {
 	a.subjects = append(a.subjects, s)
+	a.subjectIDs[s.ID] = true
 	sp := span{from: from, to: to, id: s.ID}
 	a.covered[rel] = append(a.covered[rel], sp)
 	a.owners[rel] = append(a.owners[rel], sp)
@@ -179,6 +181,7 @@ func analyze(dir string, tags []string) (*Graph, error) {
 		illTyped:     map[string]bool{},
 		pkgMembers:   map[string][]string{},
 		fileSubjects: map[string]bool{},
+		subjectIDs:   map[string]bool{},
 	}
 	for _, p := range loaded {
 		// the generated test main binary is not a subject of the module
@@ -269,6 +272,7 @@ func (a *analyzer) processPackage(pkgPath string, p *packages.Package) {
 		ID: modID, Kind: "module", Lang: lang, Module: pkgPath, Name: p.Name,
 		File: first(files), Interface: "package " + p.Name, Body: strings.Join(parts, "\n"),
 	})
+	a.subjectIDs[modID] = true
 	// module -> module :requires for every import that is a package of this module
 	seen := map[string]bool{}
 	for _, f := range p.Syntax {
