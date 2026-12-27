@@ -1,7 +1,6 @@
 package main
 
 import (
-	"go/types"
 	"strings"
 )
 
@@ -91,5 +90,3 @@ func (a *analyzer) uncertainReaderEdges(paths []string) {
 		}
 	}
 }
-
-var _ = types.Typ

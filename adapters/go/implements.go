@@ -2,8 +2,6 @@ package main
 
 import (
 	"go/types"
-	"sort"
-	"strings"
 )
 
 // implementsEdges: an interface method and a concrete method that satisfies it
@@ -20,19 +18,8 @@ import (
 // package paths. A generic type or a generic interface is compared by name
 // only, since its type parameters have no common spelling.
 func (a *analyzer) implementsEdges() {
-	type iface struct {
-		id   string
-		name string
-		t    *types.Interface
-		gen  bool
-	}
-	type concrete struct {
-		id  string
-		t   *types.Named
-		gen bool
-	}
-	var interfaces []iface
-	var concretes []concrete
+	var interfaces []ifaceEntry
+	var concretes []concreteEntry
 	for _, path := range sortedPaths(a.pkgs) {
 		p := a.pkgs[path]
 		if p.Types == nil {
@@ -54,119 +41,121 @@ func (a *analyzer) implementsEdges() {
 				if it.NumMethods() == 0 {
 					continue
 				}
-				interfaces = append(interfaces, iface{id: "go:" + path + "." + name, name: name, t: it, gen: gen})
+				interfaces = append(interfaces, ifaceEntry{
+					id: "go:" + path + "." + name, gen: gen, methods: interfaceMethods(it),
+				})
 				continue
 			}
-			concretes = append(concretes, concrete{id: "go:" + path + "." + name, t: n, gen: gen})
+			concretes = append(concretes, concreteEntry{
+				id: "go:" + path + "." + name, gen: gen, methods: methodSetOf(n),
+			})
 		}
 	}
 	for _, i := range interfaces {
-		imethods := interfaceMethods(i.t)
 		for _, c := range concretes {
 			if c.id == i.id {
 				continue
 			}
-			if !a.implementsIface(c.t, i.t, c.gen || i.gen, imethods) {
+			gen := c.gen || i.gen
+			if !implementsIface(c.methods, i.methods, gen) {
 				continue
 			}
 			a.addEdge(edge(i.id, c.id, "implements"))
 			a.addEdge(edge(c.id, i.id, "implements"))
-			for name, isig := range imethods {
-				fn := methodInSet(c.t, name)
-				if fn == nil || !a.sigMatch(isig, fn, c.gen || i.gen) {
-					continue
-				}
-				// the subject of the method found in the method set: for a
-				// promoted method that is the embedded type's method, which
-				// is the subject that declares it
-				cid, ok := a.objectID(fn)
-				if !ok {
+			for name, isig := range i.methods {
+				cm, ok := c.methods[name]
+				if !ok || (!gen && cm.sigText != isig.sigText) {
 					continue
 				}
 				mid := i.id + "." + name
-				if !a.hasSubjectID(mid) || !a.hasSubjectID(cid) {
+				if !a.hasSubjectID(mid) || !a.hasSubjectID(cm.id) {
 					continue
 				}
-				a.addEdge(edge(mid, cid, "implements"))
-				a.addEdge(edge(cid, mid, "implements"))
+				a.addEdge(edge(mid, cm.id, "implements"))
+				a.addEdge(edge(cm.id, mid, "implements"))
 			}
 		}
 	}
 }
 
-// interfaceMethods is the method set of an interface: every method the
-// interface holds, its embedded interfaces included, by name.
-func interfaceMethods(t *types.Interface) map[string]*types.Signature {
-	out := map[string]*types.Signature{}
+// methodEntry is one method of a type or an interface, with the subject id of
+// the function that declares it and the comparison text of its signature,
+// both computed once.
+type methodEntry struct {
+	id      string
+	sigText string
+}
+
+type ifaceEntry struct {
+	id      string
+	gen     bool
+	methods map[string]methodEntry
+}
+
+type concreteEntry struct {
+	id      string
+	gen     bool
+	methods map[string]methodEntry
+}
+
+// interfaceMethods is the method set of an interface, its embedded interfaces
+// included, by name, each signature text taken once.
+func interfaceMethods(t *types.Interface) map[string]methodEntry {
+	out := make(map[string]methodEntry, t.NumMethods())
 	for i := 0; i < t.NumMethods(); i++ {
 		m := t.Method(i)
-		if sig, ok := m.Type().(*types.Signature); ok {
-			out[m.Name()] = sig
+		sig, ok := m.Type().(*types.Signature)
+		if !ok {
+			continue
 		}
+		out[m.Name()] = methodEntry{id: m.Name(), sigText: fullSigText(sig)}
 	}
 	return out
 }
 
-// implementsIface: does the method set of T (or *T) hold every method of the
+// methodSetOf is the method set of T or *T of a named type, embedded methods
+// promoted into it, by name. The id is the subject of the function that
+// declares the method: for a promoted method that is the embedded type's
+// method, which is the subject that declares it.
+func methodSetOf(t *types.Named) map[string]methodEntry {
+	ms := types.NewMethodSet(types.NewPointer(t))
+	out := make(map[string]methodEntry, ms.Len())
+	for i := 0; i < ms.Len(); i++ {
+		fn, ok := ms.At(i).Obj().(*types.Func)
+		if !ok {
+			continue
+		}
+		sig, ok := fn.Type().(*types.Signature)
+		if !ok {
+			continue
+		}
+		id := ""
+		if pkg := fn.Pkg(); pkg != nil {
+			id = "go:" + pkg.Path() + "." + namedTypeName(sig.Recv().Type()) + "." + fn.Name()
+		}
+		out[fn.Name()] = methodEntry{id: id, sigText: fullSigText(sig)}
+	}
+	return out
+}
+
+// implementsIface: does a type's method set hold every method of the
 // interface, by name and by signature text, or by name only when generic?
-func (a *analyzer) implementsIface(t *types.Named, it *types.Interface, gen bool, imethods map[string]*types.Signature) bool {
-	for name, isig := range imethods {
-		fn := methodInSet(t, name)
-		if fn == nil {
+func implementsIface(concrete, iface map[string]methodEntry, gen bool) bool {
+	for name, im := range iface {
+		cm, ok := concrete[name]
+		if !ok {
 			return false
 		}
-		if !a.sigMatch(isig, fn, gen) {
+		if !gen && cm.sigText != im.sigText {
 			return false
 		}
 	}
 	return true
 }
 
-// methodInSet is the method a named type's method set has under name, the
-// pointer method set included, embedded methods promoted into it.
-func methodInSet(t *types.Named, name string) *types.Func {
-	ms := types.NewMethodSet(types.NewPointer(t))
-	for i := 0; i < ms.Len(); i++ {
-		if ms.At(i).Obj().Name() != name {
-			continue
-		}
-		if fn, ok := ms.At(i).Obj().(*types.Func); ok {
-			return fn
-		}
-	}
-	return nil
-}
-
-// sigMatch compares two signatures by their shape, without parameter or
-// result names: Save(o Order) and Save(order Order) are the same method. A
-// generic type or interface gives type parameters no common spelling, so the
-// name alone is compared then.
-func (a *analyzer) sigMatch(iface *types.Signature, fn *types.Func, gen bool) bool {
-	if gen {
-		return true
-	}
-	sig, ok := fn.Type().(*types.Signature)
-	if !ok {
-		return false
-	}
-	return a.fullSigText(iface) == a.fullSigText(sig)
-}
-
-// fullSigText is a signature written with full package paths and without
-// parameter or result names, so two type objects of the same package compare
-// equal and differently named parameters still match.
-func (a *analyzer) fullSigText(sig *types.Signature) string {
+// fullSigText is the comparison text of a signature: its shape, with no
+// parameter or result names and full package paths, so two type objects of the
+// same package compare equal and differently named parameters still match.
+func fullSigText(sig *types.Signature) string {
 	return namelessSigText(sig)
 }
-
-// sortNames is a stable order for diagnostics.
-func sortNames(m map[string]*types.Signature) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}
-
-var _ = strings.TrimSpace

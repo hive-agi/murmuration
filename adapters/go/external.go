@@ -47,7 +47,7 @@ func (a *analyzer) externalInterfaceEdges() {
 				if !ok {
 					continue
 				}
-				if !external.match(fn.Name(), a.fullSigText(sig), gen) {
+				if !external.match(fn.Name(), fullSigText(sig), gen) {
 					continue
 				}
 				mid, ok := a.objectID(fn)
@@ -103,7 +103,7 @@ func (a *analyzer) externalInterfaceMethods() ifaceMethodSet {
 			if !ok {
 				continue
 			}
-			out[ifaceMethodKey{m.Name(), a.fullSigText(sig)}] = true
+			out[ifaceMethodKey{m.Name(), fullSigText(sig)}] = true
 		}
 	}
 	addType = func(t types.Type) {
