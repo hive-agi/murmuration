@@ -1175,6 +1175,70 @@ func RenderCart(n int) string { return "plain" }
 	}
 }
 
+// TestRulePathStrings: a string literal that names an existing file or
+// directory of the module (relative to the package directory or to the module
+// root) and is not already a file edge makes its owner uncertain: the string
+// may be handed to a library that reads it. Import paths and struct tags do
+// not count.
+func TestRulePathStrings(t *testing.T) {
+	setup := func(dir string) {
+		write(t, dir, "report/paths_test.go", `package report_test
+
+import (
+	"testing"
+)
+
+// receiptPath is a path string handed to a helper of a library.
+var receiptPath = "testdata/receipt.txt"
+
+func TestIndirectPath(t *testing.T) {
+	if receiptPath == "" {
+		t.Fatal("no path")
+	}
+}
+`)
+		write(t, dir, "cart/rootpath_test.go", `package cart
+
+import (
+	"testing"
+)
+
+func TestRootPath(t *testing.T) {
+	if "report/testdata/receipt.txt" == "" {
+		t.Fatal("root path")
+	}
+}
+`)
+	}
+	dir := copyFixture(t)
+	setup(dir)
+	g := mustAnalyze(t, dir)
+	for _, id := range []string{
+		"test:go:shop-go/report_test.TestIndirectPath",
+		"test:go:shop-go/cart.TestRootPath",
+	} {
+		if !testReaches(g, id, "*") {
+			t.Errorf("%s does not reach * although it holds a path string", id)
+		}
+	}
+	// an import path and a struct tag are not paths
+	plain := copyFixture(t)
+	write(t, plain, "cart/plain_test.go", `package cart
+
+import "testing"
+
+func TestImportPathIsNoPath(t *testing.T) {
+	if "shop-go/price" == "" {
+		t.Fatal("import path")
+	}
+}
+`)
+	pg := mustAnalyze(t, plain)
+	if testReaches(pg, "test:go:shop-go/cart.TestImportPathIsNoPath", "*") {
+		t.Errorf("an import path string made its owner uncertain")
+	}
+}
+
 func TestGraphHasSubjectsCallsAndTests(t *testing.T) {
 	dir := copyFixture(t)
 	g := mustAnalyze(t, dir)
