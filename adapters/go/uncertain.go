@@ -1,7 +1,6 @@
 package main
 
 import (
-	"go/types"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -10,10 +9,14 @@ import (
 
 // uncertainEdges: the constructs whose reach no name in the source bounds.
 //
-//   - reflect: a subject that names reflect may reach any definition the
-//     program has at run time, so it is an uncertain lookup.
-//   - cgo (import "C"), plugin, go:linkname, assembly: the package is bound by
-//     code that is not in the Go source, so the whole package is uncertain.
+// cgo (import "C"), plugin, go:linkname and assembly: the package is bound by
+// code that is not in the Go source, so the whole package is uncertain.
+//
+// Reflect is NOT an uncertain lookup: Go has no lookup of a function or a type
+// by name. Reflection reaches only values the program already holds, and
+// whoever makes a value names its type. What makes it work is the type's own
+// edges: typeShapeEdges links a type to all its methods, promoted ones of
+// embedded types included, and to the types of its fields.
 func (a *analyzer) uncertainEdges(paths []string) {
 	for _, path := range paths {
 		p := a.pkgs[path]
@@ -33,18 +36,6 @@ func (a *analyzer) uncertainEdges(paths []string) {
 			}
 			if strings.Contains(a.text(rel), "//go:linkname") {
 				a.uncertainPackage(path)
-			}
-		}
-		// the uses of the package, walked once and not once per file
-		for ident, obj := range p.TypesInfo.Uses {
-			pkgName, ok := obj.(*types.PkgName)
-			if !ok || pkgName.Imported() == nil || pkgName.Imported().Path() != "reflect" {
-				continue
-			}
-			pos := a.fset.Position(ident.Pos())
-			rel := a.rel(pos.Filename)
-			if owner := a.ownerAt(rel, pos.Offset); owner != "" {
-				a.addEdge(unresolvedEdge(owner))
 			}
 		}
 		for _, other := range p.OtherFiles {

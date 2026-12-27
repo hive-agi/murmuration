@@ -464,9 +464,14 @@ func TestRuleGoModAndBuildScripts(t *testing.T) {
 }
 
 func TestRuleReflectIsUncertain(t *testing.T) {
-	// a subject that uses reflect names at run time what the source does not:
-	// it is an uncertain lookup, and its test is always moved
+	// reflect is no uncertain lookup (R19): a value the test makes names its
+	// type, and the type carries the edges
 	reflectTest := func(dir string) {
+		write(t, dir, "price/label.go", `package price
+
+// Label names an item: reached only through a value in a test.
+func (i Item) Label() string { return "item:" + i.Name }
+`)
 		write(t, dir, "price/reflect_test.go", `package price
 
 import (
@@ -486,13 +491,25 @@ func TestFieldByName(t *testing.T) {
 	dir := copyFixture(t)
 	reflectTest(dir)
 	g := mustAnalyze(t, dir)
-	if !hasEdge(g, "test:go:shop-go/price.TestFieldByName", "*", "names-at-run-time") {
-		t.Errorf("TestFieldByName is not an uncertain lookup")
+	// reflect is no uncertain lookup (R19): the type the value is made of carries
+	// the edges, so a change of the tax reaches the test through Item and not
+	// through "*"
+	if hasEdge(g, "test:go:shop-go/price.TestFieldByName", "*", "names-at-run-time") {
+		t.Errorf("TestFieldByName is still an uncertain lookup")
+	}
+	if !testReaches(g, "test:go:shop-go/price.TestFieldByName", "go:shop-go/price.Item") {
+		t.Errorf("TestFieldByName does not reach Item")
 	}
 	got, _ := reachRawAfterEditIn(t, reflectTest, "price/price.go",
 		"const TaxBasisPoints = 1100", "const TaxBasisPoints = 1200")
 	if !got["test:go:shop-go/price.TestFieldByName"] {
 		t.Errorf("a change of the tax did not select TestFieldByName: %v", keys(got))
+	}
+	// a change of a method of Item, reached only through the type, selects the test
+	got = reachAfterEditIn(t, reflectTest, "price/label.go", "return \"item:\" + i.Name",
+		"return \"line:\" + i.Name")
+	if !got["test:go:shop-go/price.TestFieldByName"] {
+		t.Errorf("a change of Item.Label selects %v", keys(got))
 	}
 }
 
