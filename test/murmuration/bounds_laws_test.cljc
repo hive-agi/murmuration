@@ -8,7 +8,8 @@
             [clojure.test.check.properties :as prop]
             [murmuration.edges :as edges]
             [murmuration.graph :as graph]
-            [murmuration.subject :as subject]))
+            [murmuration.subject :as subject]
+            [clojure.test :refer [deftest is testing]]))
 
 (def ^:private fixed-ids ["a" "b" "c" "d" "t1-test" "t2-test"])
 (def ^:private id-set (gen/elements fixed-ids))
