@@ -19,11 +19,12 @@ missed tests that read the project's own source files, so strings that name a
 path now count as uncertain, and that costs these points.
 
 The harder check: break every function, run all tests, and look at which ones
-fail. This ran on hive-dsl and hive-test. Four pairs in hive-dsl had a failing
+fail. This ran on hive-dsl, hive-test and hive-weave. In hive-weave all 176
+functions were broken; 120 made a test fail, giving 275 failing pairs, and every
+one of those test namespaces was selected. Four pairs in hive-dsl had a failing
 test that was not selected; each of these tests passes when it runs alone, so
 they are tests that disturb each other and not missed dependencies. Ten more
 breaks made by hand gave 38 failing test namespaces, and all 38 were selected.
-hive-weave has not had this check.
 
 Second question: how much would real commits have skipped? Over the last hundred
 or so commits of each library:
