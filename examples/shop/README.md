@@ -21,7 +21,12 @@ revision; it must be one whose tests passed.
 | the version of malli in `deps.edn` | all |
 
 A Malli schema is a definition like any other, so what validates with it is
-reached. `shipping-test` calls only the multimethod `cost`, and any method may
-answer, so a change of one method selects it.
+reached. `shop.price/line-total` also carries a Malli function schema,
+`(m/=> line-total [:=> [:cat schema/Item] :int])`: it is the interface text
+of the definition, beside the arities, so a schema edit moves the interface
+and reaches `price-test` and `cart-test`, while a body edit under the same
+schema still reaches the tests that run the body. `shipping-test` calls only
+the multimethod `cost`, and any method may answer, so a change of one method
+selects it.
 
 `murmuration.example-test` makes each of these edits and checks this table.

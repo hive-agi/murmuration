@@ -67,6 +67,8 @@ Other edits to try:
 | Edit | Tests that run |
 |---|---|
 | the body of `shop.price/with-tax` | `price-test`, `cart-test` |
+| the body of `shop.price/line-total`, schema unchanged | `price-test`, `cart-test` |
+| the function schema of `shop.price/line-total` | `price-test`, `cart-test` |
 | the schema `shop.schema/Item` | `price-test`, `cart-test` |
 | the `:express` method in `shop.express` | `shipping-test` |
 | `shop.greeting/hello` | `greeting-test` |
@@ -172,6 +174,7 @@ in adapters.
 | `murmuration.edges` | the kinds of dependency, and the graph as plain EDN data |
 | `murmuration.graph` | `impact`, `select`, and `why` for the path to a test |
 | `murmuration.adapter.clojure` | a project into a graph, with clj-kondo |
+| `murmuration.adapter.malli` | malli function schemas as interface text, read statically |
 | `murmuration.adapter.classpath` | dependencies that call back into the project |
 | `murmuration.adapter.git` | a diff into a change |
 | `murmuration.run` | the command above |
