@@ -6,7 +6,9 @@
             [murmuration.adapter.clojure :as clj]
             [murmuration.adapter.git :as git]
             [murmuration.edges :as edges]
-            [murmuration.graph :as graph])
+            [murmuration.graph :as graph]
+            [murmuration.subject :as subject]
+            [clj-kondo.core :as kondo])
   (:import (java.nio.file Files)
            (java.nio.file.attribute FileAttribute)))
 
@@ -90,6 +92,214 @@
   (let [g (analyze {"src/s/suite.clj" "(ns s.suite (:require [clojure.test :refer [deftest is]]))\n(defn- fresh [] 1)\n(deftest t (is (fresh)))\n"
                     "test/s/run_test.clj" "(ns s.run-test (:require s.suite [clojure.test :as test :refer [deftest is]]))\n(deftest t (is (test/run-tests 's.suite)))\n"})]
     (is (= #{"test:clojure:s.run-test"} (selected g "clojure:s.suite/fresh")))))
+
+(deftest an-unknown-symbol-is-an-uncertain-lookup
+  (testing "a name the analysis cannot resolve moves its owner on every change, reaching the tests that reach it"
+    (let [g (analyze {"src/a/use.clj" "(ns a.use)\n(defn caller [] (made-by-an-unknown-macro))\n"
+                      "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                      "src/a/quiet.clj" "(ns a.quiet)\n(defn quiet-fn [] 3)\n"
+                      "test/a/use_test.clj" "(ns a.use-test (:require [a.use :as u] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (u/caller))))\n"
+                      "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"
+                      "test/a/quiet_test.clj" "(ns a.quiet-test (:require [a.quiet :as q] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 3 (q/quiet-fn))))\n"})]
+      (is (= #{"test:clojure:a.use-test" "test:clojure:a.quiet-test"}
+             (selected g "clojure:a.quiet/quiet-fn"))
+          "a change elsewhere moves the unresolved owner and selects its test, not an unrelated one")
+      (is (not (contains? (selected g "clojure:a.quiet/quiet-fn") "test:clojure:a.other-test"))))))
+
+(def ^:private quiet-kondo
+  "A project configuration that silences every linter about an unresolved name."
+  ".clj-kondo/config.edn")
+
+(def ^:private quiet-kondo-text
+  "{:linters {:unresolved-symbol {:level :off}\n            :unresolved-var {:level :off}\n            :unresolved-namespace {:level :off}}}\n")
+
+(deftest an-unresolved-name-is-seen-when-the-project-silences-it
+  (testing "project config sets the unresolved linters off; the owner is still uncertain"
+    (let [g (analyze {"src/a/use.clj" "(ns a.use)\n(defn caller [] (made-by-an-unknown-macro))\n(defn missing [] (a.use/no-such-var))\n(defn foreign [] (no.such.ns/thing))\n"
+                      "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                      "test/a/use_test.clj" "(ns a.use-test (:require [a.use :as u] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (u/caller))))\n"
+                      quiet-kondo quiet-kondo-text})]
+      (is (contains? (selected g "clojure:a.other/elsewhere") "test:clojure:a.use-test")
+          "a change elsewhere still moves the unresolved owner"))))
+
+(deftest each-use-of-an-unresolved-name-is-marked
+  (testing "two functions calling the same unknown macro are both uncertain"
+    (let [g (analyze {"src/a/use.clj" "(ns a.use)\n(defn f1 [] (made-by-an-unknown-macro))\n(defn f2 [] (made-by-an-unknown-macro))\n"
+                      "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                      "test/a/one_test.clj" "(ns a.one-test (:require [a.use :as u] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (u/f1))))\n"
+                      "test/a/two_test.clj" "(ns a.two-test (:require [a.use :as u] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (u/f2))))\n"})]
+      (is (= #{"test:clojure:a.one-test" "test:clojure:a.two-test"}
+             (selected g "clojure:a.other/elsewhere"))))))
+
+(deftest a-file-with-several-namespaces-marks-them-all
+  (testing "a top-level unresolved name in a second namespace still marks the first"
+    (let [g (analyze {"src/a/two.clj" "(ns a.one)\n(defn one [] 1)\n\n(ns a.two)\n(defn two [] 2)\n(unknown-toplevel-call)\n"
+                      "src/a/quiet.clj" "(ns a.quiet)\n(defn quiet-fn [] 3)\n"
+                      "test/a/one_test.clj" "(ns a.one-test (:require [a.one :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (o/one))))\n"
+                      "test/a/two_test.clj" "(ns a.two-test (:require [a.two :as t] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (t/two))))\n"
+                      "test/a/quiet_test.clj" "(ns a.quiet-test (:require [a.quiet :as q] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 3 (q/quiet-fn))))\n"})]
+      (is (= #{"test:clojure:a.one-test" "test:clojure:a.two-test" "test:clojure:a.quiet-test"}
+             (selected g "clojure:a.quiet/quiet-fn"))))))
+
+(deftest an-inline-ignore-is-only-an-uncertain-lookup-when-it-hides-one
+  (testing "a bare ignore on the line before a definition marks that definition, not the whole module"
+    (let [g (analyze {"src/a/quiet.clj" "(ns a.quiet)\n#_:clj-kondo/ignore\n(defn quiet-fn [] (made-by-unknown))\n(defn quiet-two [] 5)\n"
+                      "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                      "test/a/quiet_test.clj" "(ns a.quiet-test (:require [a.quiet :as q] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 4 (q/quiet-fn))))\n"
+                      "test/a/quiet_two_test.clj" "(ns a.quiet-two-test (:require [a.quiet :as q] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 5 (q/quiet-two))))\n"
+                      "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"})]
+      (is (= #{"test:clojure:a.other-test" "test:clojure:a.quiet-test"}
+             (selected g "clojure:a.other/elsewhere"))
+          "the change selects its own test and quiet-fn's test (the mark before it), not quiet-two's"))))
+
+(deftest an-ignore-of-another-linter-is-not-an-uncertain-lookup
+  (testing "#_{:clj-kondo/ignore [:deprecated-var]} hides nothing this adapter reads"
+    (let [g (analyze {"src/a/quiet.clj" "(ns a.quiet)\n#_{:clj-kondo/ignore [:deprecated-var]}\n(defn quiet-fn [] 1)\n"
+                      "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                      "test/a/quiet_test.clj" "(ns a.quiet-test (:require [a.quiet :as q] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (q/quiet-fn))))\n"
+                      "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"})]
+      (is (= #{"test:clojure:a.other-test"} (selected g "clojure:a.other/elsewhere"))))))
+
+(deftest a-list-ignore-of-an-unresolved-linter-marks-the-next-definition
+  (testing "#_{:clj-kondo/ignore [:unresolved-symbol]} on the line before a definition marks it"
+    (let [g (analyze {"src/a/use.clj" "(ns a.use)\n#_{:clj-kondo/ignore [:unresolved-symbol]}\n(defn f2 [] (made-by-an-unknown-macro))\n(defn f3 [] 3)\n"
+                      "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                      "test/a/two_test.clj" "(ns a.two-test (:require [a.use :as u] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (u/f2))))\n"
+                      "test/a/three_test.clj" "(ns a.three-test (:require [a.use :as u] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 3 (u/f3))))\n"
+                      "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"})]
+      (is (= #{"test:clojure:a.two-test" "test:clojure:a.other-test"}
+             (selected g "clojure:a.other/elsewhere"))))))
+
+(defn- uncertain?
+  "Is the owner of `src/a/use.clj` marked uncertain: does a change to `other`
+  select the test that reaches `a.use`?"
+  [files]
+  (let [g (analyze (merge {"src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                           "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"
+                           "test/a/use_test.clj" "(ns a.use-test (:require [a.use :as u] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (u/f))))\n"}
+                          files))]
+    (contains? (selected g "clojure:a.other/elsewhere") "test:clojure:a.use-test")))
+
+(deftest every-way-a-hiding-keyword-is-written-still-reports-the-name
+  (testing "an ignore over several lines"
+    (is (uncertain? {"src/a/use.clj" "(ns a.use)\n#_{:clj-kondo/ignore\n   [:unused-binding\n    :unresolved-symbol]}\n(defn f [] (made-by-unknown))\n"})))
+  (testing "an ignore map with other keys"
+    (is (uncertain? {"src/a/use.clj" "(ns a.use)\n#_{:why \"generated\" :clj-kondo/ignore [:unresolved-symbol]}\n(defn f [] (made-by-unknown))\n"})))
+  (testing "a namespaced map in an inline ignore"
+    (is (uncertain? {"src/a/use.clj" "(ns a.use)\n#_#:clj-kondo{:ignore [:unresolved-symbol]}\n(defn f [] (made-by-unknown))\n"})))
+  (testing "a namespaced map in ns metadata"
+    (is (uncertain? {"src/a/use.clj" "(ns a.use #:clj-kondo{:config '{:linters {:unresolved-symbol {:level :off}}}})\n(defn f [] (made-by-unknown))\n"})))
+  (testing "a reader conditional in the map, in a .cljc file"
+    (is (uncertain? {"src/a/use.cljc" "(ns a.use)\n#?(:clj {:clj-kondo/ignore [:unresolved-symbol]} :cljs {})\n(defn f [] (made-by-unknown))\n"})))
+  (testing "a second ignore on the line, the first another linter"
+    (is (uncertain? {"src/a/use.clj" "(ns a.use)\n#_{:clj-kondo/ignore [:unused-binding]} #_{:clj-kondo/ignore [:unresolved-symbol]}\n(defn f [] (made-by-unknown))\n"})))
+  (testing "a set in an inline ignore"
+    (is (uncertain? {"src/a/use.clj" "(ns a.use)\n#_{:clj-kondo/ignore #{:unresolved-symbol}}\n(defn f [] (made-by-unknown))\n"}))))
+
+(deftest an-ignore-before-a-call-marks-the-module-not-the-next-definition
+  (let [g (analyze {"src/a/use.clj" "(ns a.use)\n#_:clj-kondo/ignore\n(println (made-by-unknown))\n(defn f [] 2)\n"
+                    "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                    "test/a/use_test.clj" "(ns a.use-test (:require [a.use :as u] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (u/f))))\n"
+                    "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"})
+        star (set (for [e (:edges g) :when (= "*" (:to e))] (:from e)))]
+    (is (= #{"clojure:a.use"} star)
+        "the unresolved name is top-level, so the module is uncertain and the definition after the ignore is not")))
+
+(deftest ns-metadata-config-and-call-config-cannot-hide-a-name
+  (testing ":clj-kondo/config in ns metadata"
+    (is (uncertain? {"src/a/use.clj" "(ns a.use {:clj-kondo/config {:linters {:unresolved-symbol {:level :off}}}})\n(defn f [] (made-by-unknown))\n"})))
+  (testing ":clj-kondo/ignore in ns metadata"
+    (is (uncertain? {"src/a/use.clj" "(ns a.use {:clj-kondo/ignore [:unresolved-symbol]})\n(defn f [] (made-by-unknown))\n"})))
+  (testing ":config-in-ns in the project config"
+    (is (uncertain? {"src/a/use.clj" "(ns a.use)\n(defn f [] (made-by-unknown))\n"
+                     ".clj-kondo/config.edn" "{:config-in-ns {a.use {:linters {:unresolved-symbol {:level :off}}}}}"})))
+  (testing ":config-in-ns with a bare ignore"
+    (is (uncertain? {"src/a/use.clj" "(ns a.use)\n(defn f [] (made-by-unknown))\n"
+                     ".clj-kondo/config.edn" "{:config-in-ns {a.use {:ignore [:unresolved-symbol]}}}"})))
+  (testing ":config-in-call in the project config"
+    (is (uncertain? {"src/a/use.clj" "(ns a.use)\n(defn f [] (made-by-unknown))\n"
+                     ".clj-kondo/config.edn" "{:config-in-call {a.use/f {:linters {:unresolved-symbol {:level :off}}}}}"})))
+  (testing ":config-in-call with a bare ignore"
+    (is (uncertain? {"src/a/use.clj" "(ns a.use)\n(defn f [] (made-by-unknown))\n"
+                     ".clj-kondo/config.edn" "{:config-in-call {a.use/f {:ignore [:unresolved-symbol]}}}"}))))
+
+(deftest a-projects-own-exclude-still-does-not-hide-a-name
+  (is (uncertain? {"src/a/use.clj" "(ns a.use)\n(defn f [] (made-by-unknown))\n"
+                   ".clj-kondo/config.edn" "{:linters {:unresolved-symbol {:exclude [made-by-unknown]}}}"})))
+
+(deftest an-exclusion-clj-kondo-ships-costs-nothing
+  (testing "clojure.test/is [thrown? thrown-with-msg?] is kept"
+    (let [g (analyze {"src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                      "test/a/throw_test.clj" "(ns a.throw-test (:require [clojure.test :refer [deftest is]]))\n(deftest t (is (thrown? Exception (throw (Exception. \"x\")))))\n(deftest u (is (thrown-with-msg? Exception #\"x\" (throw (Exception. \"x\")))))\n"
+                      "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"})]
+      (is (= #{"test:clojure:a.other-test"}
+             (selected g "clojure:a.other/elsewhere"))
+          "the test with thrown? is not uncertain and is skipped on an unrelated change")))
+  (testing "a project setting :exclude to clj-kondo's own still costs nothing"
+    (is (= #{"test:clojure:a.other-test"}
+           (let [g (analyze {"src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                             "test/a/throw_test.clj" "(ns a.throw-test (:require [clojure.test :refer [deftest is]]))\n(deftest t (is (thrown? Exception (throw (Exception. \"x\")))))\n"
+                             "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"})]
+             (selected g "clojure:a.other/elsewhere"))))))
+
+(deftest hooks-lint-as-and-imported-configs-keep-working
+  (testing "a :lint-as from the project config makes a macro a definition"
+    (let [g (analyze {"src/a/use.clj" "(ns a.use)\n#_:clj-kondo/ignore\n(made-up/defthing f [] 1)\n"
+                      "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                      "test/a/use_test.clj" "(ns a.use-test (:require [a.use :as u] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (u/f))))\n"
+                      "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"
+                      ".clj-kondo/config.edn" "{:lint-as {made-up/defthing clojure.core/defn}}"})]
+      (is (= #{"test:clojure:a.use-test"} (selected g "clojure:a.use/f"))
+          "the defined var f is selected, and no ignore makes it uncertain")))
+  (testing "an imported config's :lint-as applies"
+    (let [g (analyze {"src/a/use.clj" "(ns a.use)\n(made-up/defthing f [] 1)\n"
+                      "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                      "test/a/use_test.clj" "(ns a.use-test (:require [a.use :as u] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (u/f))))\n"
+                      "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"
+                      ".clj-kondo/imports/made-up/config.edn" "{:lint-as {made-up/defthing clojure.core/defn}}"})]
+      (is (= #{"test:clojure:a.use-test"} (selected g "clojure:a.use/f"))
+          "the imported config is still resolved and linted-in")))
+  (testing "a hook from the project config is loaded and expands"
+    (let [g (analyze {"src/a/use.clj" "(ns a.use)\n(made-up/defthing f [] 1)\n"
+                      "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                      "test/a/use_test.clj" "(ns a.use-test (:require [a.use :as u] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (u/f))))\n"
+                      "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"
+                      ".clj-kondo/config.edn" "{:hooks {:analyze-call {made-up/defthing my-hooks/defthing}}}"
+                      ".clj-kondo/my_hooks.clj" "(ns my-hooks (:require [clj-kondo.hooks-api :as api]))\n(defn defthing [{:keys [node]}]\n  (let [children (rest (:children node))]\n    {:node (api/list-node (list* (api/token-node 'defn) children))}))\n"})]
+      (is (= #{"test:clojure:a.use-test"} (selected g "clojure:a.use/f"))
+          "the hook's expansion defines f, which its test reaches"))))
+
+(deftest the-temporary-copy-is-deleted-also-on-an-exception
+  (let [kondo-tmp #(set (for [^java.io.File f (or (.listFiles (io/file "/tmp")) [])
+                              :when (.startsWith (.getName f) "murmuration-kondo")]
+                          (.getName f)))
+        before (kondo-tmp)
+        root (temp-dir)]
+    (doseq [[p t] {"src/a/use.clj" "(ns a.use)\n#_:clj-kondo/ignore\n(defn f [] (made-by-unknown))\n"}]
+      (let [f (io/file root p)]
+        (io/make-parents f)
+        (spit f t)))
+    (with-redefs [kondo/run! (fn [& _] (throw (ex-info "boom" {})))]
+      (is (thrown? Exception (clj/analyze {:root root :paths ["src"] :test-paths ["test"]}))))
+    (is (= before (kondo-tmp)) "no temp copy is left behind after a failed analysis")))
+
+(deftest texts-and-positions-come-from-the-original-file
+  (let [files {"src/a/use.clj" "(ns a.use)\n(defn f [] #_:clj-kondo/ignore (made-by-unknown))\n"
+               "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+               "test/a/use_test.clj" "(ns a.use-test (:require [a.use :as u] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (u/f))))\n"
+               "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"}
+        g (analyze files)
+        subj (some #(when (= "clojure:a.use/f" (:id %)) %) (:subjects g))]
+    (is (= #{"test:clojure:a.use-test" "test:clojure:a.other-test"}
+           (selected g "clojure:a.other/elsewhere")))
+    (is (= (subject/body-hash
+            (pr-str ["(defn f [] #_:clj-kondo/ignore (made-by-unknown))"]))
+           (:body-hash subj))
+        "the definition's hash is of the original text, not the unhidden copy")
+    (is (every? #(not (.startsWith ^String % "/")) (remove nil? (map :file (:subjects g))))
+        "file names in the graph are the original relative paths, not the temp copy")
+    (is (= #{"src/a/use.clj" "src/a/other.clj" "test/a/use_test.clj" "test/a/other_test.clj"}
+           (set (keep :file (:subjects g)))))))
 
 (def outside-lib
   {"lib/api.clj" "(ns lib.api (:require [lib.inner :as i]))\n(defmacro check [x] `(i/work ~x))\n"
