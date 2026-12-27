@@ -29,6 +29,24 @@
     (is (thrown? #?(:clj Exception :cljs :default)
                  (edges/from-edn (pr-str {:format-version 1}))))))
 
+(deftest bounds-key-optional-and-kept
+  (let [bounded (edges/graph {:lang "clojure"
+                              :subjects [(subj "clojure" "a" "f")]
+                              :edges []
+                              :bounds {"m1" ["m1" "m2"]}})]
+    (testing "a graph carries an optional :bounds map from module to modules"
+      (is (= {"m1" ["m1" "m2"]} (:bounds bounded)))
+      (is (edges/valid-graph? bounded))
+      (is (= bounded (edges/from-edn (edges/to-edn bounded)))))
+    (testing "the format version stays 1 and a graph without :bounds is still valid"
+      (is (= 1 (:format-version bounded)))
+      (is (= 1 (:format-version (small-graph []))))
+      (is (edges/valid-graph? (small-graph [])))
+      (is (not (contains? (small-graph []) :bounds))))
+    (testing "a wrong :bounds shape is refused"
+      (is (not (edges/valid-graph? (assoc (small-graph []) :bounds "m1"))))
+      (is (not (edges/valid-graph? (assoc (small-graph []) :bounds {"m1" 3})))))))
+
 (deftest star-edges-have-one-form-each
   (testing "V -> * :names-at-run-time is the unresolved lookup"
     (is (edges/valid-graph? (small-graph [(edges/unresolved-edge "clojure:a/f")]))))

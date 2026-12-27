@@ -25,7 +25,12 @@
 
   A graph is plain data with :format-version, so another tool in another
   language can write it to a file and this side reads it back. Selection
-  reads the edges of both revisions as a union."
+  reads the edges of both revisions as a union.
+
+  An optional :bounds maps a module (string) to a vector of modules (strings):
+  a test subject whose :module is the key can run code of these modules only.
+  A module that is not a key has no bound; a graph without :bounds means what
+  it meant before bounds existed."
   (:require [clojure.edn :as edn]
             [malli.core :as m]
             [murmuration.subject :as subject]))
@@ -82,6 +87,7 @@
    [:tests {:optional true} [:vector :string]]
    [:affects-all? {:optional true} :boolean]
    [:unresolved {:optional true} [:vector :string]]
+   [:bounds {:optional true} [:map-of :string [:vector :string]]]
    [:source-tool {:optional true} [:maybe :map]]])
 
 (defn edge
@@ -112,8 +118,8 @@
 
 (defn graph
   "Assemble a graph map with :format-version. Accepts :lang :subjects :edges
-  :tests :affects-all? :unresolved :source-tool."
-  [{:keys [lang subjects edges tests affects-all? unresolved source-tool]}]
+  :tests :affects-all? :unresolved :bounds :source-tool."
+  [{:keys [lang subjects edges tests affects-all? unresolved bounds source-tool]}]
   (cond-> {:format-version format-version
            :lang lang
            :subjects (vec subjects)
@@ -121,6 +127,7 @@
            :tests (vec tests)}
     (some? affects-all?) (assoc :affects-all? (boolean affects-all?))
     (some? unresolved) (assoc :unresolved (vec unresolved))
+    (some? bounds) (assoc :bounds (into {} (map (fn [[m ms]] [m (vec ms)])) bounds))
     (some? source-tool) (assoc :source-tool source-tool)))
 
 (defn valid-graph? [g]
