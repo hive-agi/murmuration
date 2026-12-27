@@ -234,21 +234,33 @@
   "A shortest path of ids from `id` to something the change moved, over the
   edges of every graph given: [id ... moved], or [id ... \"*\"] when an
   unresolved lookup on the way is moved by every change. nil when there is
-  none. An explanation for a person; `impact` decides."
+  none. An explanation for a person; `impact` decides.
+
+  When `id` is a test of a bounded module the path stays inside the same
+  bound `select` uses (the union of the module's bounds in the graphs that
+  bound it, and no bound when a graph has tests of the module and no bound
+  for it): a subject outside the bound is neither a start nor a step, so why
+  never explains a selection by a path that does not count."
   [graphs change id]
   (let [graphs (if (map? graphs) [graphs] graphs)
+        modules (subject-modules graphs)
+        bounds (module-bounds graphs modules)
+        bound (when-let [m (get modules id)] (get bounds m))
+        inside? (inside-for modules bound)
         by-from (group-by :from (mapcat :edges graphs))
         goal? (conj (set (map :id (:deltas change))) "*")]
-    (loop [frontier [[id]] seen #{id}]
-      (when (seq frontier)
-        (or (first (filter (comp goal? peek) frontier))
-            (let [steps (for [path frontier
-                              e (by-from (peek path))
-                              :when (not (seen (:to e)))]
-                          (conj path (:to e)))
-                  fresh (vals (reduce (fn [m p] (if (m (peek p)) m (assoc m (peek p) p)))
-                                      {} steps))]
-              (recur fresh (into seen (map peek) fresh))))))))
+    (when (inside? id)
+      (loop [frontier [[id]] seen #{id}]
+        (when (seq frontier)
+          (or (first (filter (comp goal? peek) frontier))
+              (let [steps (for [path frontier
+                                e (by-from (peek path))
+                                :when (and (not (seen (:to e)))
+                                           (inside? (:to e)))]
+                            (conj path (:to e)))
+                    fresh (vals (reduce (fn [m p] (if (m (peek p)) m (assoc m (peek p) p)))
+                                        {} steps))]
+                (recur fresh (into seen (map peek) fresh)))))))))
 
 (defn select
   "Which test subject ids are selected for a change given the graphs (old and
