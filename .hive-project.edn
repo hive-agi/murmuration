@@ -1,0 +1,6 @@
+{:project-id "murmuration"
+ :parent "hive"
+ :description "Incremental testing: test only what changes"
+ :language :clojure
+ :tags ["testing" "incremental" "test-selection"]
+ :carto {:source-roots ["dev" "measure" "resources" "src" "test"]}}
