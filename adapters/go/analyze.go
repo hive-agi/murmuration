@@ -198,8 +198,19 @@ func analyze(dir string, tags []string) (*Graph, error) {
 	for _, path := range paths {
 		a.processPackage(path, a.pkgs[path])
 	}
+	a.implementsEdges()
 	a.usesEdges(paths)
 	return a.graph(), nil
+}
+
+// sortedPaths answers the package paths of the map, sorted.
+func sortedPaths(pkgs map[string]*packages.Package) []string {
+	paths := make([]string, 0, len(pkgs))
+	for path := range pkgs {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	return paths
 }
 
 func within(root, dir string) bool {

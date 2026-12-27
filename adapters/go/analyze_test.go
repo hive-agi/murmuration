@@ -233,6 +233,50 @@ func reachAfterEdit(t *testing.T, rel, from, to string, tags ...string) map[stri
 	return selectedTests(after, changed...)
 }
 
+func TestRuleInterfaceImplementations(t *testing.T) {
+	// an interface and its implementations reach each other, method by method
+	base := copyFixture(t)
+	g := mustAnalyze(t, base)
+	wantPairs := [][2]string{
+		{"go:shop-go/price.Discount", "go:shop-go/price.TenPercentOff"},
+		{"go:shop-go/price.Discount", "go:shop-go/price.FlatOff"},
+		{"go:shop-go/price.Discount.Off", "go:shop-go/price.TenPercentOff.Off"},
+		{"go:shop-go/price.Discount.Off", "go:shop-go/price.FlatOff.Off"},
+	}
+	for _, p := range wantPairs {
+		for _, dir := range [][2]string{p, {p[1], p[0]}} {
+			if !hasEdge(g, dir[0], dir[1], "implements") {
+				t.Errorf("missing implements edge %s -> %s", dir[0], dir[1])
+			}
+		}
+	}
+	// a change of one implementation reaches the test that calls the interface
+	got := reachAfterEdit(t, "price/price.go", "return cents - cents/10", "return cents - cents/8")
+	if !sameSet(got, map[string]bool{"test:go:shop-go/price.TestDiscount": true}) {
+		t.Errorf("TenPercentOff.Off selects %v", keys(got))
+	}
+	// and a change of the interface method moves the caller of the interface
+	got = selectedTests(g, "go:shop-go/price.Discount.Off")
+	if !sameSet(got, map[string]bool{"test:go:shop-go/price.TestDiscount": true}) {
+		t.Errorf("Discount interface selects %v", keys(got))
+	}
+	// a change of one implementation reaches the other implementation too,
+	// since a caller of the interface may land in either
+	got = selectedTests(g, "go:shop-go/price.FlatOff.Off")
+	if !got["test:go:shop-go/price.TestDiscount"] {
+		t.Errorf("FlatOff.Off selects %v", keys(got))
+	}
+}
+
+func hasEdge(g *Graph, from, to, kind string) bool {
+	for _, e := range g.Edges {
+		if e.From == from && e.To == to && e.Kind == kind {
+			return true
+		}
+	}
+	return false
+}
+
 func TestGraphHasSubjectsCallsAndTests(t *testing.T) {
 	dir := copyFixture(t)
 	g := mustAnalyze(t, dir)
