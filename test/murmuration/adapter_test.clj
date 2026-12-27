@@ -181,12 +181,14 @@
     (contains? (selected g "clojure:a.other/elsewhere") "test:clojure:a.use-test")))
 
 (deftest every-way-a-hiding-keyword-is-written-still-reports-the-name
-  (testing "a list over several lines"
-    (is (uncertain? {"src/a/use.clj" "(ns a.use)\n(defn f []\n  (made-by-unknown\n   1 2))\n"})))
-  (testing "a set"
-    (is (uncertain? {"src/a/use.clj" "(ns a.use)\n(defn f [] #{made-by-unknown})\n"})))
-  (testing "a map with other keys"
-    (is (uncertain? {"src/a/use.clj" "(ns a.use)\n(defn f [] {:a 1 :b made-by-unknown})\n"})))
+  (testing "an ignore over several lines"
+    (is (uncertain? {"src/a/use.clj" "(ns a.use)\n#_{:clj-kondo/ignore\n   [:unused-binding\n    :unresolved-symbol]}\n(defn f [] (made-by-unknown))\n"})))
+  (testing "an ignore map with other keys"
+    (is (uncertain? {"src/a/use.clj" "(ns a.use)\n#_{:why \"generated\" :clj-kondo/ignore [:unresolved-symbol]}\n(defn f [] (made-by-unknown))\n"})))
+  (testing "a namespaced map in an inline ignore"
+    (is (uncertain? {"src/a/use.clj" "(ns a.use)\n#_#:clj-kondo{:ignore [:unresolved-symbol]}\n(defn f [] (made-by-unknown))\n"})))
+  (testing "a namespaced map in ns metadata"
+    (is (uncertain? {"src/a/use.clj" "(ns a.use #:clj-kondo{:config '{:linters {:unresolved-symbol {:level :off}}}})\n(defn f [] (made-by-unknown))\n"})))
   (testing "a reader conditional in the map, in a .cljc file"
     (is (uncertain? {"src/a/use.cljc" "(ns a.use)\n#?(:clj {:clj-kondo/ignore [:unresolved-symbol]} :cljs {})\n(defn f [] (made-by-unknown))\n"})))
   (testing "a second ignore on the line, the first another linter"

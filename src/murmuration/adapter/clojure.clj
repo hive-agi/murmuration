@@ -450,12 +450,15 @@
   ^String [^String text]
   (-> text
       (str/replace ":clj-kondo/ignore" ":clj-kondo/ignorx")
-      (str/replace ":clj-kondo/config" ":clj-kondo/confix")))
+      (str/replace ":clj-kondo/config" ":clj-kondo/confix")
+      ;; the same keys written as a namespaced map, #:clj-kondo{:ignore [...]}
+      (str/replace #"#:clj-kondo(?=[\s,]*\{)" "#:clj-kondx")))
 
 (defn- hides?
   "Does this text hold a keyword that could silence an unresolved name?"
   [^String text]
-  (or (str/includes? text "clj-kondo/ignore")
+  (or (str/includes? text "#:clj-kondo")
+      (str/includes? text "clj-kondo/ignore")
       (str/includes? text "clj-kondo/config")))
 
 (defn- delete-tree [f]
