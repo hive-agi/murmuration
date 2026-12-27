@@ -39,6 +39,9 @@ func (a *analyzer) stringPathEdges(paths []string) {
 				if !ok || lit.Kind.String() != "STRING" || skip[lit] {
 					return true
 				}
+				if a.isKeyLiteral(p, lit) {
+					return true
+				}
 				s, err := strconv.Unquote(lit.Value)
 				if err != nil || s == "" {
 					return true
@@ -110,6 +113,15 @@ func (a *analyzer) skippedLiterals(p *packages.Package, f *ast.File) map[*ast.Ba
 			skip[lit] = true
 		}
 	}
+	markBareDot := func(e ast.Expr) {
+		lit, ok := unparen(e).(*ast.BasicLit)
+		if !ok || lit.Kind.String() != "STRING" {
+			return
+		}
+		if s, err := strconv.Unquote(lit.Value); err == nil && s == "." {
+			skip[lit] = true
+		}
+	}
 	ast.Inspect(f, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.StructType:
@@ -132,6 +144,11 @@ func (a *analyzer) skippedLiterals(p *packages.Package, f *ast.File) map[*ast.Ba
 			case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
 				mark(x.X)
 				mark(x.Y)
+			case token.ADD:
+				// a bare "." that is an operand of + is a key separator:
+				// schema + "." + table
+				markBareDot(x.X)
+				markBareDot(x.Y)
 			}
 		case *ast.CaseClause:
 			for _, e := range x.List {
@@ -141,6 +158,33 @@ func (a *analyzer) skippedLiterals(p *packages.Package, f *ast.File) map[*ast.Ba
 		return true
 	})
 	return skip
+}
+
+// isKeyLiteral: a constant or literal whose type is a named string type
+// declared in this module is a key, not a path (const Target Target = "test").
+// A bare "." that is an operand of + is a key separator (schema + "." +
+// table); skippedLiterals marks those.
+func (a *analyzer) isKeyLiteral(p *packages.Package, lit *ast.BasicLit) bool {
+	tv, ok := p.TypesInfo.Types[lit]
+	if !ok {
+		return false
+	}
+	return a.isModuleNamedString(tv.Type)
+}
+
+// isModuleNamedString: is this type a named string type declared in a package
+// of this module?
+func (a *analyzer) isModuleNamedString(t types.Type) bool {
+	n, ok := types.Unalias(t).(*types.Named)
+	if !ok {
+		return false
+	}
+	pkg := n.Obj().Pkg()
+	if pkg == nil || !a.isProject(pkg.Path()) {
+		return false
+	}
+	basic, ok := n.Underlying().(*types.Basic)
+	return ok && basic.Kind() == types.String
 }
 
 // nonPathFunc: does the expression name a function or a method of one of the
