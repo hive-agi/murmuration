@@ -191,65 +191,80 @@
   [tokens]
   (for [[col word] tokens :when (= "\"" word)] col))
 
-(defn- string-literals
-  "The string literals of a line as [open-col content-col text]: the text
-  between two consecutive double quotes. An odd quote left over gives nothing."
+(defn- candidates
+  "[index open-col content-col text] for the text between every two
+  neighbouring double quotes of a line; a lone quote gives nothing."
   [line tokens]
-  (for [[open close] (partition 2 2 (quote-cols tokens))
-        :when (< open close)]
-    [open (inc open) (subs line open (dec close))]))
+  (let [qs (quote-cols tokens)]
+    (for [[i [open close]] (map-indexed vector (partition 2 1 qs))
+          :when (< open close)]
+      [i open (inc open) (subs line open (dec close))])))
 
-(defn- code-tokens
-  "[column word] for the tokens of a line outside its string literals: the
-  string state toggles on each double-quote token, which is not itself a
-  token of the code."
-  [tokens]
-  (loop [ts tokens in? false acc []]
-    (if-let [[col w :as t] (first ts)]
-      (if (= "\"" w)
-        (recur (rest ts) (not in?) acc)
-        (recur (rest ts) in? (if in? acc (conj acc [col w]))))
-      acc)))
+(defn- innermost-form
+  "The innermost form still open before `col`, from the tokens of the line
+  outside string literals (a double quote toggles the string state): its
+  opening mark and its head, the token right after the mark. nil when no form
+  is open."
+  [tokens col]
+  (loop [ts tokens in? false stack []]
+    (if-let [[c w] (first ts)]
+      (cond
+        (>= c col) (peek stack)
+        (= "\"" w) (recur (rest ts) (not in?) stack)
+        in? (recur (rest ts) in? stack)
+        (contains? #{"(" "[" "{"} w)
+        (let [nxt (first (rest ts))
+              head (when (and nxt (< (first nxt) col)
+                              (not (contains? #{"(" "[" "{" ")" "]" "}"} (second nxt))))
+                     (second nxt))]
+          (recur (rest ts) in? (conj stack {:mark w :head head})))
+        (contains? #{")" "]" "}"} w)
+        (recur (rest ts) in? (if (seq stack) (pop stack) stack))
+        :else (recur (rest ts) in? stack))
+      (peek stack))))
 
-(defn- call-head
-  "The head of the nearest open parenthesis before `quote-col` on the line,
-  read from tokens outside string literals. nil when no open parenthesis is on
-  the line before it, or when its head comes after the candidate."
-  [tokens quote-col]
-  (let [before (take-while #(< (first %) quote-col) (code-tokens tokens))
-        i (last (keep-indexed (fn [i [_ w]] (when (= "(" w) i)) before))
-        head (when i (nth before (inc i) nil))]
-    (when (and head (< (first head) quote-col))
-      (second head))))
+(def ^:private string-functions
+  "Names of the clojure.string functions whose string argument is surely an
+  ordinary word, under the prefixes a project may write them with."
+  (set (for [prefix ["str/" "string/" "clojure.string/"]
+             n ["join" "split" "starts-with?" "ends-with?" "includes?"
+                "index-of" "last-index-of" "blank?"]]
+         (str prefix n))))
 
-(defn- ordinary-word?
-  "An ordinary word that happens to name a path of the project: a string
-  compared with = or not=, handed to a function of clojure.string, or a bare
-  dot handed to str or format."
+(defn- exempt-head?
+  "=, not=, a function in `string-functions`, or str or format for a bare
+  dot."
   [candidate head]
-  (and head
-       (or (contains? #{"=" "not="} head)
-           (some #(str/starts-with? head %) ["str/" "string/" "clojure.string/"])
-           (and (= "." candidate)
-                (contains? #{"str" "format" "clojure.core/str" "clojure.core/format"} head)))))
+  (when head
+    (or (contains? #{"=" "not="} head)
+        (contains? string-functions head)
+        (and (= "." candidate)
+             (contains? #{"str" "format" "clojure.core/str" "clojure.core/format"}
+                        head)))))
 
 (defn named-paths
   "Places outside the ns form where a string literal names a path of the
   project: {:filename :row :col}, col at the first character of the text.
-  A candidate is the whole text between two consecutive double quotes of the
-  line, so a path with a space or punctuation inside is one candidate. A
-  candidate handed to =, not= or a function of clojure.string, or a bare dot
-  handed to str or format, is an ordinary word and does not count. A
-  whole-line comment (first non-blank character is ;) is skipped; the rest of
-  a line is read as a whole."
+  A candidate is the text between two neighbouring double quotes of the line;
+  it is left out as an ordinary word only when the line has an even number of
+  quotes, no backslash, the candidate begins at an opening quote and is a
+  direct argument of the innermost open round parenthesis whose head is =,
+  not=, join, split, starts-with?, ends-with?, includes?, index-of,
+  last-index-of or blank? of clojure.string, or str or format for a bare dot;
+  otherwise it counts."
   [path? filename text ns-forms]
   (for [[i line] (map-indexed vector (str/split-lines text))
         :when (not (str/starts-with? (str/triml line) ";"))
-        :let [tokens (line-words line)]
-        [open content-col candidate] (string-literals line tokens)
+        :let [tokens (line-words line)
+              certain? (and (not (str/includes? line "\\"))
+                            (even? (count (quote-cols tokens))))]
+        [idx open content-col candidate] (candidates line tokens)
         :let [place {:filename filename :row (inc i) :col content-col}]
         :when (and (try (boolean (path? candidate)) (catch Exception _ false))
-                   (not (ordinary-word? candidate (call-head tokens open)))
+                   (not (and certain?
+                             (even? idx)
+                             (let [{:keys [mark head]} (innermost-form tokens open)]
+                               (and (= "(" mark) (exempt-head? candidate head)))))
                    (not-any? #(within? % (start place)) ns-forms))]
     place))
 

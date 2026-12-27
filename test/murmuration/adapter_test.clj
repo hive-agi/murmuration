@@ -492,7 +492,8 @@
       (is (empty? (no-place "(defn f [x] (not= \"test\" x))\n")))
       (is (empty? (no-place "(defn f [xs] (str/join \"test\" xs))\n")))
       (is (empty? (no-place "(defn f [xs] (string/join \"test\" xs))\n")))
-      (is (empty? (no-place "(defn f [xs] (clojure.string/upper-case \"test\"))\n")))))
+      (is (seq (no-place "(defn f [xs] (clojure.string/upper-case \"test\"))\n"))
+          "a clojure.string function that returns its text does not exempt")))
   (testing "a dot handed to str or format is no place"
     (let [p #(= % ".")
           no-place (fn [line] (clj/named-paths p "src/a/use.clj" (str "(ns a.use)\n" line) []))]
@@ -514,3 +515,20 @@
       (is (not (contains? (uncertain-owners g) "clojure:a.eq-test/t")))
       (is (= #{"test:clojure:a.other-test"}
              (selected g "clojure:a.other/elsewhere"))))))
+
+(deftest a-path-is-seen-when-it-is-not-surely-an-ordinary-word
+  (let [places (fn [line] (clj/named-paths #(= % "src") "src/a/use.clj"
+                                           (str "(ns a.use)\n" line) []))]
+    (testing "a line on which a multi-line string ends"
+      (is (seq (places "   end of the text\" (scan \"src\"))\n"))))
+    (testing "a nested form before the candidate"
+      (is (seq (places "(scan (= a b) \"src\")\n")))
+      (is (seq (places "(scan (str/trim x) \"src\")\n"))))
+    (testing "a clojure.string function that returns its text"
+      (is (seq (places "(scan (str/replace \"src\" x y))\n"))))
+    (testing "a candidate inside another form, not a direct argument"
+      (is (seq (places "(scan (str/join \"/\" [\"src\" \"a\"]))\n"))))
+    (testing "an escaped quote earlier on the line"
+      (is (seq (places "(scan \"a\\\"b\" \"src\")\n"))))
+    (testing "a quote character literal earlier on the line"
+      (is (seq (places "(scan \\\" \"src\")\n"))))))
