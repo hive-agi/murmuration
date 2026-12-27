@@ -147,6 +147,13 @@
     (is (str/includes? (files path) from) "the edit applies")
     (spit (io/file root path) (str/replace (files path) from to))))
 
+(defn- edit-green!
+  "Change the greeting and its test together, so the change reaches only
+  greeting-test and the run stays green."
+  [p]
+  (edit! p "src/shop/greeting.clj" "Welcome, " "Hello, ")
+  (edit! p "test/shop/greeting_test.clj" "Welcome, " "Hello, "))
+
 (defn- ids [p nses]
   (set (map #(keyword (str (name p) "." (name %))) nses)))
 
@@ -189,14 +196,15 @@
         root (:root p)
         baseline-file (baseline/record-file root)]
     (run-kaocha root)
-    (edit! p "src/shop/price.clj" "110" "120")
-    (let [before-tree (str (:tree (baseline/load root)))
-          {:keys [exit out ran]} (run-kaocha root)]
+    (edit-green! p)
+    (let [{:keys [exit out ran]} (run-kaocha root)]
       (is (= 0 exit))
-      (is (= (ids (:prefix p) '[cart-test price-test]) ran))
-      (is (re-find #"murmuration: 2 of 4 test namespaces, 2 not reached" out))
-      (is (.isFile (io/file baseline-file))))
-    (testing "the next run with the same edit skips all again"
+      (is (= (ids (:prefix p) '[greeting-test]) ran))
+      (is (re-find #"murmuration: 1 of 4 test namespaces, 3 not reached" out))
+      (is (.isFile (io/file baseline-file)))
+      (is (= (baseline/current-tree root) (:tree (baseline/load root)))
+          "the green run records the new tree"))
+    (testing "the next run with the same edit skips all"
       (let [{:keys [exit out ran]} (run-kaocha root)]
         (is (= 0 exit))
         (is (= #{} ran))
