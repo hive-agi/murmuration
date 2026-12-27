@@ -201,90 +201,16 @@ func outside(text string, spans []span) string {
 	return cleanText(b.String())
 }
 
-// cleanText drops blank lines, trailing space and comments, so neither
-// whitespace around a span nor a doc comment moves the package. The
-// directives the compiler reads stay: //go:..., //export, //line, and any
-// comment of a line that holds import "C". A line is cut at the first // that
-// is not inside a string or a rune, which is enough for the text outside the
-// definitions a subject already holds.
+// cleanText drops blank lines and trailing space, so whitespace around a span
+// does not move the package. Comments are already blanked out of the text by
+// stripComments, which knows a raw string from a comment.
 func cleanText(s string) string {
 	lines := strings.Split(s, "\n")
 	out := make([]string, 0, len(lines))
-	keepNext := false
 	for _, line := range lines {
-		t := strings.TrimRight(line, " \t")
-		trimmed := strings.TrimSpace(t)
-		if trimmed == "" {
-			continue
-		}
-		if strings.Contains(trimmed, "import \"C\"") {
+		if t := strings.TrimRight(line, " \t"); strings.TrimSpace(t) != "" {
 			out = append(out, t)
-			keepNext = false
-			continue
 		}
-		if body, comment, has := splitComment(t); has {
-			if keepNext || isDirective(comment) {
-				b := strings.TrimRight(body, " \t")
-				if strings.TrimSpace(b) == "" {
-					out = append(out, comment)
-				} else {
-					out = append(out, b+" "+comment)
-				}
-				keepNext = true
-				continue
-			}
-			if b := strings.TrimRight(body, " \t"); strings.TrimSpace(b) != "" {
-				out = append(out, b)
-			}
-			keepNext = false
-			continue
-		}
-		out = append(out, t)
-		keepNext = false
 	}
 	return strings.Join(out, "\n")
-}
-
-// splitComment cuts a line at its first // outside a string or a rune literal.
-func splitComment(line string) (body, comment string, has bool) {
-	inString, inRune, escaped := false, false, false
-	for i := 0; i < len(line); i++ {
-		c := line[i]
-		if escaped {
-			escaped = false
-			continue
-		}
-		if c == '\\' && (inString || inRune) {
-			escaped = true
-			continue
-		}
-		switch {
-		case inString:
-			if c == '"' {
-				inString = false
-			}
-		case inRune:
-			if c == '\'' {
-				inRune = false
-			}
-		case c == '"':
-			inString = true
-		case c == '\'':
-			inRune = true
-		case c == '/' && i+1 < len(line) && line[i+1] == '/':
-			return line[:i], line[i:], true
-		}
-	}
-	return line, "", false
-}
-
-// isDirective: a comment the compiler reads: //go:..., //export, //line and
-// the old //+build form.
-func isDirective(comment string) bool {
-	for _, prefix := range []string{"//go:", "//export", "//line ", "//+build"} {
-		if strings.HasPrefix(comment, prefix) {
-			return true
-		}
-	}
-	return false
 }

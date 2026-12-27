@@ -248,10 +248,12 @@ func (a *analyzer) processPackage(pkgPath string, p *packages.Package) {
 		a.illTyped[pkgPath] = true
 	}
 	files := make([]string, 0, len(p.Syntax))
+	stripped := map[string]string{}
 	for _, f := range p.Syntax {
 		rel := a.rel(a.fset.Position(f.Pos()).Filename)
 		text := a.text(rel)
 		files = append(files, rel)
+		stripped[rel] = stripComments(text, a.commentKeepSet(f))
 		a.fileMod[rel] = modID
 		isTestFile := strings.HasSuffix(rel, "_test.go")
 		for _, d := range f.Decls {
@@ -263,10 +265,11 @@ func (a *analyzer) processPackage(pkgPath string, p *packages.Package) {
 			}
 		}
 	}
-	// the module: the text of its files outside every subject
+	// the module: the text of its files outside every subject, comments
+	// blanked out, so neither a comment nor whitespace moves the package
 	parts := make([]string, 0, len(files))
 	for _, rel := range files {
-		parts = append(parts, outside(a.text(rel), a.covered[rel]))
+		parts = append(parts, outside(stripped[rel], a.covered[rel]))
 	}
 	a.subjects = append(a.subjects, Subject{
 		ID: modID, Kind: "module", Lang: lang, Module: pkgPath, Name: p.Name,
