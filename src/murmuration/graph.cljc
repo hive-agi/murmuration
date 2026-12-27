@@ -169,13 +169,14 @@
           {:ids displaced :affects-all? false :reason nil})))))
 
 (defn- subject-modules
-  "id -> :module of that subject in any graph. An id no graph describes, or
-  whose subject has no :module, is absent."
+  "id -> set of :module of that subject in any graph (an id may have a
+  different module in the old and the new graph). An id no graph describes,
+  or whose subject has no :module, is absent."
   [graphs]
   (reduce (fn [m gr]
             (reduce (fn [m s]
-                      (if (some? (:module s))
-                        (assoc m (:id s) (:module s))
+                      (if-let [mod (:module s)]
+                        (update m (:id s) (fnil conj #{}) mod)
                         m))
                     m
                     (:subjects gr)))
@@ -184,51 +185,68 @@
 
 (defn- module-bounds
   "The bound of every module that has one: module -> set of modules a test of
-  that module can run. With several graphs the bound of a module is the union
-  of its bounds in the graphs that bound it; when a graph has tests of the
-  module and no bound for it, the module has no bound."
+  that module can run. A module is always inside its own bound. With several
+  graphs the bound of a module is the union of its bounds in the graphs that
+  bound it; when a graph has tests of the module and no bound for it, the
+  module has no bound. `modules` says which modules a test id has in the
+  graphs (nil when no graph describes it)."
   [graphs modules]
   (let [graphs (if (map? graphs) [graphs] graphs)
         has-bound (set (mapcat #(keys (:bounds %)) graphs))
         tested-unbounded (set (for [gr graphs
                                     id (edges/test-ids gr)
-                                    :let [m (get modules id)
-                                          defined? (some #(some (fn [s] (and (= id (:id s)) s))
-                                                                (:subjects %))
-                                                         graphs)]
-                                    :when (and (some? m)
-                                               defined?
-                                               (not (contains? (:bounds gr) m)))]
+                                    m (get modules id)
+                                    :when (not (contains? (:bounds gr) m))]
                                 m))]
     (into {}
           (for [m has-bound
                 :when (not (contains? tested-unbounded m))]
-            [m (into #{} (mapcat #(get (:bounds %) m)) graphs)]))))
+            [m (into #{m} (mapcat #(get (:bounds %) m)) graphs)]))))
+
+(defn- id-bound
+  "The bound that applies to `id`, a set of modules, or nil when there is
+  none: nil when the id has no module; when every module the id has is
+  bounded, the union of their bounds; when any of its modules has no bound,
+  no bound."
+  [bounds modules id]
+  (when-let [ms (get modules id)]
+    (let [bs (map #(get bounds %) ms)]
+      (when (every? some? bs)
+        (into #{} (mapcat identity bs))))))
 
 (defn- inside-for
-  "Predicate: id is inside the bound. A subject whose :module is known and
-  outside the bound is outside; one without :module, or an id no graph
-  describes, is always inside. nil bound means no bound."
+  "Predicate: id is inside the bound. An id whose modules are all known and
+  none of them is in the bound is outside (an id with modules in several
+  graphs is inside when any of its modules is in the bound); one without
+  :module, or an id no graph describes, is always inside. nil bound means no
+  bound."
   [modules bound]
   (if (nil? bound)
     (constantly true)
     (fn [id]
-      (let [m (get modules id)]
-        (or (nil? m) (contains? bound m))))))
+      (let [ms (get modules id)]
+        (or (nil? ms) (boolean (some #(contains? bound %) ms)))))))
 
 (defn- bounded-displaced
   "The subjects the change displaces over the indexed edges when the walk
   stays inside `bound` (a set of modules): a subject outside the bound is
-  neither a start nor a step. An empty change moves nothing."
-  [by-to always change modules bound]
-  (let [inside? (inside-for modules bound)
-        initial (delta-seeds change inside?)]
-    (if (empty? (:affected initial))
-      #{}
-      (let [affected0 (into (:affected initial) (filter inside? always))
-            iface0 (into (:iface initial) (filter inside? always))
-            final (walk-affected by-to affected0 iface0 inside?)]
-        (:affected final)))))
+  neither a start nor a step. When the change moves anything at all
+  (`moves?`), the walk starts with the deltas inside the bound plus every
+  always-moved (uncertain lookup) subject inside the bound, also when no
+  delta lies inside it: an uncertain lookup is moved by every change that
+  moves anything. An empty change moves nothing."
+  [by-to always change modules bound moves?]
+  (if-not moves?
+    #{}
+    (let [inside? (inside-for modules bound)
+          initial (delta-seeds change inside?)
+          always-inside (into #{} (filter inside?) always)
+          affected0 (into (:affected initial) always-inside)]
+      (if (empty? affected0)
+        #{}
+        (let [iface0 (into (:iface initial) always-inside)
+              final (walk-affected by-to affected0 iface0 inside?)]
+          (:affected final))))))
 
 (defn why
   "A shortest path of ids from `id` to something the change moved, over the
@@ -238,14 +256,15 @@
 
   When `id` is a test of a bounded module the path stays inside the same
   bound `select` uses (the union of the module's bounds in the graphs that
-  bound it, and no bound when a graph has tests of the module and no bound
-  for it): a subject outside the bound is neither a start nor a step, so why
-  never explains a selection by a path that does not count."
+  bound it, the module always inside its own bound, no bound when a graph has
+  tests of the module and no bound for it): a subject outside the bound is
+  neither a start nor a step, so why never explains a selection by a path
+  that does not count."
   [graphs change id]
   (let [graphs (if (map? graphs) [graphs] graphs)
         modules (subject-modules graphs)
         bounds (module-bounds graphs modules)
-        bound (when-let [m (get modules id)] (get bounds m))
+        bound (id-bound bounds modules id)
         inside? (inside-for modules bound)
         by-from (group-by :from (mapcat :edges graphs))
         goal? (conj (set (map :id (:deltas change))) "*")]
@@ -271,13 +290,21 @@
 
   A graph's optional :bounds maps a module to the modules a test of it can
   run. For a test of a bounded module the walk stays inside the bound: a
-  subject whose :module is known and not in the bound is neither a start nor
-  a step for that test. A subject without :module, or an id no graph
-  describes, is always inside. Uncertain lookups (an edge to \"*\") are decided
-  before the bounds, and affects-all marks and triggers still select all.
+  subject whose modules are all known and none of them is in the bound is
+  neither a start nor a step for that test. A subject without :module, or an
+  id no graph describes, is always inside. Uncertain lookups (an edge to
+  \"*\") inside the bound are moved by every change that moves anything, also
+  one outside the bound; an uncertain lookup outside the bound does not move
+  the test. Affects-all marks and triggers still select all, decided before
+  the bounds.
 
-  With several graphs the bound of a module is the union of its bounds; when
-  a graph has tests of that module and no bound for it, there is no bound."
+  With several graphs the bound of a module is the union of its bounds; a
+  module is always inside its own bound; an id whose module differs between
+  the graphs is inside when any of its modules is in the bound; a graph with
+  tests of the module and no bound for it means no bound.
+
+  Bounds are walked only for modules that have a test the unbounded walk
+  selected."
   [graphs change test-ids]
   (let [graphs (if (map? graphs) [graphs] graphs)
         test-ids (set test-ids)
@@ -287,29 +314,35 @@
         selected (if (:affects-all? imp)
                    test-ids
                    (let [affected (:ids imp)
+                         unbounded-selected (filterv #(contains? affected %) test-ids)
+                         t-bound (into {}
+                                       (map (fn [t] [t (id-bound bounds modules t)]))
+                                       unbounded-selected)
                          union (vec (mapcat :edges graphs))
                          by-to (edge-index union)
                          always (set (for [e union
                                            :when (and (= "*" (:to e))
                                                       (not= "*" (:from e)))]
                                        (:from e)))
-                         bounded-by-module
-                         (reduce (fn [m t]
-                                   (let [mod (get modules t)]
-                                     (if-let [bound (get bounds mod)]
-                                       (if (contains? m mod)
-                                         m
-                                         (assoc m mod (bounded-displaced
-                                                       by-to always change modules bound)))
-                                       m)))
-                                 {}
-                                 test-ids)
-                         hit? (fn [t]
-                                (let [mod (get modules t)]
-                                  (if (contains? bounds mod)
-                                    (contains? (get bounded-by-module mod) t)
-                                    (contains? affected t))))]
-                     (set (filter hit? test-ids))))]
+                         moves? (boolean (seq affected))
+                         by-bound (reduce (fn [m t]
+                                            (let [b (t-bound t)]
+                                              (if (some? b)
+                                                (update m b (fnil conj []) t)
+                                                m)))
+                                          {}
+                                          unbounded-selected)
+                         bounded-by-bound
+                         (into {}
+                               (for [[bound ts] by-bound]
+                                 [bound (bounded-displaced by-to always change modules bound moves?)]))]
+                     (into #{}
+                           (keep (fn [t]
+                                   (let [bound (t-bound t)]
+                                     (when (or (nil? bound)
+                                               (contains? (get bounded-by-bound bound) t))
+                                       t))))
+                           unbounded-selected)))]
     {:value {:selected selected
              :skipped (into #{} (remove selected test-ids))
              :unresolved #{}}
