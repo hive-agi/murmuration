@@ -235,9 +235,24 @@ func reachRawAfterEdit(t *testing.T, rel, from, to string, tags ...string) (map[
 	return reachRawAfterEditIn(t, nil, rel, from, to, tags...)
 }
 
-// reachRawAfterEditIn does the same on two copies of the fixture that both go
-// through `setup` first, so a rule may be exercised on a fixture of its own.
+// reachRawAfterEditIn is the whole selection of an edit in a fixture built by
+// `setup`, the always-moved tests included.
 func reachRawAfterEditIn(t *testing.T, setup func(dir string), rel, from, to string, tags ...string) (map[string]bool, *Graph) {
+	t.Helper()
+	return reachRawAfterEditWith(t, setup, rel, from, to, tags...)
+}
+
+// reachAfterEditIn is the certain selection of an edit in a fixture built by
+// `setup`.
+func reachAfterEditIn(t *testing.T, setup func(dir string), rel, from, to string, tags ...string) map[string]bool {
+	t.Helper()
+	selection, after := reachRawAfterEditWith(t, setup, rel, from, to, tags...)
+	return certainTests(after, selection)
+}
+
+// reachRawAfterEditWith is the whole selection of an edit in a fixture built
+// by `setup`, with the graph it was read from.
+func reachRawAfterEditWith(t *testing.T, setup func(dir string), rel, from, to string, tags ...string) (map[string]bool, *Graph) {
 	t.Helper()
 	base := copyFixture(t)
 	if setup != nil {
@@ -599,6 +614,43 @@ func TestParseSource(t *testing.T) {
 		"const TaxBasisPoints = 1100", "const TaxBasisPoints = 1200")
 	if !got["test:go:shop-go/cart.TestParseSource"] {
 		t.Errorf("a change of the tax did not select TestParseSource: %v", keys(got))
+	}
+}
+
+func TestRuleFuzzAndExampleAreTests(t *testing.T) {
+	// Fuzz and Example functions are tests too: each has a test id, and is
+	// selected by what it reaches
+	setup := func(dir string) {
+		write(t, dir, "price/fuzz_test.go", `package price
+
+import "testing"
+
+func FuzzWithTax(f *testing.F) {
+	f.Add(200)
+	f.Fuzz(func(t *testing.T, cents int) {
+		if WithTax(cents) < cents {
+			t.Fatal("tax reduced the price")
+		}
+	})
+}
+
+func ExampleWithTax() {
+	println(WithTax(200))
+}
+`)
+	}
+	dir := copyFixture(t)
+	setup(dir)
+	g := mustAnalyze(t, dir)
+	for _, id := range []string{"test:go:shop-go/price.FuzzWithTax", "test:go:shop-go/price.ExampleWithTax"} {
+		if !hasSubject(g, id) {
+			t.Errorf("missing test subject %q", id)
+		}
+	}
+	got := reachAfterEditIn(t, setup, "price/price.go", "return cents + (cents*TaxBasisPoints)/10000",
+		"return cents + (cents*TaxBasisPoints)/9999")
+	if !got["test:go:shop-go/price.FuzzWithTax"] || !got["test:go:shop-go/price.ExampleWithTax"] {
+		t.Errorf("WithTax selects %v", keys(got))
 	}
 }
 
