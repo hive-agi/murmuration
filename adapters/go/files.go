@@ -214,21 +214,19 @@ func (a *analyzer) embedEdges(paths []string) {
 		for _, f := range p.Syntax {
 			for _, d := range f.Decls {
 				gd, ok := d.(*ast.GenDecl)
-				if !ok || gd.Doc == nil {
-					continue
-				}
-				var patterns []string
-				for _, c := range gd.Doc.List {
-					if t, found := strings.CutPrefix(c.Text, "//go:embed"); found {
-						patterns = append(patterns, strings.Fields(t)...)
-					}
-				}
-				if len(patterns) == 0 {
+				if !ok {
 					continue
 				}
 				for _, spec := range gd.Specs {
 					vs, ok := spec.(*ast.ValueSpec)
 					if !ok || len(vs.Names) == 0 {
+						continue
+					}
+					// a go:embed directive sits on the ValueSpec's Doc in a
+					// var block, and on the GenDecl's Doc for an ungrouped
+					// declaration (S1)
+					patterns := embedPatterns(vs.Doc, gd.Doc)
+					if len(patterns) == 0 {
 						continue
 					}
 					for _, nm := range vs.Names {
@@ -244,6 +242,24 @@ func (a *analyzer) embedEdges(paths []string) {
 			}
 		}
 	}
+}
+
+// embedPatterns reads the go:embed patterns of a var specification: its own
+// doc comment first, then the GenDecl's doc comment for a declaration that is
+// not grouped (where the directive sits above the var keyword).
+func embedPatterns(docs ...*ast.CommentGroup) []string {
+	var patterns []string
+	for _, doc := range docs {
+		if doc == nil {
+			continue
+		}
+		for _, c := range doc.List {
+			if t, found := strings.CutPrefix(c.Text, "//go:embed"); found {
+				patterns = append(patterns, strings.Fields(t)...)
+			}
+		}
+	}
+	return patterns
 }
 
 func (a *analyzer) embedPatternEdges(owner, dir, pattern string) {
