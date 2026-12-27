@@ -48,6 +48,8 @@
 (deftest the-table-in-the-readme
   (doseq [[path from to expected]
           [["src/shop/price.clj" "110" "120" '#{shop.price-test shop.cart-test}]
+           ["src/shop/price.clj" "(:cents item)" "(get item :cents)" '#{shop.price-test shop.cart-test}]
+           ["src/shop/price.clj" "[:=> [:cat schema/Item] :int]" "[:=> [:cat schema/Item] [:maybe :int]]" '#{shop.price-test shop.cart-test}]
            ["src/shop/schema.clj" ":min 0" ":min 1" '#{shop.price-test shop.cart-test}]
            ["src/shop/express.clj" "1000" "900" '#{shop.shipping-test}]
            ["src/shop/greeting.clj" "Welcome" "Hello" '#{shop.greeting-test}]

@@ -19,17 +19,24 @@
     multimethod <-> owner of a method   :implements
     owner -> quoted or named symbol     :names-at-run-time
     owner -> \"*\"                        :names-at-run-time, for a lookup by a
-                                        name that is not literal and for code
-                                        that reads files
+                                        name that is not literal, for code
+                                        that reads files, and for a name
+                                        clj-kondo cannot resolve (an inline
+                                        ignore, ns metadata or a call's
+                                        config cannot hide it)
 
   `->graph` is pure. `analyze` runs clj-kondo and reads the files."
   (:require [clj-kondo.core :as kondo]
+            [clj-kondo.impl.config :as kondo-config]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [murmuration.edges :as edges]
-            [murmuration.subject :as subject])
-  (:import (java.util StringTokenizer)))
+            [murmuration.subject :as subject]
+            [murmuration.adapter.malli :as malli])
+  (:import (java.nio.file Files)
+           (java.nio.file.attribute FileAttribute)
+           (java.util StringTokenizer)))
 
 (def lang "clojure")
 
@@ -198,9 +205,11 @@
         (edges/implements-edges v target)
         [(edges/edge v target :uses)])
 
-      ;; a var of the project that the analysis has no definition for
+      ;; a var of the project that the analysis has no definition for: an
+      ;; unresolved var, possibly silenced by an inline ignore, so uncertain
       (contains? modules (:to u))
-      [(edges/edge v (module-id (:to u)) :uses)]
+      [(edges/edge v (module-id (:to u)) :uses)
+       (edges/unresolved-edge v)]
 
       ;; an unknown name: every definition that has it
       (= :clj-kondo/unknown-namespace (:to u))
@@ -214,6 +223,30 @@
 
       (and (core? (:to u)) (contains? open-vars (:name u)))
       [(edges/unresolved-edge v)])))
+
+(def ^:private unresolved-finding-types
+  "clj-kondo findings that say a name could not be resolved to a definition."
+  #{:unresolved-symbol :unresolved-var :unresolved-namespace})
+
+(defn- unresolved-findings-edges
+  "An unresolved reference is an uncertain lookup: it moves its owner on every
+  change. clj-kondo reports these findings only for names it could not
+  resolve, so local bindings and syntax-quoted gensyms are not among them.
+  `analyze` hands clj-kondo a copy of each file with the hiding keywords
+  neutralized, so config, ns metadata, a call's config and inline ignores do
+  not silence them. A file with several namespaces has no single owner outside
+  its definitions, so every namespace of the file is marked."
+  [owner ns-by-file findings]
+  (for [f findings
+        :when (and (contains? unresolved-finding-types (:type f))
+                   (:filename f) (:row f) (:col f))
+        :let [nses (get ns-by-file (:filename f))]
+        :when (seq nses)
+        v (let [v (owner (assoc f :from (first nses)))]
+            (if (contains? (set (map module-id nses)) v)
+              (map module-id nses)
+              [v]))]
+    (edges/unresolved-edge v)))
 
 (defn- impl-edges
   "An implementer and what it implements reach each other. A caller of the
@@ -242,22 +275,83 @@
 (defn- interface-text [d]
   (pr-str [(sort (:fixed-arities d)) (:varargs-min-arity d) (boolean (:macro d))]))
 
-(defn- module-subject [lines texts definitions-by-file [ns-name ds]]
+(defn- schema-index
+  "The malli adapter's by-def map, keyed by definition id, refs as definition
+  ids."
+  [malli-out]
+  (into {}
+        (map (fn [[[n v] {:keys [schema-texts unreadable? refs]}]]
+               [(definition-id (str n) (str v))
+                {:schema-texts schema-texts
+                 :unreadable? (boolean unreadable?)
+                 :refs (set (map (fn [[ns-s name-s]]
+                                   (definition-id (str ns-s) (str name-s)))
+                                 refs))}]))
+        (:by-def malli-out)))
+
+(defn- definition-refs
+  "[definition-id -> set of definition ids named inside its span], from
+  clj-kondo's var-usages, for plain defs only (a schema made of plain defs,
+  any depth). A defn's body refs are not interface references."
+  [definitions definition-ids usages-by-file]
+  (into {}
+        (for [d definitions
+              :when (contains? #{"def" "defonce"} (some-> (:defined-by d) name))
+              :let [id (definition-id (:ns d) (:name d))
+                    refs (into #{}
+                                (keep (fn [u]
+                                        (let [t (definition-id (:to u) (:name u))]
+                                          (when (and (contains? definition-ids t)
+                                                     (not= t id)
+                                                     (within? d (start u)))
+                                            t))))
+                                (get usages-by-file (:filename d)))]
+              :when (seq refs)]
+          [id refs])))
+
+(defn- closure-texts
+  "The text of every definition a schema's references reach, the references
+  included: a schema naming a plain definition stands for what that
+  definition says, transitively. Cycles stop at the first visit."
+  [refs-by-def def-texts start-refs]
+  (loop [queue (vec start-refs) seen #{} acc {}]
+    (if-let [k (peek queue)]
+      (if (contains? seen k)
+        (recur (pop queue) seen acc)
+        (recur (into (pop queue) (remove seen (get refs-by-def k)))
+               (conj seen k)
+               (assoc acc k (get def-texts k ""))))
+      acc)))
+
+(defn- definition-interface [ds schema-info closure]
+  (let [arities (vec (distinct (map interface-text ds)))]
+    (if schema-info
+      (pr-str (conj arities
+                    (cond-> {:schemas (vec (sort (distinct (:schema-texts schema-info))))}
+                      (seq closure) (assoc :referenced (vec (sort-by first closure)))
+                      (:unreadable? schema-info) (assoc :unreadable? true))))
+      (pr-str arities))))
+
+(defn- module-subject [lines texts definitions-by-file extra-spans [ns-name ds]]
   (let [files (sort (distinct (map :filename ds)))]
     (subject/make
      {:id (module-id ns-name) :kind :module :lang lang :module (str ns-name)
       :file (first files)
-      :body (pr-str (mapv #(outside (lines %) (texts %) (definitions-by-file %)) files))})))
+      :body (pr-str (mapv #(outside (lines %) (texts %)
+                                    (concat (definitions-by-file %) (get extra-spans %)))
+                          files))})))
 
-(defn- definition-subject [lines texts [id ds]]
-  (let [d (first ds)]
+(defn- definition-subject [lines texts [id ds] schema-by-id closure-of]
+  (let [d (first ds)
+        s (get schema-by-id id)
+        refs (when s (closure-of (:refs s)))]
     (subject/make
      {:id id :lang lang :module (str (:ns d)) :name (str (:name d)) :file (:filename d)
       :kind (if (or (:protocol-name d)
                     (contains? #{"defprotocol" "defmulti"} (name (:defined-by d))))
               :dispatch
               :definition)
-      :interface (pr-str (vec (distinct (map interface-text ds))))
+      :interface (definition-interface ds s refs)
       :body (pr-str (vec (distinct (map #(cut (lines (:filename %)) (texts (:filename %)) %)
                                         ds))))})))
 
@@ -270,11 +364,15 @@
     :texts       file name -> text, for every source file
     :test-file?  predicate on a file name
     :unresolved  file names clj-kondo could not read
+    :findings    clj-kondo findings; an unresolved name in one is an uncertain
+                 lookup, so its owner is moved by every change
   A source file that gives no namespace is unresolved too."
-  [{:keys [analysis texts test-file? unresolved source-tool]}]
+  [{:keys [analysis texts test-file? unresolved findings source-tool]}]
   (let [definitions (filter #(contains? texts (:filename %)) (:var-definitions analysis))
         namespaces (:namespace-definitions analysis)
         modules (set (map :name namespaces))
+        ns-by-file (update-vals (group-by :filename namespaces)
+                                (fn [ns] (vec (distinct (map :name ns)))))
         by-id (group-by #(definition-id (:ns %) (:name %)) definitions)
         definition-ids (set (keys by-id))
         ids-by-name (update-vals (group-by (comp str :name) definitions)
@@ -282,16 +380,37 @@
         ids-by-ns (update-vals (group-by :ns definitions)
                                (fn [ds] (distinct (map #(definition-id (:ns %) (:name %)) ds))))
         symbols-by-file (group-by :filename (:symbols analysis))
+        usages-by-file (group-by :filename (:var-usages analysis))
         owner (owner-fn definitions)
         lines (update-vals texts offsets)
         silent (remove (set (map :filename namespaces)) (keys texts))
         tests (distinct (map :name (filter (comp test-file? :filename) namespaces)))
-        test-module? (set tests)]
+        test-module? (set tests)
+        ;; malli function schemas: interface text, not module text
+        definition-set (set (for [d definitions]
+                              [(:ns d) (symbol (str (:name d)))]))
+        malli-schemas (malli/schemas {:analysis analysis :texts texts
+                                      :definitions definition-set})
+        schema-by-id (schema-index malli-schemas)
+        def-texts (into {} (for [[id ds] by-id]
+                             [id (pr-str (vec (distinct
+                                               (map #(cut (lines (:filename %)) (texts (:filename %)) %)
+                                                    ds))))]))
+        refs-by-id (merge-with into
+                               (definition-refs definitions definition-ids usages-by-file)
+                               (update-vals schema-by-id :refs))
+        closure-of (fn [refs] (closure-texts refs-by-id def-texts refs))
+        schema-spans-by-file (group-by :filename (filter (every-pred :known? :readable?)
+                                                         (:forms malli-schemas)))
+        unresolved-schema-edges (for [id (keys schema-by-id)
+                                      :when (:unreadable? (schema-by-id id))]
+                                  (edges/unresolved-edge id))]
     (edges/graph
      {:lang lang
-      :subjects (concat (map #(module-subject lines texts (group-by :filename definitions) %)
+      :subjects (concat (map #(module-subject lines texts (group-by :filename definitions)
+                                               schema-spans-by-file %)
                              (group-by :name namespaces))
-                        (map #(definition-subject lines texts %) by-id)
+                        (map #(definition-subject lines texts % schema-by-id closure-of) by-id)
                         (map test-subject tests))
       :tests (map test-id tests)
       :unresolved (sort (distinct (concat unresolved silent)))
@@ -299,6 +418,7 @@
       :edges
       (distinct
        (concat
+        unresolved-schema-edges
         (for [d definitions]
           (edges/edge (definition-id (:ns d) (:name d)) (module-id (:ns d)) :requires))
         (for [u (:namespace-usages analysis)
@@ -310,6 +430,7 @@
         (sibling-edges definitions)
         (mapcat #(usage-edges owner definition-ids ids-by-name modules symbols-by-file %)
                 (:var-usages analysis))
+        (unresolved-findings-edges owner ns-by-file findings)
         (mapcat #(symbol-edges owner definition-ids modules %) (:symbols analysis))
         (for [[filename forms] (group-by :filename namespaces)
               place (named-modules modules filename (texts filename) forms)
@@ -345,7 +466,7 @@
 
 (def ^:private kondo-config
   {:output {:canonical-paths true
-            :analysis {:var-definitions true
+            :analysis {:var-definitions {:meta true}
                        :var-usages true
                        :namespace-definitions true
                        :namespace-usages true
@@ -353,28 +474,149 @@
                        :java-class-usages true
                        :symbols true}}})
 
+(def ^:private unresolved-linters
+  "Linters that report a name the analysis could not resolve. The adapter reads
+  every unresolved reference as an uncertain lookup, so they are forced on
+  whatever the project configuration says; the project's own lint-as, hooks and
+  :config-in-ns are kept. Their :exclude is clj-kondo's own default, so the
+  exclusions clj-kondo ships (such as clojure.test/is [thrown? thrown-with-msg?])
+  are kept and exclusions the project or its imported configs add are dropped.
+  A silenced name is still reported, repeats included."
+  [:unresolved-symbol :unresolved-var :unresolved-namespace])
+
+(defn- default-exclude
+  "The :exclude clj-kondo ships with a linter, or nil when none."
+  [linter]
+  (get-in kondo-config/default-config [:linters linter :exclude]))
+
+(defn- force-unresolved
+  "Force each unresolved linter on: level warning, clj-kondo's default
+  exclusions, duplicates reported. The map carries :replace so a merge with the
+  project's own linters replaces its value instead of adding to it."
+  [linters]
+  (reduce (fn [m k]
+            (assoc m k (with-meta (cond-> {:level :warning :report-duplicates true}
+                                    (default-exclude k) (assoc :exclude (default-exclude k)))
+                         {:replace true})))
+          linters unresolved-linters))
+
+(defn- kondo-settings
+  "The analysis settings with the project's config-dir merged in. A project
+  that silences the unresolved linters still gets them reported, and every
+  repeated unresolved name is reported, not only the first in a namespace.
+  The project's :lint-as, hooks and :config-in-ns / :config-in-call are kept,
+  except that those two get the unresolved linters forced on as well and lose
+  an :ignore of their own. clj-kondo's built-in exclusions of the forced
+  linters are kept; exclusions the project or its imported configs add are
+  dropped."
+  [root]
+  (let [cfg-dir (io/file root ".clj-kondo")
+        base (if (.isDirectory cfg-dir)
+               (kondo/resolve-config cfg-dir {})
+               (kondo/resolve-config (io/file (str (io/file root ".murmuration-no-config"))) {}))
+        force-scope (fn [m]
+                      (when m
+                        (update-vals m (fn [c]
+                                         (-> c
+                                             (dissoc :ignore)
+                                             (update :linters force-unresolved)
+                                             (with-meta {:replace true}))))))]
+    (-> base
+        (update :linters force-unresolved)
+        (update :config-in-ns force-scope)
+        (update :config-in-call force-scope)
+        (assoc :output (:output kondo-config))
+        (assoc :repro true))))
+
+(defn- unhide
+  "Replace the clj-kondo keywords that hide an unresolved name with keywords of
+  the same length, so every row and column stays where it was."
+  ^String [^String text]
+  (-> text
+      (str/replace ":clj-kondo/ignore" ":clj-kondo/ignorx")
+      (str/replace ":clj-kondo/config" ":clj-kondo/confix")
+      ;; the same keys written as a namespaced map, #:clj-kondo{:ignore [...]}
+      (str/replace #"#:clj-kondo(?=[\s,]*\{)" "#:clj-kondx")))
+
+(defn- hides?
+  "Does this text hold a keyword that could silence an unresolved name?"
+  [^String text]
+  (or (str/includes? text "#:clj-kondo")
+      (str/includes? text "clj-kondo/ignore")
+      (str/includes? text "clj-kondo/config")))
+
+(defn- delete-tree [f]
+  (doseq [x (reverse (file-seq (io/file f)))]
+    (io/delete-file x true)))
+
+(defn- copy-files
+  "The files to give clj-kondo: a file that holds a keyword that can hide an
+  unresolved name is copied, with its :clj-kondo/ignore and :clj-kondo/config
+  keywords made harmless, under `dir` in a numbered subdirectory per root
+  (0 is `root`, 1 is `outside`), keeping its relative path there; every other
+  file is linted where it is. Answers [lint-files copy->original]."
+  [dir root outside files texts]
+  (let [root-of (fn [f]
+                  (cond
+                    (str/starts-with? f (str root "/")) [0 root]
+                    (and outside (str/starts-with? f (str outside "/"))) [1 outside]
+                    :else [0 root]))
+        copy-of (fn [f]
+                  (let [[n r] (root-of f)]
+                    (io/file dir (str n) (relative r f))))
+        rows (for [f files
+                   :when (hides? (get texts f))
+                   :let [copy (copy-of f)]]
+               (do (io/make-parents copy)
+                   (spit copy (unhide (get texts f)))
+                   [(.getCanonicalPath copy) f]))]
+    [(map (fn [f]
+            (if (hides? (get texts f))
+              (.getCanonicalPath (copy-of f))
+              f))
+          files)
+     (into {} rows)]))
+
 (defn analyze
   "Analyse the source files under `paths` and `test-paths` of the checkout
   `root`. Returns a graph; file names are relative to `root`, so two checkouts
   of one repository can be compared. `outside` is a directory with the source of
   the dependencies that call back into the project (see
-  murmuration.adapter.classpath): part of the graph, never a test."
+  murmuration.adapter.classpath): part of the graph, never a test.
+
+  clj-kondo is given a temporary copy of every file whose text holds a keyword
+  that can hide an unresolved name (:clj-kondo/ignore, :clj-kondo/config), the
+  keyword replaced by a harmless one of the same length. So a project cannot
+  hide a name it cannot resolve, by config, ns metadata, a call's config, a
+  reader conditional or an inline ignore, and every name clj-kondo reports comes
+  to the graph as a finding of its owner. Hashes and texts come from the
+  original files, and the copy is deleted afterwards, also on an exception."
   [{:keys [root paths test-paths outside]}]
   (let [root (.getCanonicalFile (io/file root))
         outside (some-> outside io/file .getCanonicalFile)
         files (concat (source-files root (concat paths test-paths))
                       (when outside (source-files outside ["."])))
-        {:keys [analysis findings]} (kondo/run! {:lint files
-                                                 :config-dir (str (io/file root ".clj-kondo"))
-                                                 :cache false
-                                                 :config kondo-config})
+        texts (into {} (map (juxt identity slurp)) files)
         rel (fn [f]
               (if (and outside (str/starts-with? f (str outside "/")))
                 (str "outside:" (relative outside f))
                 (relative root f)))
-        rename #(cond-> % (:filename %) (update :filename rel))]
-    (->graph {:analysis (update-vals analysis #(map rename %))
-              :texts (into {} (map (juxt rel slurp)) files)
-              :test-file? (fn [f] (boolean (some #(str/starts-with? f (str % "/")) test-paths)))
-              :unresolved (for [f findings :when (= :syntax (:type f))] (rel (:filename f)))
-              :source-tool {:name "clj-kondo"}})))
+        dir (.toFile (Files/createTempDirectory "murmuration-kondo" (make-array FileAttribute 0)))]
+    (try
+      (let [[lint-files copies] (copy-files dir root outside files texts)
+            {:keys [analysis findings]}
+            (kondo/run! {:lint lint-files
+                         :config-dir (str (io/file root ".clj-kondo"))
+                         :cache false
+                         :repro true
+                         :config (kondo-settings root)})
+            orig (fn [f] (get copies f f))
+            rename #(cond-> % (:filename %) (update :filename (comp rel orig)))]
+        (->graph {:analysis (update-vals analysis #(map rename %))
+                  :texts (update-keys texts rel)
+                  :test-file? (fn [f] (boolean (some #(str/starts-with? f (str % "/")) test-paths)))
+                  :unresolved (for [f findings :when (= :syntax (:type f))] (rel (orig (:filename f))))
+                  :findings (map rename findings)
+                  :source-tool {:name "clj-kondo"}}))
+      (finally
+        (delete-tree dir)))))
