@@ -50,9 +50,53 @@ func (a *analyzer) typeStr(self string, t types.Type) string {
 }
 
 // sigText is the interface text of a function, a method or a test function:
-// its signature, with no body.
+// its signature, with no body. A generic function or a generic method carries
+// its type parameters with their constraints (S4): types.TypeString leaves them
+// out, so two generic boxes over any and over comparable would read the same.
 func (a *analyzer) sigText(self string, sig *types.Signature) string {
-	return types.TypeString(sig, a.qualifier(self))
+	text := types.TypeString(sig, a.qualifier(self))
+	params := sig.TypeParams()
+	if params.Len() == 0 {
+		params = sig.RecvTypeParams()
+	}
+	if params.Len() == 0 {
+		return text
+	}
+	if !strings.HasPrefix(text, "func") {
+		return text
+	}
+	return "func" + a.typeParamsText(self, params) + strings.TrimPrefix(text, "func")
+}
+
+// typeParamsText renders a type parameter list with constraints: "[T any, K comparable]".
+// The empty interface constraint is spelled any, as Go does.
+func (a *analyzer) typeParamsText(self string, params *types.TypeParamList) string {
+	parts := make([]string, 0, params.Len())
+	for i := 0; i < params.Len(); i++ {
+		tp := params.At(i)
+		parts = append(parts, tp.Obj().Name()+" "+a.constraintText(self, tp))
+	}
+	return "[" + strings.Join(parts, ", ") + "]"
+}
+
+// constraintText is the text of a type parameter's constraint: any for the
+// empty interface, comparable for comparable, the type itself for a single
+// embedded interface or name, otherwise the interface's type text.
+func (a *analyzer) constraintText(self string, tp *types.TypeParam) string {
+	c := tp.Constraint()
+	if it, ok := types.Unalias(c).Underlying().(*types.Interface); ok {
+		it = it.Complete()
+		if it.NumMethods() == 0 && it.NumEmbeddeds() == 0 {
+			if it.IsComparable() {
+				return "comparable"
+			}
+			return "any"
+		}
+		if it.NumMethods() == 0 && it.NumEmbeddeds() == 1 {
+			return a.typeStr(self, it.EmbeddedType(0))
+		}
+	}
+	return a.typeStr(self, c)
 }
 
 // underlyingText is the structure of a type: fields of a struct, methods of an
@@ -96,6 +140,9 @@ func (a *analyzer) typeInterface(self string, obj *types.TypeName) string {
 	var b strings.Builder
 	b.WriteString("type ")
 	b.WriteString(obj.Name())
+	if named, ok := t.(*types.Named); ok && named.TypeParams().Len() > 0 {
+		b.WriteString(a.typeParamsText(self, named.TypeParams()))
+	}
 	b.WriteString(" ")
 	b.WriteString(a.underlyingText(self, t.Underlying()))
 	if named, ok := t.(*types.Named); ok {
