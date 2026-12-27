@@ -1281,6 +1281,33 @@ func TestBinaryRead(t *testing.T) {
 	}
 }
 
+// TestRuleCommentsOutOfPackageText: a doc comment is not part of the package
+// text, so editing one moves nothing; //go: and //export directives and the
+// comment before import "C" stay, since the compiler reads them.
+func TestRuleCommentsOutOfPackageText(t *testing.T) {
+	base := copyFixture(t)
+	g := mustAnalyze(t, base)
+	reportPkg := subjectByID(t, g, "go:shop-go/report")
+	if strings.Contains(reportPkg.Body, "Render is one line per item") {
+		t.Errorf("a doc comment is part of the package text")
+	}
+	if !strings.Contains(reportPkg.Body, "//go:embed template.txt") {
+		t.Errorf("a //go: directive is missing from the package text")
+	}
+	got := reachAfterEdit(t, "price/price.go",
+		"// WithTax a lines cents with the tax rate, rounded down.",
+		"// WithTax adds the tax rate to a line.")
+	if len(got) != 0 {
+		t.Errorf("a doc comment edit selects %v", keys(got))
+	}
+	// a body edit still selects the tests that call the function
+	got = reachAfterEdit(t, "price/price.go", "return cents + (cents*TaxBasisPoints)/10000",
+		"return cents + (cents*TaxBasisPoints)/9999")
+	if len(got) == 0 {
+		t.Errorf("a body edit selects nothing")
+	}
+}
+
 func TestGraphHasSubjectsCallsAndTests(t *testing.T) {
 	dir := copyFixture(t)
 	g := mustAnalyze(t, dir)
