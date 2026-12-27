@@ -138,6 +138,44 @@
         bs (.digest d (.getBytes (str s) "UTF-8"))]
     (apply str (map #(format "%02x" (bit-and % 0xff)) bs))))
 
+(defn- parse-ls-tree
+  "The [mode path] pairs of `git ls-tree -r -z --full-tree` output."
+  [out]
+  (vec (for [entry (remove str/blank? (str/split out #"\u0000"))
+             :let [[meta path] (str/split entry #"\t" 2)
+                   mode (first (str/split meta #" "))]]
+         [mode path])))
+
+(defn- target-stamp
+  "What a symbolic link resolves to, its canonical path taken once so a link
+  cycle cannot recur: \"missing\" when nothing is there, [size last-modified]
+  for a file, and the files under it for a directory."
+  [^File top ^File link]
+  (let [canonical (try (.getCanonicalFile link) (catch Exception _ nil))]
+    (cond
+      (nil? canonical) "missing"
+      (.isFile canonical) [(.length canonical) (.lastModified canonical)]
+      (.isDirectory canonical) (tree-stamp top canonical false)
+      :else "missing")))
+
+(defn- outside-git-stamps
+  "What the tree id cannot see. A tracked submodule or nested repository (mode
+  160000) records only its commit, so every file below it is stamped; a tracked
+  symbolic link (mode 120000) stamps what it resolves to. Paths are relative to
+  the top of the repository."
+  [root tree]
+  (let [top (io/file (git-out root "rev-parse" "--show-toplevel"))
+        prefix (str/replace (git-out root "rev-parse" "--show-prefix") #"/$" "")
+        args (cond-> ["ls-tree" "-r" "-z" "--full-tree" tree]
+               (not (str/blank? prefix)) (into ["--" prefix]))
+        entries (parse-ls-tree (apply git/git root args))]
+    (vec (for [[mode path] entries
+               :let [f (io/file top path)]
+               :when (or (= mode "160000") (= mode "120000"))]
+           (if (= mode "160000")
+             ["repo" path (tree-stamp top f false)]
+             ["link" path (target-stamp top f)])))))
+
 (defn classpath-digest
   "A sha-256 over the classpath entries in order: each entry's absolute path,
   and what is in it. A jar or other file contributes its size and
@@ -168,11 +206,13 @@
   ([root] (state root nil []))
   ([root settings] (state root settings []))
   ([root settings classpath]
-   {:tree (current-tree root)
-    :aliases (aliases-of root settings)
-    :java (System/getProperty "java.version")
-    :murmuration (version)
-    :classpath (classpath-digest root classpath)}))
+   (let [tree (current-tree root)]
+     {:tree tree
+      :aliases (aliases-of root settings)
+      :java (System/getProperty "java.version")
+      :murmuration (version)
+      :classpath (classpath-digest root classpath)
+      :links (sha256 (pr-str (outside-git-stamps root tree)))})))
 
 (defn differing-keys
   "The keys on which a recorded state and the current one disagree, :tree

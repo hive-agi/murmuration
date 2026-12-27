@@ -9,6 +9,16 @@
   (:import (java.nio.file Files)
            (java.nio.file.attribute FileAttribute)))
 
+(defn- link!
+  "A symbolic link at `path` pointing at `target`, which may not exist."
+  [target path]
+  (Files/createSymbolicLink (.toPath (io/file path)) (.toPath (io/file target))
+                            (make-array FileAttribute 0))
+  path)
+
+(defn- outside-dir! []
+  (.toFile (Files/createTempDirectory "murmuration-target" (make-array FileAttribute 0))))
+
 (defn- git! [root & args]
   (let [{:keys [exit err]} (apply shell/sh "git" "-C" (str root)
                                   "-c" "user.name=t" "-c" "user.email=t@example.invalid"
@@ -75,7 +85,7 @@
 (deftest the-record-is-usable-when-what-it-depends-on-agrees
   (let [root (io/file (repo! files) ".")
         s (baseline/state root {:aliases [:test]})]
-    (is (= #{:tree :aliases :java :murmuration :classpath} (set (keys s))))
+    (is (= #{:tree :aliases :java :murmuration :classpath :links} (set (keys s))))
     (is (= [:test] (:aliases s)))
     (is (string? (:tree s)))
     (is (string? (:murmuration s)))
@@ -151,3 +161,54 @@
           s2 (baseline/state root {:aliases [:test]} [root])]
       (is (not= (:classpath s1) (:classpath s2)))
       (is (not (baseline/usable? s1 s2))))))
+
+(deftest state-sees-a-nested-repository
+  (testing "an edit inside a nested repository changes the record"
+    (let [top (repo! files)
+          root (io/file top "modules/one")
+          dep (io/file root "vendor/dep")
+          _ (io/make-parents (io/file dep "lib.clj"))
+          _ (spit (io/file dep "lib.clj") "(ns dep)\n")
+          _ (git! dep "init" "-q")
+          _ (git! dep "add" "lib.clj")
+          _ (git! dep "commit" "-q" "-m" "dep")
+          _ (git! top "add" "modules/one/vendor/dep")
+          _ (git! top "commit" "-q" "-m" "dep")
+          s1 (baseline/state root {:aliases [:test]})
+          lib (io/file dep "lib.clj")
+          _ (spit lib "(ns dep)\n(defn f [] 1)\n")
+          _ (.setLastModified lib (+ (.lastModified lib) 2000))
+          s2 (baseline/state root {:aliases [:test]})]
+      (is (= (:tree s1) (:tree s2))
+          "the outer tree records only the nested repository's commit")
+      (is (not= (:links s1) (:links s2)))
+      (is (not (baseline/usable? s1 s2))))))
+
+(deftest state-sees-a-tracked-symlink-target
+  (testing "a symlink to a file outside the root whose content changes"
+    (let [outside (outside-dir!)
+          target (io/file outside "t.txt")
+          _ (spit target "one\n")
+          top (repo! files)
+          root (io/file top ".")
+          _ (link! target (io/file root "modules/one/link-file"))
+          _ (git! top "add" "modules/one/link-file")
+          _ (git! top "commit" "-q" "-m" "link")
+          s1 (baseline/state root {:aliases [:test]})
+          _ (.setLastModified target (+ (.lastModified target) 2000))
+          _ (spit target "two two\n")
+          s2 (baseline/state root {:aliases [:test]})]
+      (is (= (:tree s1) (:tree s2)))
+      (is (not= (:links s1) (:links s2)))
+      (is (not (baseline/usable? s1 s2)))))
+  (testing "a symlink whose target is missing, and a link cycle, do not throw"
+    (let [top (repo! files)
+          root (io/file top ".")
+          _ (link! "nowhere" (io/file root "modules/one/link-missing"))
+          _ (link! "b" (io/file root "modules/one/a"))
+          _ (link! "a" (io/file root "modules/one/b"))
+          _ (git! top "add" "modules/one/link-missing" "modules/one/a" "modules/one/b")
+          _ (git! top "commit" "-q" "-m" "links")
+          s (baseline/state root {:aliases [:test]})]
+      (is (string? (:links s)))
+      (is (baseline/usable? s s)))))
