@@ -654,6 +654,174 @@ func ExampleWithTax() {
 	}
 }
 
+// testReaches answers whether a test function reaches a subject over the edges
+// of a graph or, when target is "*", an uncertain lookup: the test is then
+// moved by every change.
+func testReaches(g *Graph, testID, target string) bool {
+	byFrom := map[string][]string{}
+	for _, e := range g.Edges {
+		byFrom[e.From] = append(byFrom[e.From], e.To)
+	}
+	if target == testID {
+		return true
+	}
+	seen := map[string]bool{testID: true}
+	queue := []string{testID}
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		for _, to := range byFrom[id] {
+			if to == "*" {
+				if target == "*" {
+					return true
+				}
+				continue
+			}
+			if to == target {
+				return true
+			}
+			if !seen[to] {
+				seen[to] = true
+				queue = append(queue, to)
+			}
+		}
+	}
+	return false
+}
+
+// TestRuleInterfaceAcrossPackages: an interface of one package implemented by a
+// concrete type of another, where the method signature names a type of the
+// interface's package. The plain package and its test variant are different
+// type objects, so the comparison is by text and not by type identity.
+func TestRuleInterfaceAcrossPackages(t *testing.T) {
+	setup := func(dir string) {
+		write(t, dir, "price/pricer.go", `package price
+
+// Pricer prices one item.
+type Pricer interface {
+	PriceOf(it Item) int
+}
+`)
+		// an in-package test file in the interface's package: go/packages then
+		// hands that package as a plain and a test variant, two type objects
+		write(t, dir, "price/pricer_test.go", `package price
+
+import "testing"
+
+func TestPricerItem(t *testing.T) {
+	if (Item{Cents: 1}).Cents != 1 {
+		t.Fatal("item")
+	}
+}
+`)
+		write(t, dir, "cart/basket.go", `package cart
+
+import "shop-go/price"
+
+// Basket is a priced basket.
+type Basket struct{}
+
+// PriceOf implements price.Pricer.
+func (Basket) PriceOf(it price.Item) int { return it.Cents * 3 }
+`)
+		write(t, dir, "cart/basket_test.go", `package cart
+
+import (
+	"testing"
+
+	"shop-go/price"
+)
+
+func TestBasketPricer(t *testing.T) {
+	var p price.Pricer = Basket{}
+	if p.PriceOf(price.Item{Cents: 100, Quantity: 1}) != 300 {
+		t.Fatal("price")
+	}
+}
+`)
+	}
+	dir := copyFixture(t)
+	setup(dir)
+	g := mustAnalyze(t, dir)
+	for _, pair := range [][2]string{
+		{"go:shop-go/price.Pricer", "go:shop-go/cart.Basket"},
+		{"go:shop-go/cart.Basket", "go:shop-go/price.Pricer"},
+		{"go:shop-go/price.Pricer.PriceOf", "go:shop-go/cart.Basket.PriceOf"},
+		{"go:shop-go/cart.Basket.PriceOf", "go:shop-go/price.Pricer.PriceOf"},
+	} {
+		if !hasEdge(g, pair[0], pair[1], "implements") {
+			t.Errorf("missing implements edge %s -> %s", pair[0], pair[1])
+		}
+	}
+	if !testReaches(g, "test:go:shop-go/cart.TestBasketPricer", "go:shop-go/cart.Basket.PriceOf") {
+		t.Errorf("TestBasketPricer does not reach Basket.PriceOf")
+	}
+}
+
+// TestRulePromotedMethods: a method promoted from an embedded type makes the
+// outer type implement the interface, and the method edge goes to the subject
+// that declares the method, which is the embedded type's method.
+func TestRulePromotedMethods(t *testing.T) {
+	setup := func(dir string) {
+		write(t, dir, "price/pricer.go", `package price
+
+// Pricer prices one item.
+type Pricer interface {
+	PriceOf(it Item) int
+}
+`)
+		write(t, dir, "cart/basket.go", `package cart
+
+import "shop-go/price"
+
+// Basket is a priced basket.
+type Basket struct{}
+
+// PriceOf implements price.Pricer.
+func (Basket) PriceOf(it price.Item) int { return it.Cents * 3 }
+
+// Wrapped embeds Basket: PriceOf is promoted.
+type Wrapped struct {
+	Basket
+}
+`)
+		write(t, dir, "cart/basket_test.go", `package cart
+
+import (
+	"testing"
+
+	"shop-go/price"
+)
+
+func TestWrappedPricer(t *testing.T) {
+	var p price.Pricer = Wrapped{}
+	if p.PriceOf(price.Item{Cents: 100, Quantity: 1}) != 300 {
+		t.Fatal("price")
+	}
+}
+`)
+	}
+	dir := copyFixture(t)
+	setup(dir)
+	g := mustAnalyze(t, dir)
+	if !hasEdge(g, "go:shop-go/cart.Wrapped", "go:shop-go/price.Pricer", "implements") {
+		t.Errorf("Wrapped does not implement Pricer")
+	}
+	if !hasEdge(g, "go:shop-go/price.Pricer.PriceOf", "go:shop-go/cart.Basket.PriceOf", "implements") {
+		t.Errorf("Pricer.PriceOf does not reach the promoted Basket.PriceOf")
+	}
+	for _, e := range g.Edges {
+		if e.Kind != "implements" {
+			continue
+		}
+		for _, id := range []string{e.From, e.To} {
+			if !hasSubject(g, id) {
+				t.Errorf("implements edge %s -> %s names %q, which is no subject", e.From, e.To, id)
+			}
+		}
+	}
+}
+
 func TestGraphHasSubjectsCallsAndTests(t *testing.T) {
 	dir := copyFixture(t)
 	g := mustAnalyze(t, dir)
