@@ -301,3 +301,76 @@
                                #(str/replace % "[:x :int]" "[:x :string]")))]
       (is (contains? (selected g new ["src/a/schema.clj"])
                      "test:clojure:a.core-test")))))
+
+(deftest quoted-core-predicates-in-a-metadata-schema-are-readable
+  (let [files (assoc base
+                     "src/a/core.clj"
+                     "(ns a.core\n  (:require [malli.core :as m]\n            [a.schema :as s]))\n\n(defn ^{:malli/schema '[:=> [:cat s/Item ifn?] pos-int?]}\n  f\n  [x]\n  (:x x))\n\n(defn g [x] (f x))\n\n(defn u [x] (inc x))\n")
+        g (analyze files)
+        f-id "clojure:a.core/f"]
+    (testing "quoted core predicates are readable and give no unresolved edge"
+      (is (not-any? #(and (= f-id (:from %)) (= "*" (:to %))) (:edges g))))
+    (testing "changing pos-int? to nat-int? moves the interface and selects dependents"
+      (let [new (analyze (update files "src/a/core.clj"
+                                 #(str/replace % "pos-int?" "nat-int?")))]
+        (is (not= (:interface-hash (subject-of g f-id))
+                  (:interface-hash (subject-of new f-id))))
+        (is (= #{"test:clojure:a.core-test"
+                 "test:clojure:a.g-test"
+                 "test:clojure:a.reg-test"}
+               (selected g new ["src/a/core.clj"])))))))
+
+(deftest quoted-core-predicates-in-an-arrow-schema-are-readable
+  (let [files (assoc base
+                     "src/a/reg.clj"
+                     "(ns a.reg\n  (:require [malli.core :as m]\n            [a.core :as c]))\n\n(defn h [x] (c/g x))\n\n(m/=> h '[:=> [:cat ifn?] pos-int?])\n")
+        g (analyze files)
+        h-id "clojure:a.reg/h"]
+    (testing "quoted core predicates are readable and give no unresolved edge"
+      (is (not-any? #(and (= h-id (:from %)) (= "*" (:to %))) (:edges g))))
+    (testing "changing pos-int? to nat-int? moves the interface and selects dependents"
+      (let [new (analyze (update files "src/a/reg.clj"
+                                 #(str/replace % "pos-int?" "nat-int?")))]
+        (is (not= (:interface-hash (subject-of g h-id))
+                  (:interface-hash (subject-of new h-id))))
+        (is (= #{"test:clojure:a.reg-test"}
+               (selected g new ["src/a/reg.clj"])))))))
+
+(deftest a-quoted-unknown-symbol-stays-unreadable
+  (doseq [[label file text from]
+          [["metadata"
+            "src/a/core.clj"
+            "(ns a.core\n  (:require [malli.core :as m]\n            [a.schema :as s]))\n\n(defn ^{:malli/schema '[:=> [:cat s/Item my-pred] :int]}\n  f\n  [x]\n  (:x x))\n\n(defn g [x] (f x))\n\n(defn u [x] (inc x))\n"
+            "clojure:a.core/f"]
+           ["arrow"
+            "src/a/reg.clj"
+            "(ns a.reg\n  (:require [malli.core :as m]\n            [a.core :as c]))\n\n(defn h [x] (c/g x))\n\n(m/=> h '[:=> [:cat my-pred] :int])\n"
+            "clojure:a.reg/h"]]]
+    (testing label
+      (let [g (analyze (assoc base file text))]
+        (is (some #(and (= from (:from %)) (= "*" (:to %))) (:edges g))
+            "the quoted unknown symbol leaves the schema unreadable")))))
+
+(deftest a-quoted-core-name-the-namespace-defines-stays-unreadable
+  (testing "metadata"
+    (let [files (assoc base
+                       "src/a/core.clj"
+                       "(ns a.core\n  (:require [malli.core :as m]\n            [a.schema :as s]))\n\n(defn pos-int? [x] (int? x))\n\n(defn ^{:malli/schema '[:=> [:cat s/Item pos-int?] :int]}\n  f\n  [x]\n  (:x x))\n\n(defn g [x] (f x))\n\n(defn u [x] (inc x))\n")
+          g (analyze files)
+          f-id "clojure:a.core/f"]
+      (is (some #(and (= f-id (:from %)) (= "*" (:to %))) (:edges g)))))
+  (testing "arrow"
+    (let [files (assoc base
+                       "src/a/reg.clj"
+                       "(ns a.reg\n  (:require [malli.core :as m]\n            [a.core :as c]))\n\n(defn ifn? [x] true)\n\n(defn h [x] (c/g x))\n\n(m/=> h '[:=> [:cat ifn?] :int])\n")
+          g (analyze files)
+          h-id "clojure:a.reg/h"]
+      (is (some #(and (= h-id (:from %)) (= "*" (:to %))) (:edges g))))))
+
+(deftest an-unquoted-unknown-symbol-stays-unreadable
+  (let [files (assoc base
+                     "src/a/core.clj"
+                     "(ns a.core\n  (:require [malli.core :as m]\n            [a.schema :as s]))\n\n(defn ^{:malli/schema [:=> [:cat s/Item my-pred] :int]}\n  f\n  [x]\n  (:x x))\n\n(defn g [x] (f x))\n\n(defn u [x] (inc x))\n")
+        g (analyze files)
+        f-id "clojure:a.core/f"]
+    (is (some #(and (= f-id (:from %)) (= "*" (:to %))) (:edges g)))))
