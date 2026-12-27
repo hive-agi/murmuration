@@ -11,10 +11,11 @@
                      :main-opts [\"-m\" \"murmuration.adapter.cognitect\"]}}
 
   Then `clojure -M:test` is the project's own test command, and it runs only
-  what the change can reach since the last green run. A skipped test the user
-  names (-n, -r, -v) always runs, and such a run records nothing. CI runs
-  everything unless MURMURATION=on; MURMURATION=off runs everything. When
-  murmuration cannot tell, it says so in one line and runs everything.
+  what the change can reach since the last green run. A test the user names
+  (-n, -r, -v) is the runner's own business: the original options go to it
+  unchanged, no plan, nothing recorded. CI runs everything unless
+  MURMURATION=on; MURMURATION=off runs everything. When murmuration cannot
+  tell, it says so in one line and runs everything.
 
   cognitect.test-runner is provided by the project's own :test alias; this
   namespace does not bring it."
@@ -45,21 +46,13 @@
   option may be recorded as the baseline."
   [options]
   (boolean (some #(seq (get options %))
-                 [:dir :namespace :namespace-regex :var :include :exclude])))
+                 [:dir :include :exclude])))
 
-(defn- forced?
-  "A namespace or var the user named with -n, -r or -v always runs, even when
-  murmuration would skip it."
-  [options ns-name]
-  (let [nses (:namespace options)
-        vars (:var options)
-        regs (:namespace-regex options)]
-    (boolean
-     (or (contains? nses ns-name)
-         (some (fn [v]
-                 (and (namespace v) (= ns-name (symbol (namespace v)))))
-               vars)
-         (some (fn [r] (re-matches r (name ns-name))) regs)))))
+(defn- named?
+  "Did the user name the tests with -n, -r or -v? Then the runner gets the
+  original options unchanged: no plan, nothing recorded."
+  [options]
+  (boolean (some #(seq (get options %)) [:namespace :namespace-regex :var])))
 
 (defn decide
   "What runs, whether the result may be recorded, and which state that record
@@ -95,6 +88,11 @@
        :state nil
        :lines [(all-line "CI")]}
 
+      (named? options)
+      {:mode :all :delegate? true :run candidates :skip [] :record? false
+       :state nil
+       :lines ["murmuration: the tests you named, nothing left out"]}
+
       failure
       {:mode :all :delegate? false :run candidates :skip [] :record? false
        :state nil
@@ -111,7 +109,7 @@
                            "no baseline recorded yet"))]}
 
       :else
-      (let [skipped (set (remove #(forced? options %) (:skip plan)))
+      (let [skipped (set (:skip plan))
             run-set (vec (remove skipped candidates))]
         {:mode :select
          :delegate? false
@@ -164,7 +162,7 @@
   so nothing is recorded."
   [root options env]
   (let [candidates (candidate-namespaces options root)]
-    (if (or (off? env) (ci-gate? env))
+    (if (or (off? env) (ci-gate? env) (named? options))
       (decide {:options options :candidates candidates :env env})
       (try
         (let [state (baseline/state root {} (classpath-entries))

@@ -46,19 +46,16 @@
       (is (= '[a-test b-test] (:run d)))
       (is (= ["murmuration: all 2 test namespaces, everything runs: change marked affects-all data.edn"]
              (:lines d)))))
-  (testing "a namespace the user names with -n, -r or -v runs and nothing is recorded"
-    (let [d (decide {:options {:namespace '#{b-test}} :candidates '[b-test]})]
-      (is (= '[b-test] (:run d)))
-      (is (false? (:record? d))))
-    (let [d (decide {:options {:namespace-regex #{#"b.*"}} :candidates '[b-test]})]
-      (is (= '[b-test] (:run d)))
-      (is (false? (:record? d))))
-    (let [d (decide {:options {:var '#{b-test/t}} :candidates '[b-test]})]
-      (is (= '[b-test] (:run d)))
-      (is (false? (:record? d))))
-    (let [d (decide {:options {:var '#{a-test/t}} :candidates '[a-test]})]
-      (is (= '[a-test] (:run d)))
-      (is (false? (:record? d)))))
+  (testing "the user names tests with -n, -r or -v: the runner gets the original options"
+    (doseq [opts [{:namespace '#{b-test}} {:namespace-regex #{#"b.*"}} {:var '#{b-test/t}}
+                  {:var '#{a-test/t}}]]
+      (let [d (decide {:options opts})]
+        (is (= :all (:mode d)))
+        (is (true? (:delegate? d)) "no plan, the runner gets the original options")
+        (is (= '[a-test b-test] (:run d)))
+        (is (false? (:record? d)))
+        (is (nil? (:state d)))
+        (is (= ["murmuration: the tests you named, nothing left out"] (:lines d))))))
   (testing "-i, -e and -d narrow a run too"
     (doseq [opt [:include :exclude :dir]]
       (is (false? (:record? (decide {:options {opt #{:x}}}))))))
@@ -177,7 +174,7 @@
             {:keys [code ran out]} (execute! root ["-n" "shop.shipping-test"])]
         (is (= 0 code))
         (is (= '#{shop.shipping-test} ran))
-        (is (re-find #"murmuration: 1 of 1 test namespaces, 0 not reached" out))
+        (is (re-find #"murmuration: the tests you named, nothing left out" out))
         (is (= before (slurp baseline-file))
             "a narrowed run records nothing")))
     (testing "an untracked new test file runs"

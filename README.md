@@ -100,8 +100,8 @@ The exact lines a project adds to `deps.edn` (with the path of your checkout):
 - The first run has no baseline, so it runs everything and records the working
   tree. While the tests stay green and no option narrows the run, the next run
   compares against that record. With no edit it runs nothing and exits 0.
-- A skipped namespace you name with `-n`, `-r` or `-v` always runs, and such a
-  run records nothing.
+- A test you name with `-n`, `-r` or `-v` is the runner's own business: the
+  original options go to it unchanged, no plan, nothing recorded.
 - A failed run records nothing; the next run still selects what could fail.
 - `MURMURATION=off` runs everything.
 - In CI (`CI` set) everything runs unless `MURMURATION=on`.
