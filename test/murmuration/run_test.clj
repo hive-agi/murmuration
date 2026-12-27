@@ -74,17 +74,56 @@
              (run/lines found))))))
 
 (deftest subjects-of-two-languages-stay-apart
+  (testing "colliding short names keep their language"
+    (let [found {:changed ["a"] :skip [] :all? nil :because []
+                 :run [{:ns 'a.core-test
+                        :why ["test:clojure:a.core-test" "clojure:a.core-test/t"
+                              "clojure:shared/thing"]}
+                       {:ns 'a.wire-test
+                        :why ["test:python:a.wire-test" "python:a.wire-test/u"
+                              "python:shared/thing"]}]}]
+      (is (= ["1 changed file, 2 test namespaces to run, 0 skipped"
+              "  a.core-test <- clojure:t <- clojure:shared/thing"
+              "  a.wire-test <- python:u <- python:shared/thing"]
+             (run/lines found)))))
+  (testing "short names that do not collide still keep their language"
+    (let [found {:changed ["a"] :skip [] :all? nil :because []
+                 :run [{:ns 'a.core-test
+                        :why ["test:clojure:a.core-test" "clojure:a.core-test/t"
+                              "clojure:a.core/f"]}
+                       {:ns 'a.wire-test
+                        :why ["test:python:a.wire-test" "python:a.wire-test/u"
+                              "python:a.wire/g"]}]}]
+      (is (= ["1 changed file, 2 test namespaces to run, 0 skipped"
+              "  a.core-test <- clojure:t <- clojure:a.core/f"
+              "  a.wire-test <- python:u <- python:a.wire/g"]
+             (run/lines found))))))
+
+(deftest a-plan-of-one-language-drops-it
   (let [found {:changed ["a"] :skip [] :all? nil :because []
                :run [{:ns 'a.core-test
                       :why ["test:clojure:a.core-test" "clojure:a.core-test/t"
-                            "clojure:shared/thing"]}
-                     {:ns 'a.wire-test
-                      :why ["test:python:a.wire-test" "python:a.wire-test/u"
-                            "python:shared/thing"]}]}]
-    (is (= ["1 changed file, 2 test namespaces to run, 0 skipped"
-            "  a.core-test <- t <- clojure:shared/thing"
-            "  a.wire-test <- u <- python:shared/thing"]
+                            "clojure:a.core/f"]}]}]
+    (is (= ["1 changed file, 1 test namespace to run, 0 skipped"
+            "  a.core-test <- t <- a.core/f"]
            (run/lines found)))))
+
+(deftest a-lone-own-module-reads-itself
+  (testing "the only step is the test namespace's own module"
+    (let [found {:changed ["a"] :skip [] :all? nil :because []
+                 :run [{:ns 'a.core-test
+                        :why ["test:clojure:a.core-test" "clojure:a.core-test"]}]}]
+      (is (= ["1 changed file, 1 test namespace to run, 0 skipped"
+              "  a.core-test <- itself"]
+             (run/lines found)))))
+  (testing "more steps follow, so the own module is dropped"
+    (let [found {:changed ["a"] :skip [] :all? nil :because []
+                 :run [{:ns 'a.core-test
+                        :why ["test:clojure:a.core-test" "clojure:a.core-test"
+                              "clojure:a.core/f"]}]}]
+      (is (= ["1 changed file, 1 test namespace to run, 0 skipped"
+              "  a.core-test <- a.core/f"]
+             (run/lines found))))))
 
 (deftest nothing-changed-runs-nothing
   (is (= [] (:run (plan-after "." {})))))

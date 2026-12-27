@@ -119,43 +119,38 @@
 (defn- lang-of [id] (first (split-lang id)))
 (defn- short-id [id] (second (split-lang id)))
 
-(defn- ambiguous-ids
-  "The ids whose short form is shared with another id: a subject of another
-  language with the same module and name. They keep their prefix to be told
-  apart."
-  [ids]
-  (let [by-short (group-by short-id ids)]
-    (set (for [[_ same] by-short
-               :when (> (count (distinct same)) 1)
-               id (distinct same)]
-           id))))
-
 (defn- shown-id
-  "How one id of a path reads on the line: without the language prefix unless
-  that makes two subjects the same, and on the first step without the test
-  namespace the line already names. nil when that first step is the test
-  namespace's own module."
-  [ambiguous ns-str test-lang first? id]
-  (if (contains? ambiguous id)
-    id
-    (let [s (short-id id)
-          slash (str/index-of s "/")
-          module (if slash (subs s 0 slash) s)]
-      (if (and first? (= module ns-str) (= (lang-of id) test-lang))
-        (when slash (subs s (inc slash)))
-        s))))
+  "How one id of a path reads on the line: without the language prefix when
+  every step of the plan holds one language, with it when the plan holds two
+  or more. On the first step, the test namespace the line already names is
+  dropped, keeping the language when the plan holds several. \"itself\" when
+  that first step is the test namespace's own module and no step follows it;
+  nil when more steps follow on the same module."
+  [one-lang? ns-str test-lang first? more? id]
+  (let [s (short-id id)
+        lang (lang-of id)
+        slash (str/index-of s "/")
+        module (if slash (subs s 0 slash) s)
+        own? (and first? (= module ns-str) (= lang test-lang))]
+    (if own?
+      (if slash
+        (str (when-not one-lang? (str lang ":")) (subs s (inc slash)))
+        (if more? nil "itself"))
+      (if one-lang? s (str (when lang (str lang ":")) s)))))
 
 (defn lines
   "The lines that `explain` prints for a plan: what changed and how many test
   namespaces run or are skipped, the reason when the whole domain runs, and one
   line for each test namespace with a shortest path from it to what moved.
-  Names print short in the lines; the ids in the plan keep their language."
+  Names print short in the lines; the ids in the plan keep their language.
+  A plan whose steps hold one language drops its prefix everywhere; a plan
+  whose steps hold two or more keeps the prefix on every printed step."
   [{:keys [run skip all? because changed]}]
   (let [path-ids (vec (for [{:keys [why]} run
                             :when (not (or all? (nil? why)))
                             id (rest why)]
                         id))
-        ambiguous (ambiguous-ids path-ids)]
+        one-lang? (= 1 (count (distinct (keep lang-of path-ids))))]
     (vec
      (concat
       [(str (plural (count changed) "changed file" "changed files") ", "
@@ -168,10 +163,12 @@
       (for [{:keys [ns why]} run
             :let [ns-str (str ns)
                   test-lang (some-> why first lang-of)
-                  path (when-not (or all? (nil? why))
+                  steps (when-not (or all? (nil? why)) (vec (rest why)))
+                  path (when (seq steps)
                          (vec (keep-indexed
-                               (fn [i id] (shown-id ambiguous ns-str test-lang (zero? i) id))
-                               (rest why))))]]
+                               (fn [i id] (shown-id one-lang? ns-str test-lang
+                                                    (zero? i) (< (inc i) (count steps)) id))
+                               steps)))]]
         (str "  " ns-str
              (when (seq path) (str " <- " (str/join " <- " path)))))))))
 
