@@ -247,11 +247,35 @@
   "The malli adapter's by-def map, keyed by definition id, refs as definition
   ids."
   [malli-out]
-  (update-vals (:by-def malli-out)
-               (fn [{:keys [schema-texts unreadable? refs]}]
-                 {:schema-texts schema-texts
-                  :unreadable? (boolean unreadable?)
-                  :refs (set (map (fn [[n v]] (definition-id (str n) (str v))) refs))})))
+  (into {}
+        (map (fn [[[n v] {:keys [schema-texts unreadable? refs]}]]
+               [(definition-id (str n) (str v))
+                {:schema-texts schema-texts
+                 :unreadable? (boolean unreadable?)
+                 :refs (set (map (fn [[ns-s name-s]]
+                                   (definition-id (str ns-s) (str name-s)))
+                                 refs))}]))
+        (:by-def malli-out)))
+
+(defn- definition-refs
+  "[definition-id -> set of definition ids named inside its span], from
+  clj-kondo's var-usages, for plain defs only (a schema made of plain defs,
+  any depth). A defn's body refs are not interface references."
+  [definitions definition-ids usages-by-file]
+  (into {}
+        (for [d definitions
+              :when (contains? #{"def" "defonce"} (some-> (:defined-by d) name))
+              :let [id (definition-id (:ns d) (:name d))
+                    refs (into #{}
+                                (keep (fn [u]
+                                        (let [t (definition-id (:to u) (:name u))]
+                                          (when (and (contains? definition-ids t)
+                                                     (not= t id)
+                                                     (within? d (start u)))
+                                            t))))
+                                (get usages-by-file (:filename d)))]
+              :when (seq refs)]
+          [id refs])))
 
 (defn- closure-texts
   "The text of every definition a schema's references reach, the references
@@ -320,6 +344,7 @@
         ids-by-ns (update-vals (group-by :ns definitions)
                                (fn [ds] (distinct (map #(definition-id (:ns %) (:name %)) ds))))
         symbols-by-file (group-by :filename (:symbols analysis))
+        usages-by-file (group-by :filename (:var-usages analysis))
         owner (owner-fn definitions)
         lines (update-vals texts offsets)
         silent (remove (set (map :filename namespaces)) (keys texts))
@@ -330,19 +355,13 @@
                               [(:ns d) (symbol (str (:name d)))]))
         malli-schemas (malli/schemas {:analysis analysis :texts texts
                                       :definitions definition-set})
-        schema-by-id (into {}
-                           (map (fn [[[n v] info]]
-                                  [(definition-id (str n) (str v))
-                                   (update info :refs
-                                           #(set (map (fn [[ns-s name-s]]
-                                                        (definition-id (str ns-s) (str name-s)))
-                                                      %)))]))
-                           (:by-def malli-schemas))
+        schema-by-id (schema-index malli-schemas)
         def-texts (into {} (for [[id ds] by-id]
                              [id (pr-str (vec (distinct
                                                (map #(cut (lines (:filename %)) (texts (:filename %)) %)
                                                     ds))))]))
-        refs-by-id (update-vals schema-by-id :refs)
+        refs-by-id (merge (definition-refs definitions definition-ids usages-by-file)
+                          (update-vals schema-by-id :refs))
         closure-of (fn [refs] (closure-texts refs-by-id def-texts refs))
         schema-spans-by-file (group-by :filename (filter :known? (:forms malli-schemas)))
         unresolved-schema-edges (for [id (keys schema-by-id)

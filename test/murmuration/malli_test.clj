@@ -137,3 +137,97 @@
     (let [new (analyze (update files "src/a/core.clj"
                                #(str/replace % "(inc x)" "(+ 1 x)")))]
       (is (contains? (selected g new ["src/a/core.clj"]) "test:clojure:a.core-test")))))
+
+(deftest a-reader-conditional-inside-an-arrow-moves-the-interface
+  (let [files (-> base
+                  (dissoc "src/a/reg.clj")
+                  (assoc "src/a/reg.cljc"
+                         "(ns a.reg\n  (:require [malli.core :as m]\n            [a.core :as c]))\n\n(defn h [x] (c/g x))\n\n(m/=> h [:=> [:cat #?(:clj :int :cljs :string)] :int])\n"))
+        old (analyze files)
+        new (analyze (update files "src/a/reg.cljc"
+                             #(str/replace % ":cljs :string" ":cljs :boolean")))
+        id "clojure:a.reg/h"]
+    (testing "the cljs branch is part of the interface text"
+      (is (not= (:interface-hash (subject-of old id))
+                (:interface-hash (subject-of new id)))))
+    (testing "the dependents are selected"
+      (is (= #{"test:clojure:a.reg-test"}
+             (selected old new ["src/a/reg.cljc"]))))))
+
+(deftest a-schema-referenced-through-a-plain-def-is-reached-to-any-depth
+  (let [files (assoc base
+                     "src/a/schema.clj"
+                     "(ns a.schema)\n\n(def Sub [:int {:min 0}])\n\n(def Item [:map [:x Sub]])\n"
+                     "src/a/core.clj"
+                     "(ns a.core)\n\n(defn f [x] (:x x))\n"
+                     "src/a/reg.clj"
+                     "(ns a.reg\n  (:require [malli.core :as m] [a.core :as c] [a.schema :as s]))\n\n(m/=> c/f [:=> [:cat s/Item] :int])\n")
+        old (analyze files)
+        new (analyze (update files "src/a/schema.clj"
+                             #(str/replace % "{:min 0}" "{:min 1}")))]
+    (testing "changing the leaf plain def moves the definition whose schema reaches it"
+      (is (contains? (selected old new ["src/a/schema.clj"])
+                     "test:clojure:a.core-test")))))
+
+(deftest a-cyclic-schema-reference-terminates
+  (let [files (assoc base
+                     "src/a/schema.clj"
+                     "(ns a.schema)\n\n(def A [:or B [:int]])\n\n(def B [:or A [:string]])\n"
+                     "src/a/core.clj"
+                     "(ns a.core)\n\n(defn f [x] (:x x))\n"
+                     "src/a/reg.clj"
+                     "(ns a.reg\n  (:require [malli.core :as m] [a.core :as c] [a.schema :as s]))\n\n(m/=> c/f [:=> [:cat s/A] :int])\n")
+        old (analyze files)
+        new (analyze (update files "src/a/schema.clj"
+                             #(str/replace % "[:string]" "[:keyword]")))]
+    (is (= #{"test:clojure:a.core-test" "test:clojure:a.reg-test"}
+           (selected old new ["src/a/schema.clj"])))))
+
+(deftest referred-target-and-referred-schema-are-resolved
+  (let [files (assoc base
+                     "src/a/reg.clj"
+                     "(ns a.reg\n  (:require [malli.core :as m] [a.core :refer [f]] [a.schema :refer [Item]]))\n\n(m/=> f [:=> [:cat Item] :int])\n")
+        old (analyze files)
+        changed-schema (analyze (update files "src/a/reg.clj"
+                                        #(str/replace % "[:cat Item]" "[:cat Item :int]")))
+        changed-item (analyze (update files "src/a/schema.clj"
+                                      #(str/replace % "[:x :int]" "[:x :string]")))]
+    (testing "the referred target is the definition of a.core/f"
+      (is (not= (:interface-hash (subject-of old "clojure:a.core/f"))
+                (:interface-hash (subject-of changed-schema "clojure:a.core/f"))))
+      (is (= #{"test:clojure:a.core-test" "test:clojure:a.g-test" "test:clojure:a.reg-test"}
+             (selected old changed-schema ["src/a/reg.clj"]))))
+    (testing "the referred schema a.schema/Item is reached"
+      (is (contains? (selected old changed-item ["src/a/schema.clj"])
+                     "test:clojure:a.core-test")))))
+
+(deftest a-renamed-refer-target-is-resolved
+  (let [files (assoc base
+                     "src/a/reg.clj"
+                     "(ns a.reg (:require [malli.core :as m] [a.core :refer [f] :rename {f ff}]))\n\n(m/=> ff [:=> [:cat :int] :int])\n")
+        old (analyze files)
+        new (analyze (update files "src/a/reg.clj"
+                             #(str/replace % "[:cat :int]" "[:cat :int :int]")))]
+    (testing "the renamed refer resolves to a.core/f"
+      (is (not= (:interface-hash (subject-of old "clojure:a.core/f"))
+                (:interface-hash (subject-of new "clojure:a.core/f")))))
+    (testing "the tests of the renamed target are selected"
+      (is (contains? (selected old new ["src/a/reg.clj"])
+                     "test:clojure:a.core-test")))))
+
+(deftest an-unreadable-token-in-an-arrow-schema-selects-more
+  (doseq [[label schema] [["auto keyword" "[:=> [:cat ::kw] :int]"]
+                          ["aliased auto keyword" "[:=> [:cat ::a/kw] :int]"]
+                          ["custom tag" "[:=> [:cat #foo/bar 1] :int]"]]]
+    (testing label
+      (let [files (assoc base
+                         "src/a/reg.clj"
+                         (str "(ns a.reg\n  (:require [malli.core :as m] [a.core :as c]))\n\n(defn h [x] (c/g x))\n\n(m/=> h " schema ")\n"))
+            g (analyze files)
+            h-id "clojure:a.reg/h"]
+        (is (some #(and (= h-id (:from %)) (= "*" (:to %))) (:edges g))
+            "the target is an unresolved lookup")
+        (let [new (analyze (update files "src/a/core.clj"
+                                   #(str/replace % "(inc x)" "(+ 1 x)")))]
+          (is (contains? (selected g new ["src/a/core.clj"])
+                         "test:clojure:a.reg-test")))))))
