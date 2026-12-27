@@ -2,9 +2,12 @@ package main
 
 import (
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
+
+	"golang.org/x/tools/go/packages"
 )
 
 // TestRuleBounds: the "bounds" key maps the test binary of each package that
@@ -120,6 +123,86 @@ func TestExtra(t *testing.T) {
 		if s.Module != want {
 			t.Errorf("subject %s module = %q, want %q", id, s.Module, want)
 		}
+	}
+}
+
+// TestRuleBoundsNoKeyWithoutTestMain: a package with tests for which no
+// generated test main was loaded gets NO bounds key at all (no key means no
+// bound; a bound of [itself] would cut away its dependencies and skip tests).
+// Also no key when the test main or any package it imports was loaded with
+// errors.
+func TestRuleBoundsNoKeyWithoutTestMain(t *testing.T) {
+	// a package with a test function, and no test main loaded
+	dir := copyFixture(t)
+	a := &analyzer{
+		root:       dir,
+		pkgs:       map[string]*packages.Package{"shop-go/cart": {PkgPath: "shop-go/cart", Name: "cart", Dir: filepath.Join(dir, "cart")}},
+		tests:      []string{"test:go:shop-go/cart.TestTotal"},
+		fileMod:    map[string]string{},
+		covered:    map[string][]span{},
+		owners:     map[string][]span{},
+		unresolved: map[string]bool{},
+	}
+	a.addBounds(nil)
+	if list, ok := a.bounds["shop-go/cart.test"]; ok {
+		t.Errorf("a package with tests and no test main got a bound: %v", list)
+	}
+	if len(a.bounds) != 0 {
+		t.Errorf("bounds should have no key at all, got %v", a.bounds)
+	}
+
+	// a test main loaded with errors: no key
+	mkLoaded := func(mainErr, depErr bool) []*packages.Package {
+		dep := &packages.Package{PkgPath: "shop-go/price", Name: "price", Dir: filepath.Join(dir, "price")}
+		if depErr {
+			dep.Errors = []packages.Error{{Msg: "broken"}}
+		}
+		main := &packages.Package{
+			PkgPath: "shop-go/cart.test", Name: "main", Dir: filepath.Join(dir, "cart"),
+			Imports: map[string]*packages.Package{"shop-go/price": dep},
+		}
+		if mainErr {
+			main.Errors = []packages.Error{{Msg: "test main failed"}}
+		}
+		planeCart := &packages.Package{PkgPath: "shop-go/cart", Name: "cart", Dir: filepath.Join(dir, "cart")}
+		planePrice := &packages.Package{PkgPath: "shop-go/price", Name: "price", Dir: filepath.Join(dir, "price")}
+		return []*packages.Package{planeCart, planePrice, main}
+	}
+	for _, c := range []struct {
+		name          string
+		mainErr, depErr bool
+	}{
+		{"test main error", true, false},
+		{"imported package error", false, true},
+	} {
+		a := &analyzer{
+			root:       dir,
+			pkgs:       map[string]*packages.Package{"shop-go/cart": {PkgPath: "shop-go/cart", Name: "cart", Dir: filepath.Join(dir, "cart")}},
+			tests:      []string{"test:go:shop-go/cart.TestTotal"},
+			fileMod:    map[string]string{},
+			covered:    map[string][]span{},
+			owners:     map[string][]span{},
+			unresolved: map[string]bool{},
+		}
+		a.addBounds(mkLoaded(c.mainErr, c.depErr))
+		if list, ok := a.bounds["shop-go/cart.test"]; ok {
+			t.Errorf("%s: bounds has a key: %v", c.name, list)
+		}
+	}
+
+	// the healthy case still has its key
+	a = &analyzer{
+		root:       dir,
+		pkgs:       map[string]*packages.Package{"shop-go/cart": {PkgPath: "shop-go/cart", Name: "cart", Dir: filepath.Join(dir, "cart")}},
+		tests:      []string{"test:go:shop-go/cart.TestTotal"},
+		fileMod:    map[string]string{},
+		covered:    map[string][]span{},
+		owners:     map[string][]span{},
+		unresolved: map[string]bool{},
+	}
+	a.addBounds(mkLoaded(false, false))
+	if list, ok := a.bounds["shop-go/cart.test"]; !ok || !contains(list, "shop-go/price") {
+		t.Errorf("a healthy test main gave bounds %v", a.bounds)
 	}
 }
 

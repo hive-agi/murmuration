@@ -36,15 +36,25 @@ func (a *analyzer) addBounds(loaded []*packages.Package) {
 		if !within(a.root, p.Dir) {
 			continue
 		}
+		// no key when the test main or any package it imports was loaded with
+		// errors: a bound taken from a broken load could cut away tests (R23)
+		if len(p.Errors) > 0 {
+			continue
+		}
 		// the packages of the module in this binary, transitively
 		inBinary := map[string]bool{}
 		seen := map[*packages.Package]bool{}
+		broken := false
 		var walk func(q *packages.Package)
 		walk = func(q *packages.Package) {
 			if q == nil || seen[q] {
 				return
 			}
 			seen[q] = true
+			if len(q.Errors) > 0 {
+				broken = true
+				return
+			}
 			// "x [x.test]" and "x_test [x.test]" carry their own path before the space
 			path := q.PkgPath
 			if i := strings.Index(path, " "); i >= 0 {
@@ -58,6 +68,9 @@ func (a *analyzer) addBounds(loaded []*packages.Package) {
 			}
 		}
 		walk(p)
+		if broken {
+			continue
+		}
 		// one key per test binary: x and x_test share "<pkg>.test"
 		base := strings.TrimSuffix(p.PkgPath, ".test")
 		key := p.PkgPath
@@ -72,29 +85,8 @@ func (a *analyzer) addBounds(loaded []*packages.Package) {
 		sort.Strings(list)
 		bounds[key] = list
 	}
-	// a package with tests but no test main seen: it is its own binary
-	for _, pkgPath := range sortedPaths(a.pkgs) {
-		key := testBinary(pkgPath) + ".test"
-		if _, ok := bounds[key]; ok {
-			continue
-		}
-		if !a.packageHasTests(pkgPath) {
-			continue
-		}
-		list := []string{pkgPath, key}
-		sort.Strings(list)
-		bounds[key] = list
-	}
+	// a package with tests but no generated test main loaded gets NO key at
+	// all: no key means no bound. A bound of [itself] would cut away its
+	// dependencies and skip tests (R23).
 	a.bounds = bounds
-}
-
-// packageHasTests: does a package path hold a test function, or is it the
-// external test package of one that does?
-func (a *analyzer) packageHasTests(pkgPath string) bool {
-	for _, t := range a.tests {
-		if testPackage(t) == pkgPath {
-			return true
-		}
-	}
-	return false
 }
