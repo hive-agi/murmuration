@@ -26,9 +26,9 @@ clojure -Sdeps "$M" -M:test -m murmuration.run --plan   # what would run, and wh
 ```
 
 ```
-1 changed files, 2 test namespaces to run, 2 skipped
-  shop.cart-test   <- clojure:shop.cart-test/a-cart-adds-its-lines <- clojure:shop.cart/total <- clojure:shop.price/line-total <- clojure:shop.price/with-tax
-  shop.price-test   <- clojure:shop.price-test/a-line-with-tax <- clojure:shop.price/line-total <- clojure:shop.price/with-tax
+1 changed file, 2 test namespaces to run, 2 skipped
+  shop.cart-test <- a-cart-adds-its-lines <- shop.cart/total <- shop.price/line-total <- shop.price/with-tax
+  shop.price-test <- a-line-with-tax <- shop.price/line-total <- shop.price/with-tax
 ```
 
 Read a line from right to left: `with-tax` changed, `line-total` calls it,
@@ -67,6 +67,8 @@ Other edits to try:
 | Edit | Tests that run |
 |---|---|
 | the body of `shop.price/with-tax` | `price-test`, `cart-test` |
+| the body of `shop.price/line-total`, schema unchanged | `price-test`, `cart-test` |
+| the function schema of `shop.price/line-total` | `price-test`, `cart-test` |
 | the schema `shop.schema/Item` | `price-test`, `cart-test` |
 | the `:express` method in `shop.express` | `shipping-test` |
 | `shop.greeting/hello` | `greeting-test` |
@@ -100,6 +102,15 @@ Settings are optional, in a `murmuration.edn` next to `deps.edn`:
 {:aliases [:test]                ; aliases of the test run; this is the default
  :aside   ["VERSION" "doc/"]}    ; files no test depends on, unless its code reads files
 ```
+
+## Install and versioning
+
+Nothing is published today. murmuration is source-available and used from a
+checkout, as above.
+
+`VERSION` in the tree is the release floor (0.1.0) and only opens a new line.
+The released number comes from the `v*` git tags; a release mints the next
+version, deploys it and then tags it. A published version cannot be taken back.
 
 ## How it decides
 
@@ -163,6 +174,7 @@ in adapters.
 | `murmuration.edges` | the kinds of dependency, and the graph as plain EDN data |
 | `murmuration.graph` | `impact`, `select`, and `why` for the path to a test |
 | `murmuration.adapter.clojure` | a project into a graph, with clj-kondo |
+| `murmuration.adapter.malli` | malli function schemas as interface text, read statically |
 | `murmuration.adapter.classpath` | dependencies that call back into the project |
 | `murmuration.adapter.git` | a diff into a change |
 | `murmuration.run` | the command above |

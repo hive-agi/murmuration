@@ -13,3 +13,5 @@
   (when-not (m/validate schema/Item item)
     (throw (ex-info "not an item" {:item item})))
   (with-tax (* (:cents item) (:quantity item))))
+
+(m/=> line-total [:=> [:cat schema/Item] :int])
