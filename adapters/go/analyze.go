@@ -98,6 +98,7 @@ type analyzer struct {
 	unresolvedEdges []string
 	pkgMembers      map[string][]string
 	fileSubjects    map[string]bool
+	dirFailed       map[string]bool // directories whose walk or file read failed (T1)
 	subjectIDs      map[string]bool
 	bounds          map[string][]string
 	textErr         error
@@ -194,6 +195,7 @@ func analyze(dir string, tags []string) (*Graph, error) {
 		illTyped:     map[string]bool{},
 		pkgMembers:   map[string][]string{},
 		fileSubjects: map[string]bool{},
+		dirFailed:    map[string]bool{},
 		subjectIDs:   map[string]bool{},
 	}
 	for _, p := range loaded {

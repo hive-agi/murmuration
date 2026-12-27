@@ -26,12 +26,40 @@ type dirNode struct {
 // nothing was added.
 func (a *analyzer) addDirSubject(dir string) bool {
 	dir = strings.TrimSuffix(dir, "/") + "/"
+	// a directory whose walk or file read once failed must fail for every
+	// caller, and no half-built subject may remain under it (T1)
+	if a.dirFailed[dir] {
+		return false
+	}
 	if a.subjectIDs["file:"+dir] {
 		return true
 	}
 	nodes, ok := a.readDirTree(dir)
 	if !ok {
+		a.dirFailed[dir] = true
 		return false
+	}
+	// read every new file beneath the directory before adding anything: one
+	// file that cannot be read fails the whole directory and leaves nothing
+	type pendingFile struct {
+		rel  string
+		body string
+	}
+	var pending []pendingFile
+	seen := map[string]bool{}
+	for _, n := range nodes {
+		for _, f := range n.files {
+			if a.fileSubjects[f] || seen[f] {
+				continue
+			}
+			body, ok := a.readFileBody(f)
+			if !ok {
+				a.dirFailed[dir] = true
+				return false
+			}
+			seen[f] = true
+			pending = append(pending, pendingFile{f, body})
+		}
 	}
 	// one directory subject per level, sorted so the graph is stable
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].rel < nodes[j].rel })
@@ -43,15 +71,15 @@ func (a *analyzer) addDirSubject(dir string) bool {
 		})
 		a.subjectIDs["file:"+n.rel] = true
 	}
+	for _, f := range pending {
+		a.addFileSubjectBody(f.rel, f.body)
+	}
 	for _, n := range nodes {
 		for _, childDir := range n.dirs {
 			a.addEdge(Edge{From: "file:" + n.rel, To: "file:" + childDir, Kind: "reads-resource",
 				On: "body", Source: "analysis", Confidence: "seen"})
 		}
 		for _, childFile := range n.files {
-			if !a.addFileSubject(childFile) {
-				return false
-			}
 			a.addEdge(Edge{From: "file:" + n.rel, To: "file:" + childFile, Kind: "reads-resource",
 				On: "body", Source: "analysis", Confidence: "seen"})
 		}

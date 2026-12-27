@@ -132,9 +132,10 @@ func unparen(e ast.Expr) ast.Expr {
 }
 
 // chdirBinaries answers the test binaries that change the working directory:
-// os.Chdir or testing's Chdir in ANY package of the module that is in the
-// binary, the test's own package, its external test package and its
-// dependencies included (S2). The binary of a package path is the set of
+// os.Chdir, testing's Chdir, os.File.Chdir, syscall.Chdir, syscall.Fchdir and
+// the same two of golang.org/x/sys/unix in ANY package of the module that is in
+// the binary, the test's own package, its external test package and its
+// dependencies included (S2, T2). The binary of a package path is the set of
 // module packages in its test binary, the same set bounds names.
 func (a *analyzer) chdirBinaries(paths []string) map[string]bool {
 	chdirPackages := map[string]bool{}
@@ -148,12 +149,11 @@ func (a *analyzer) chdirBinaries(paths []string) map[string]bool {
 			if !ok || fn.Pkg() == nil {
 				continue
 			}
-			if fn.Name() != "Chdir" {
-				continue
-			}
-			switch fn.Pkg().Path() {
-			case "os", "testing":
-				chdirPackages[testBinary(path)] = true
+			if fn.Name() == "Chdir" || fn.Name() == "Fchdir" {
+				switch fn.Pkg().Path() {
+				case "os", "testing", "syscall", "golang.org/x/sys/unix":
+					chdirPackages[testBinary(path)] = true
+				}
 			}
 		}
 	}
@@ -255,23 +255,42 @@ func (a *analyzer) addFileSubject(rel string) bool {
 	if a.fileSubjects[rel] {
 		return true
 	}
+	body, ok := a.readFileBody(rel)
+	if !ok {
+		return false
+	}
+	a.addFileSubjectBody(rel, body)
+	return true
+}
+
+// readFileBody answers the SHA-256 hex of a file's bytes, or false when the
+// file is absent, a directory, or cannot be read.
+func (a *analyzer) readFileBody(rel string) (string, bool) {
 	abs := filepath.Join(a.root, filepath.FromSlash(rel))
 	info, err := os.Stat(abs)
 	if err != nil || info.IsDir() {
-		return false
+		return "", false
 	}
 	data, err := os.ReadFile(abs)
 	if err != nil {
-		return false
+		return "", false
 	}
 	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), true
+}
+
+// addFileSubjectBody records a file subject with a body already read by
+// readFileBody.
+func (a *analyzer) addFileSubjectBody(rel, body string) {
+	if a.fileSubjects[rel] {
+		return
+	}
 	a.fileSubjects[rel] = true
 	a.subjects = append(a.subjects, Subject{
 		ID: "file:" + rel, Kind: "file", Lang: lang, File: rel,
-		Interface: "", Body: hex.EncodeToString(sum[:]),
+		Interface: "", Body: body,
 	})
 	a.subjectIDs["file:"+rel] = true
-	return true
 }
 
 // embedEdges: a go:embed variable reads the files its patterns name; a pattern

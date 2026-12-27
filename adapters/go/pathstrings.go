@@ -177,9 +177,10 @@ var nonPathPackages = map[string]bool{
 }
 
 // skippedLiterals are the string literals that name no file: import paths,
-// struct tags, a direct argument of a function or method of the string
-// packages (fmt.Errorf included), and an operand of a comparison or of a case
-// clause.
+// struct tags, a direct argument of a function or method whose result carries
+// no text (T3), and an operand of a comparison or of a case clause. A call
+// returning a string, []byte, []string or any type holding them can pass the
+// literal on, so it does not hide the literal.
 func (a *analyzer) skippedLiterals(p *packages.Package, f *ast.File) map[*ast.BasicLit]bool {
 	skip := map[*ast.BasicLit]bool{}
 	for _, imp := range f.Imports {
@@ -212,7 +213,7 @@ func (a *analyzer) skippedLiterals(p *packages.Package, f *ast.File) map[*ast.Ba
 				}
 			}
 		case *ast.CallExpr:
-			if !a.nonPathFunc(p, x.Fun) {
+			if !a.nonPathFunc(p, x.Fun) || a.callCarriesText(p, x) {
 				return true
 			}
 			for _, arg := range x.Args {
@@ -239,16 +240,90 @@ func (a *analyzer) skippedLiterals(p *packages.Package, f *ast.File) map[*ast.Ba
 	return skip
 }
 
-// isKeyLiteral: a constant or literal whose type is a named string type
-// declared in this module is a key, not a path (const Target Target = "test").
-// A bare "." that is an operand of + is a key separator (schema + "." +
-// table); skippedLiterals marks those.
-func (a *analyzer) isKeyLiteral(p *packages.Package, lit *ast.BasicLit) bool {
-	tv, ok := p.TypesInfo.Types[lit]
-	if !ok {
+// callCarriesText answers whether the result of a call can carry text: a
+// string, a []byte, a []string or any type that holds them (T3). A call whose
+// result carries text may hand the literal to a library that reads it, so it
+// hides no literal.
+func (a *analyzer) callCarriesText(p *packages.Package, call *ast.CallExpr) bool {
+	tv, ok := p.TypesInfo.Types[call]
+	if !ok || tv.Type == nil {
+		return true
+	}
+	return typeCarriesText(tv.Type, map[types.Type]bool{})
+}
+
+// typeCarriesText is the structural test of "carries no text": a string, a
+// byte slice, a string slice, or a composite or named type that holds one.
+// An interface, a function or an unknown shape counts as carrying text, the
+// safe side.
+func typeCarriesText(t types.Type, seen map[types.Type]bool) bool {
+	t = types.Unalias(t)
+	if t == nil {
+		return true
+	}
+	if seen[t] {
 		return false
 	}
-	return a.isModuleNamedString(tv.Type)
+	seen[t] = true
+	switch x := t.(type) {
+	case *types.Basic:
+		return x.Kind() == types.String || x.Kind() == types.UntypedString
+	case *types.Slice:
+		if isByteType(x.Elem()) {
+			return true
+		}
+		return typeCarriesText(x.Elem(), seen)
+	case *types.Array:
+		if isByteType(x.Elem()) {
+			return true
+		}
+		return typeCarriesText(x.Elem(), seen)
+	case *types.Map:
+		return typeCarriesText(x.Key(), seen) || typeCarriesText(x.Elem(), seen)
+	case *types.Pointer:
+		return typeCarriesText(x.Elem(), seen)
+	case *types.Chan:
+		return typeCarriesText(x.Elem(), seen)
+	case *types.Named:
+		return typeCarriesText(x.Underlying(), seen)
+	case *types.Struct:
+		for i := 0; i < x.NumFields(); i++ {
+			if typeCarriesText(x.Field(i).Type(), seen) {
+				return true
+			}
+		}
+		return false
+	case *types.Tuple:
+		for i := 0; i < x.Len(); i++ {
+			if typeCarriesText(x.At(i).Type(), seen) {
+				return true
+			}
+		}
+		return false
+	}
+	return true
+}
+
+// isByteType answers whether a type is a byte (uint8), the element of a byte
+// slice or array, which carries text too.
+func isByteType(t types.Type) bool {
+	b, ok := types.Unalias(t).(*types.Basic)
+	return ok && b.Kind() == types.Uint8
+}
+
+// isKeyLiteral: a literal whose type is a named string type declared in this
+// module may hide a bare word only (const Target Target = "test"), never a
+// literal with a separator that names an existing path (T3).
+func (a *analyzer) isKeyLiteral(p *packages.Package, lit *ast.BasicLit) bool {
+	tv, ok := p.TypesInfo.Types[lit]
+	if !ok || !a.isModuleNamedString(tv.Type) {
+		return false
+	}
+	s, err := strconv.Unquote(lit.Value)
+	if err != nil {
+		return false
+	}
+	return isBareWord(s)
 }
 
 // isModuleNamedString: is this type a named string type declared in a package
