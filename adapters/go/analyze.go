@@ -401,7 +401,12 @@ func (a *analyzer) genDecl(p *packages.Package, pkgPath, rel, text string, decl 
 					File: rel, Interface: a.valueInterface(pkgPath, obj, vs, rel, text), Body: "",
 				}, rel, from, to)
 				a.addEdge(edge(id, "go:"+pkgPath, "requires"))
-				a.pkgMembers[pkgPath] = append(a.pkgMembers[pkgPath], id)
+				// a package depends on a member of its own only when declaring
+				// it runs code: a constant never, and a variable only when its
+				// initializer is not pure
+				if decl.Tok == token.VAR && !a.pureInit(p, vs, nm) {
+					a.pkgMembers[pkgPath] = append(a.pkgMembers[pkgPath], id)
+				}
 			}
 		}
 	}

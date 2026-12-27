@@ -329,32 +329,28 @@ func hasEdge(g *Graph, from, to, kind string) bool {
 }
 
 func TestRulePackageVariablesAndInit(t *testing.T) {
-	// a package variable with an initializer, a constant and init() belong to
-	// the package they are declared in: a change moves the package, and every
-	// test whose binary links the package
+	// init() belongs to the package it is declared in: a change moves the
+	// package, and every test whose binary links it. A variable whose
+	// initializer is pure (R18) links nothing of its own: only its users move.
 	base := copyFixture(t)
 	g := mustAnalyze(t, base)
-	if !hasEdge(g, "go:shop-go/price", "go:shop-go/price.Currency", "uses") {
-		t.Errorf("package price does not hold its variable Currency")
-	}
 	if !hasEdge(g, "go:shop-go/cart", "go:shop-go/price", "requires") {
 		t.Errorf("cart does not require price")
 	}
-	everyTest := everyTestButUncertain(g)
-	// the initializer of the package variable
+	// the pure initializer of a package variable: the package does not move,
+	// the tests that name the variable do
+	if hasEdge(g, "go:shop-go/price", "go:shop-go/price.Currency", "uses") {
+		t.Errorf("a pure variable links its package")
+	}
 	got := reachAfterEdit(t, "price/price.go", `var Currency = "BRL"`, `var Currency = "USD"`)
-	if !sameSet(got, everyTest) {
+	if !got["test:go:shop-go/price.TestTaxBasisPoints"] {
 		t.Errorf("Currency selects %v", keys(got))
 	}
-	// init()
+	// init() moves the package and every test that links it
+	everyTest := everyTestButUncertain(g)
 	got = reachAfterEdit(t, "price/price.go", `panic("negative tax")`, `panic("tax below zero")`)
 	if !sameSet(got, everyTest) {
 		t.Errorf("init() selects %v", keys(got))
-	}
-	// a constant belongs to its package too
-	got = reachAfterEdit(t, "price/price.go", "const TaxBasisPoints = 1100", "const TaxBasisPoints = 1200")
-	if !sameSet(got, everyTest) {
-		t.Errorf("TaxBasisPoints selects %v", keys(got))
 	}
 }
 
@@ -925,8 +921,11 @@ func TestInnerRender(t *testing.T) {
 
 import "testing"
 
-// sharedLabel is a package variable of the external test package.
-var sharedLabel = "shop"
+// sharedLabel is a package variable of the external test package, set by a
+// call so that declaring it runs code (R18).
+var sharedLabel = label()
+
+func label() string { return "shop" }
 
 func TestSharedLabel(t *testing.T) {
 	if sharedLabel == "" {
@@ -947,7 +946,7 @@ func TestSharedLabel(t *testing.T) {
 		t.Errorf("TestInnerRender does not depend on the external test package")
 	}
 	// a change of a package variable of report_test moves the in-package test
-	got := reachAfterEditIn(t, setup, "report/share_test.go", `var sharedLabel = "shop"`, `var sharedLabel = "store"`)
+	got := reachAfterEditIn(t, setup, "report/share_test.go", `func label() string { return "shop" }`, `func label() string { return "store" }`)
 	if !got["test:go:shop-go/report.TestInnerRender"] {
 		t.Errorf("a change of sharedLabel selects %v", keys(got))
 	}
