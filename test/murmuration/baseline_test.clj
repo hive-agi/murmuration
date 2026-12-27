@@ -85,7 +85,7 @@
 (deftest the-record-is-usable-when-what-it-depends-on-agrees
   (let [root (io/file (repo! files) ".")
         s (baseline/state root {:aliases [:test]})]
-    (is (= #{:tree :aliases :java :murmuration :classpath :links} (set (keys s))))
+    (is (= #{:tree :aliases :java :jvm :murmuration :classpath :links} (set (keys s))))
     (is (= [:test] (:aliases s)))
     (is (string? (:tree s)))
     (is (string? (:murmuration s)))
@@ -94,6 +94,7 @@
         "the tree is not compared: it is what changed")
     (is (not (baseline/usable? s (assoc s :aliases [:test :other]))))
     (is (not (baseline/usable? s (assoc s :java "0"))))
+    (is (not (baseline/usable? s (assoc s :jvm ["-Xmx1g"]))))
     (is (not (baseline/usable? s (assoc s :murmuration "other"))))
     (is (not (baseline/usable? nil s)))
     (is (not (baseline/usable? (dissoc s :tree) s)))))
@@ -104,6 +105,14 @@
     (is (= [:test :build] (:aliases (baseline/state root {:aliases [:test :build]}))))
     (testing "the java version is the running one"
       (is (= (System/getProperty "java.version") (:java (baseline/state root)))))
+    (testing "the jvm's own input arguments, without the basis, sorted"
+      (let [args (:jvm (baseline/state root))
+            raw (vec (.getInputArguments (java.lang.management.ManagementFactory/getRuntimeMXBean)))
+            expected (vec (sort (remove #(str/starts-with? % "-Dclojure.basis=") raw)))]
+        (is (vector? args))
+        (is (= (sort args) args))
+        (is (not-any? #(str/starts-with? % "-Dclojure.basis=") args))
+        (is (= expected args))))
     (testing "the murmuration version is known from the checkout"
       (is (not= "unknown" (:murmuration (baseline/state root)))))))
 

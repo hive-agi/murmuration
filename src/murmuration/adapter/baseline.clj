@@ -15,6 +15,7 @@
             [clojure.string :as str]
             [murmuration.adapter.git :as git])
   (:import (java.io File)
+           (java.lang.management ManagementFactory)
            (java.net URLDecoder)
            (java.nio.file CopyOption Files StandardCopyOption)))
 
@@ -198,6 +199,16 @@
           :else
           ["file" (str f) (.length f) (.lastModified f)]))))))
 
+(defn jvm-arguments
+  "The input arguments of the running JVM, sorted, without the basis clojure
+  puts on the command line: what the test run depends on that a project file
+  does not say."
+  []
+  (->> (.getInputArguments (ManagementFactory/getRuntimeMXBean))
+       (remove #(str/starts-with? % "-Dclojure.basis="))
+       sort
+       vec))
+
 (defn state
   "The state of the project in `root` now. `settings` is murmuration.run/settings
   (its :aliases are used); read from murmuration.edn when absent. `classpath`
@@ -210,6 +221,7 @@
      {:tree tree
       :aliases (aliases-of root settings)
       :java (System/getProperty "java.version")
+      :jvm (jvm-arguments)
       :murmuration (version)
       :classpath (classpath-digest root classpath)
       :links (sha256 (pr-str (outside-git-stamps root tree)))})))
@@ -225,9 +237,10 @@
 
 (defn usable?
   "May a recorded state be compared with the current one? Everything the result
-  depends on must agree: the test aliases, the Java version, the murmuration
-  version and the classpath around the project. The tree is what changes from
-  run to run and is not compared."
+  depends on must agree: the test aliases, the Java version, the JVM's own
+  arguments, the murmuration version, the classpath around the project, and
+  what the tree id cannot see (nested repositories and symlink targets). The
+  tree is what changes from run to run and is not compared."
   [recorded now]
   (boolean
    (and (map? recorded) (map? now)

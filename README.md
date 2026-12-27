@@ -110,6 +110,8 @@ The exact lines a project adds to `deps.edn` (with the path of your checkout):
 - A changed dependency in the classpath, a local checkout (`:local/root`), an
   ignored file on a classpath directory, or a different Java version makes the
   recorded baseline no longer apply, and everything runs.
+- Not seen: environment variables and ignored files outside the classpath (such
+  as `.env`). `MURMURATION=off` runs everything.
 
 The baseline is kept in `.git/murmuration/baseline.edn` inside git's own
 directory: outside the working tree, one entry per project directory, so no
