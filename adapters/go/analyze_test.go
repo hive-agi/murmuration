@@ -822,6 +822,67 @@ func TestWrappedPricer(t *testing.T) {
 	}
 }
 
+// TestRuleInterfacesOutsideTheModule: an interface that is not a package-level
+// name of the module (error, fmt.Stringer, an inline or local interface, a type
+// constraint, an interface of another module) is not a subject, so the named
+// type that has a matching method depends on its own methods: a change of a
+// method moves the caller of that interface.
+func TestRuleInterfacesOutsideTheModule(t *testing.T) {
+	setup := func(dir string) {
+		write(t, dir, "price/stringer.go", `package price
+
+// String names the line in logs: it satisfies fmt.Stringer.
+func (i Item) String() string { return i.Name }
+
+// wrap is an error wrapper: it satisfies the built-in error interface.
+type wrap struct{ msg string }
+
+func (w wrap) Error() string { return w.msg }
+`)
+		write(t, dir, "price/stringer_test.go", `package price
+
+import (
+	"errors"
+	"fmt"
+	"testing"
+)
+
+func TestStringer(t *testing.T) {
+	var s fmt.Stringer = Item{Name: "tea"}
+	if s.String() != "tea" {
+		t.Fatal("name")
+	}
+	var e error = wrap{msg: "plain"}
+	if !errors.Is(e, e) {
+		t.Fatal("error")
+	}
+	var inline interface{ String() string } = Item{Name: "cup"}
+	if inline.String() != "cup" {
+		t.Fatal("inline")
+	}
+}
+`)
+	}
+	dir := copyFixture(t)
+	setup(dir)
+	g := mustAnalyze(t, dir)
+	for _, pair := range [][2]string{
+		{"go:shop-go/price.Item", "go:shop-go/price.Item.String"},
+		{"go:shop-go/price.wrap", "go:shop-go/price.wrap.Error"},
+	} {
+		if !hasEdge(g, pair[0], pair[1], "uses") {
+			t.Errorf("missing uses edge %s -> %s for a method named by an external interface", pair[0], pair[1])
+		}
+	}
+	if !testReaches(g, "test:go:shop-go/price.TestStringer", "go:shop-go/price.Item.String") {
+		t.Errorf("TestStringer does not reach Item.String")
+	}
+	got := reachAfterEditIn(t, setup, "price/stringer.go", `return i.Name`, `return i.Name + "!"`)
+	if !got["test:go:shop-go/price.TestStringer"] {
+		t.Errorf("a change of Item.String selects %v", keys(got))
+	}
+}
+
 func TestGraphHasSubjectsCallsAndTests(t *testing.T) {
 	dir := copyFixture(t)
 	g := mustAnalyze(t, dir)

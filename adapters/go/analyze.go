@@ -204,6 +204,7 @@ func analyze(dir string, tags []string) (*Graph, error) {
 		a.processPackage(path, a.pkgs[path])
 	}
 	a.implementsEdges()
+	a.externalInterfaceEdges()
 	a.packageEdges()
 	a.testMainEdges()
 	a.fileReadEdges(paths)
