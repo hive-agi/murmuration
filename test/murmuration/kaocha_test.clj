@@ -14,7 +14,8 @@
             [kaocha.plugin :as plugin]
             [kaocha.result :as result]
             [kaocha.testable :as testable]
-            [murmuration.adapter.baseline :as baseline])
+            [murmuration.adapter.baseline :as baseline]
+            [murmuration.adapter.kaocha :as mur-kaocha])
   (:import (java.nio.file Files)
            (java.nio.file.attribute FileAttribute)))
 
@@ -403,7 +404,7 @@
   (let [p (shop-copy! :ka4)
         root (:root p)
         baseline-file (baseline/record-file root)
-        post-run (var-get #'murmuration.adapter.kaocha/plugin-post-run-hook)]
+        post-run mur-kaocha/plugin-post-run-hook]
     (run-kaocha root)
     (let [before (slurp baseline-file)
           decision {:record? true :state (assoc (baseline/state root) :tree "x")}
