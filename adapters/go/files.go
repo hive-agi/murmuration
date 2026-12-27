@@ -132,9 +132,10 @@ func unparen(e ast.Expr) ast.Expr {
 }
 
 // chdirBinaries answers the test binaries that change the working directory:
-// os.Chdir or testing's Chdir in ANY package of the module that is in the
-// binary, the test's own package, its external test package and its
-// dependencies included (S2). The binary of a package path is the set of
+// os.Chdir, testing's Chdir, os.File.Chdir, syscall.Chdir, syscall.Fchdir and
+// the same two of golang.org/x/sys/unix in ANY package of the module that is in
+// the binary, the test's own package, its external test package and its
+// dependencies included (S2, T2). The binary of a package path is the set of
 // module packages in its test binary, the same set bounds names.
 func (a *analyzer) chdirBinaries(paths []string) map[string]bool {
 	chdirPackages := map[string]bool{}
@@ -148,12 +149,11 @@ func (a *analyzer) chdirBinaries(paths []string) map[string]bool {
 			if !ok || fn.Pkg() == nil {
 				continue
 			}
-			if fn.Name() != "Chdir" {
-				continue
-			}
-			switch fn.Pkg().Path() {
-			case "os", "testing":
-				chdirPackages[testBinary(path)] = true
+			if fn.Name() == "Chdir" || fn.Name() == "Fchdir" {
+				switch fn.Pkg().Path() {
+				case "os", "testing", "syscall", "golang.org/x/sys/unix":
+					chdirPackages[testBinary(path)] = true
+				}
 			}
 		}
 	}
