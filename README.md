@@ -78,6 +78,56 @@ selected.
 
 ## Use it on your project
 
+Add one dependency to your `:test` alias and point `:main-opts` at
+`murmuration.adapter.cognitect`. Your own `clojure -M:test` is then the test
+command, with its own options, and it runs only what the change can reach.
+
+The exact lines a project adds to `deps.edn` (with the path of your checkout):
+
+```clojure
+{:aliases {:test {:extra-paths ["test"]
+                  :extra-deps {io.github.cognitect-labs/test-runner
+                               {:git/tag "v0.5.1" :git/sha "dfb30dd"}
+                               murmuration/murmuration {:local/root "/path/to/murmuration"}}
+                  :main-opts ["-m" "murmuration.adapter.cognitect"]}}}
+```
+
+`murmuration.adapter.cognitect` takes the same options as
+`cognitect.test-runner` (`-d -n -r -v -i -e -H`) and hands the rest to it.
+
+- The first run has no baseline, so it runs everything and records the working
+  tree. While the tests stay green and no option narrows the run, the next run
+  compares against that record. With no edit it runs nothing and exits 0.
+- A skipped namespace you name with `-n`, `-r` or `-v` always runs, and such a
+  run records nothing.
+- A failed run records nothing; the next run still selects what could fail.
+- `MURMURATION=off` runs everything.
+- In CI (`CI` set) everything runs unless `MURMURATION=on`.
+- When murmuration itself cannot tell, it says so in one line and runs
+  everything.
+
+The baseline is kept in `.git/murmuration/baseline.edn` inside git's own
+directory: outside the working tree, one entry per project directory, so no
+commit holds it.
+
+**About `:main-opts`.** When the `:test` alias already has `:main-opts` (as most
+projects do, `["-m" "cognitect.test-runner"]`), adding `-m murmuration.run` on
+the command line fails: `clojure -M:test -m murmuration.run` passes the command
+line after the alias's own `-m`, so `cognitect.test-runner` is the main and
+the trailing `murmuration.run` is its argument. Put `:main-opts` in the alias
+itself and run the alias alone:
+
+```bash
+clojure -M:test                    # :main-opts ["-m" "murmuration.adapter.cognitect"]
+clojure -M:test -n shop.price-test # the project's own options, passed through
+```
+
+The alias form that works for a later alias: this repository's own
+`:murmur {:main-opts ["-m" "murmuration.run"]}` runs as `clojure -M:test:murmur`
+(the last alias's `:main-opts` replaces the earlier one).
+
+### The other way: `murmuration.run`
+
 The project needs a `deps.edn`, a git history and `clojure.test` tests. From its
 directory, with the path of your checkout:
 
@@ -174,6 +224,8 @@ in adapters.
 | `murmuration.adapter.clojure` | a project into a graph, with clj-kondo |
 | `murmuration.adapter.classpath` | dependencies that call back into the project |
 | `murmuration.adapter.git` | a diff into a change |
+| `murmuration.adapter.baseline` | the state of the last green run |
+| `murmuration.adapter.cognitect` | cognitect.test-runner with murmuration in front of it |
 | `murmuration.run` | the command above |
 
 Run its own tests with `clojure -M:test`.
