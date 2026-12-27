@@ -94,6 +94,7 @@ type analyzer struct {
 	fileMod         map[string]string
 	illTyped        map[string]bool
 	unresolvedEdges []string
+	pkgMembers      map[string][]string
 }
 
 func (a *analyzer) addSubject(s Subject, rel string, from, to int) {
@@ -174,6 +175,7 @@ func analyze(dir string, tags []string) (*Graph, error) {
 		owners:     map[string][]span{},
 		fileMod:    map[string]string{},
 		illTyped:   map[string]bool{},
+		pkgMembers: map[string][]string{},
 	}
 	for _, p := range loaded {
 		// the generated test main binary is not a subject of the module
@@ -199,6 +201,7 @@ func analyze(dir string, tags []string) (*Graph, error) {
 		a.processPackage(path, a.pkgs[path])
 	}
 	a.implementsEdges()
+	a.packageEdges()
 	a.usesEdges(paths)
 	return a.graph(), nil
 }
@@ -378,6 +381,7 @@ func (a *analyzer) genDecl(p *packages.Package, pkgPath, rel, text string, decl 
 					File: rel, Interface: a.valueInterface(pkgPath, obj, vs, rel, text), Body: "",
 				}, rel, from, to)
 				a.addEdge(edge(id, "go:"+pkgPath, "requires"))
+				a.pkgMembers[pkgPath] = append(a.pkgMembers[pkgPath], id)
 			}
 		}
 	}

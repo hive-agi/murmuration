@@ -277,6 +277,36 @@ func hasEdge(g *Graph, from, to, kind string) bool {
 	return false
 }
 
+func TestRulePackageVariablesAndInit(t *testing.T) {
+	// a package variable with an initializer, a constant and init() belong to
+	// the package they are declared in: a change moves the package, and every
+	// test whose binary links the package
+	base := copyFixture(t)
+	g := mustAnalyze(t, base)
+	if !hasEdge(g, "go:shop-go/price", "go:shop-go/price.Currency", "uses") {
+		t.Errorf("package price does not hold its variable Currency")
+	}
+	if !hasEdge(g, "go:shop-go/cart", "go:shop-go/price", "requires") {
+		t.Errorf("cart does not require price")
+	}
+	everyTest := allTests(g)
+	// the initializer of the package variable
+	got := reachAfterEdit(t, "price/price.go", `var Currency = "BRL"`, `var Currency = "USD"`)
+	if !sameSet(got, everyTest) {
+		t.Errorf("Currency selects %v", keys(got))
+	}
+	// init()
+	got = reachAfterEdit(t, "price/price.go", `panic("negative tax")`, `panic("tax below zero")`)
+	if !sameSet(got, everyTest) {
+		t.Errorf("init() selects %v", keys(got))
+	}
+	// a constant belongs to its package too
+	got = reachAfterEdit(t, "price/price.go", "const TaxBasisPoints = 1100", "const TaxBasisPoints = 1200")
+	if !sameSet(got, everyTest) {
+		t.Errorf("TaxBasisPoints selects %v", keys(got))
+	}
+}
+
 func TestGraphHasSubjectsCallsAndTests(t *testing.T) {
 	dir := copyFixture(t)
 	g := mustAnalyze(t, dir)
