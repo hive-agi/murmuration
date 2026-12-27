@@ -39,7 +39,7 @@ func (a *analyzer) uncertainEdges(paths []string) {
 			}
 		}
 		for _, other := range p.OtherFiles {
-			if strings.HasSuffix(other, ".s") {
+			if strings.HasSuffix(other, ".s") || strings.HasSuffix(other, ".syso") {
 				a.uncertainPackage(path)
 			}
 		}

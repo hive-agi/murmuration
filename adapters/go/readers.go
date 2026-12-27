@@ -37,6 +37,19 @@ var uncertainReaders = map[string]bool{
 	"os.TempDir":                 true,
 	"runtime.Caller":             true,
 	"runtime.Callers":            true,
+
+	// S7: archive and debug readers, and the TLS family. A method of
+	// net/http's Server shares its package path and name with the package
+	// function (Server.ListenAndServeTLS is net/http.ListenAndServeTLS here),
+	// so one entry covers both.
+	"archive/zip.OpenReader":     true,
+	"debug/buildinfo.ReadFile":   true,
+	"debug/elf.Open":             true,
+	"debug/macho.Open":           true,
+	"debug/pe.Open":              true,
+	"debug/plan9obj.Open":        true,
+	"net/http.ListenAndServeTLS": true,
+	"net/http.ServeTLS":          true,
 }
 
 // uncertainReaderPackages are packages whose any use makes the owner an
@@ -49,6 +62,7 @@ var uncertainReaderPackages = map[string]bool{
 	"go/parser":                                   true,
 	"golang.org/x/tools/go/packages":              true,
 	"golang.org/x/tools/go/analysis/analysistest": true,
+	"golang.org/x/sys/unix":                       true,
 }
 
 // templateMethods are the template methods that read files: an interface
