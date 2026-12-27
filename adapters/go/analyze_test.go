@@ -1026,6 +1026,77 @@ func TestReaderValue(t *testing.T) {
 	}
 }
 
+// TestRuleChdirInAnyPackageOfTheBinary: a package of the module that is in a
+// test binary uses os.Chdir or testing's Chdir, so every literal read of the
+// binary is uncertain, though the test's own package does not call Chdir (S2).
+func TestRuleChdirInAnyPackageOfTheBinary(t *testing.T) {
+	setup := func(dir string) {
+		write(t, dir, "price/chdir.go", `package price
+
+import (
+	"os"
+	"testing"
+)
+
+// ChdirTo changes the working directory of the process.
+func ChdirTo(dir string) error { return os.Chdir(dir) }
+
+var _ = testing.Short
+`)
+	}
+	dir := copyFixture(t)
+	setup(dir)
+	g := mustAnalyze(t, dir)
+	// report_test imports cart, which imports price: price is in its binary
+	if !hasEdge(g, "test:go:shop-go/report_test.TestReceiptLiteral", "*", "names-at-run-time") {
+		t.Errorf("a literal read is not uncertain in a binary whose dependency calls os.Chdir")
+	}
+	if hasEdge(g, "test:go:shop-go/report_test.TestReceiptLiteral", "file:report/testdata/receipt.txt", "reads-resource") {
+		t.Errorf("a literal read gave a file edge in a binary whose dependency calls os.Chdir")
+	}
+}
+
+// TestRuleChdirDoesNotReachAnotherBinary: a binary that does not hold the
+// package calling Chdir keeps its literal file edges.
+func TestRuleChdirDoesNotReachAnotherBinary(t *testing.T) {
+	setup := func(dir string) {
+		write(t, dir, "report/chdir.go", `package report
+
+import (
+	"os"
+	"testing"
+)
+
+// ChdirTo changes the working directory of the process.
+func ChdirTo(dir string) error { return os.Chdir(dir) }
+
+var _ = testing.Short
+`)
+		write(t, dir, "price/lit_test.go", `package price
+
+import (
+	"os"
+	"testing"
+)
+
+func TestPriceLiteral(t *testing.T) {
+	if _, err := os.ReadFile("../report/template.txt"); err != nil {
+		t.Fatal(err)
+	}
+}
+`)
+	}
+	dir := copyFixture(t)
+	setup(dir)
+	g := mustAnalyze(t, dir)
+	if hasEdge(g, "test:go:shop-go/price.TestPriceLiteral", "*", "names-at-run-time") {
+		t.Errorf("os.Chdir in report made price's binary uncertain")
+	}
+	if !hasEdge(g, "test:go:shop-go/price.TestPriceLiteral", "file:report/template.txt", "reads-resource") {
+		t.Errorf("TestPriceLiteral lost its file edge")
+	}
+}
+
 // TestRuleChdirMakesEveryLiteralReadUncertain: a package or its external test
 // package that changes the working directory changes where every literal path
 // of the binary resolves, so every literal read of both is uncertain.

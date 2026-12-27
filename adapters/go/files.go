@@ -119,10 +119,12 @@ func unparen(e ast.Expr) ast.Expr {
 }
 
 // chdirBinaries answers the test binaries that change the working directory:
-// os.Chdir or testing's Chdir in any package of the binary, its external test
-// package included.
+// os.Chdir or testing's Chdir in ANY package of the module that is in the
+// binary, the test's own package, its external test package and its
+// dependencies included (S2). The binary of a package path is the set of
+// module packages in its test binary, the same set bounds names.
 func (a *analyzer) chdirBinaries(paths []string) map[string]bool {
-	out := map[string]bool{}
+	chdirPackages := map[string]bool{}
 	for _, path := range paths {
 		p := a.pkgs[path]
 		if p.TypesInfo == nil {
@@ -138,7 +140,27 @@ func (a *analyzer) chdirBinaries(paths []string) map[string]bool {
 			}
 			switch fn.Pkg().Path() {
 			case "os", "testing":
-				out[testBinary(path)] = true
+				chdirPackages[testBinary(path)] = true
+			}
+		}
+	}
+	if len(chdirPackages) == 0 {
+		return map[string]bool{}
+	}
+	// the module packages in each test binary, from the bounds lists
+	out := map[string]bool{}
+	for base := range chdirPackages {
+		out[base] = true
+	}
+	for binary, list := range a.bounds {
+		base := strings.TrimSuffix(binary, ".test")
+		if out[base] {
+			continue
+		}
+		for _, member := range list {
+			if chdirPackages[testBinary(member)] {
+				out[base] = true
+				break
 			}
 		}
 	}

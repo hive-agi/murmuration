@@ -208,6 +208,8 @@ func analyze(dir string, tags []string) (*Graph, error) {
 	for _, path := range paths {
 		a.processPackage(path, a.pkgs[path])
 	}
+	// bounds first: the binary membership it records is read by chdirBinaries
+	a.addBounds(loaded)
 	a.implementsEdges()
 	a.externalInterfaceEdges()
 	a.packageEdges()
@@ -221,7 +223,6 @@ func analyze(dir string, tags []string) (*Graph, error) {
 	a.uncertainEdges(paths)
 	a.triggerEdges()
 	a.usesEdges(paths)
-	a.addBounds(loaded)
 	return a.graph(), nil
 }
 
