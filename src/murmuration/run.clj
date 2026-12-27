@@ -11,15 +11,13 @@
   because it passed there.
 
   Settings, all optional, in murmuration.edn:
+    :language the language adapter, :clojure when absent
     :aliases  aliases of the test run, [:test] by default
     :aside    files, and directories ending in \"/\", that no test depends on
               unless its code reads files. Such a test is always selected."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [clojure.test :as test]
-            [murmuration.adapter.classpath :as classpath]
-            [murmuration.adapter.clojure :as clj]
             [murmuration.adapter.git :as git]
             [murmuration.edges :as edges]
             [murmuration.graph :as graph])
@@ -31,29 +29,44 @@
   (let [f (io/file root file)]
     (when (.isFile f) (edn/read-string (slurp f)))))
 
+(def adapters
+  "Language keyword -> a delay that requires the adapter's namespace and
+  yields the adapter, so a project loads only the adapter of its own language.
+  A new language is added here and nowhere else in this namespace."
+  {:clojure (delay @(requiring-resolve 'murmuration.adapter.clojure-project/adapter))})
+
+(defn adapter-for
+  "The adapter for the project in `root`: :language from murmuration.edn,
+  else :clojure when the project has a deps.edn, else an exception with one
+  clear line."
+  [root]
+  (let [language (or (:language (read-edn root "murmuration.edn"))
+                     (when (some-> (io/file root "deps.edn") .isFile) :clojure))
+        make (get adapters language)]
+    (cond
+      (nil? language)
+      (throw (ex-info "murmuration: cannot tell the language of this project: neither :language in murmuration.edn nor a deps.edn is present" {:root (str root)}))
+
+      (nil? make)
+      (throw (ex-info (str "murmuration: no adapter for language " language
+                           "; known: " (str/join ", " (sort (keys adapters))))
+                      {:language language :known (set (keys adapters))}))
+
+      :else (force make))))
+
 (defn settings
   "Where the source and the tests of the project in `root` are."
   [root]
-  (let [{:keys [aliases aside]} (read-edn root "murmuration.edn")
-        aliases (or aliases [:test])
-        deps (read-edn root "deps.edn")]
-    {:aliases aliases
-     :aside (or aside [])
-     :paths (vec (filter string? (or (:paths deps) ["src"])))
-     :test-paths (vec (distinct (filter string? (mapcat #(get-in deps [:aliases % :extra-paths])
-                                                        aliases))))}))
+  ((:settings (adapter-for root)) root (read-edn root "murmuration.edn")))
 
 (defn- below? [path dir] (str/starts-with? path (str dir "/")))
 
-(defn- aside-fn [root since {:keys [aside aliases]}]
+(defn- aside-fn [root since adapter {:keys [aside] :as settings}]
   (fn [path]
     (boolean
      (or (some #(if (str/ends-with? % "/") (str/starts-with? path %) (= path %)) aside)
-         (and (= "deps.edn" path)
-              (try (clj/same-basis? (git/git root "show" (str since ":./deps.edn"))
-                                    (slurp (io/file root "deps.edn"))
-                                    aliases)
-                   (catch Exception _ false)))))))
+         (try ((:unchanged? adapter) root since settings path)
+              (catch Exception _ false))))))
 
 (defn- temp-dir []
   (.toFile (Files/createTempDirectory "murmuration" (make-array FileAttribute 0))))
@@ -68,21 +81,19 @@
     :tree       optional git tree id of the working tree; when given, what
                 changed is the diff between `since` and this tree (`since` may
                 itself be a tree id), not between `since` and the files
+    :adapter    optional adapter value; default (adapter-for root)
   Returns {:run [{:ns symbol :why [ids]}] :skip [symbols] :all? reason-or-nil
   :because [paths] :changed [paths]}."
-  [{:keys [root since classpath tree]}]
-  (let [{:keys [paths test-paths] :as settings} (settings root)
+  [{:keys [root since classpath tree] :as args}]
+  (let [adapter (or (:adapter args) (adapter-for root))
+        edn (read-edn root "murmuration.edn")
+        settings ((:settings adapter) root edn)
         dir (temp-dir)]
     (try
-      (let [here (.getCanonicalPath (io/file root))
-            entries (remove #(or (= % here) (below? % here))
-                            (map #(.getCanonicalPath (io/file %)) classpath))
-            dirs (concat paths test-paths)
-            modules (set (map classpath/path->ns
-                              (keys (classpath/sources (map #(io/file root %) dirs)))))
-            outside (classpath/export! (classpath/callbacks (classpath/sources entries) modules)
-                                       (doto (io/file dir "outside") .mkdirs))
-            graph-of #(clj/analyze {:root % :paths paths :test-paths test-paths :outside outside})
+      (let [dirs (vec ((:dirs adapter) settings))
+            context ((:prepare adapter) {:root root :settings settings
+                                         :classpath classpath :dir dir})
+            graph-of #((:analyze adapter) {:root % :settings settings :context context})
             old-root (io/file dir "old")
             _ (git/export! root since old-root)
             _ (doseq [d dirs] (.mkdirs (io/file old-root d)))
@@ -92,13 +103,15 @@
                       (git/changed-paths root since))
             {:keys [change unknown]}
             (git/->change {:old (first graphs) :new (second graphs) :paths changed
-                           :analysed? (fn [p] (and (clj/source-file? p) (some #(below? p %) dirs)))
-                           :aside? (aside-fn root since settings)})
+                           :analysed? (fn [p] (and ((:source? adapter) p)
+                                                   (some #(below? p %) dirs)))
+                           :aside? (aside-fn root since adapter settings)})
             {:keys [value witness]} (graph/select graphs change (edges/test-ids (second graphs)))
-            ns-of (into {} (map (juxt :id (comp symbol :module))) (:subjects (second graphs)))]
+            by-id (into {} (map (juxt :id identity)) (:subjects (second graphs)))
+            name-of #(when-let [s (get by-id %)] ((:test-name adapter) s))]
         {:run (vec (for [id (sort (:selected value))]
-                     {:ns (ns-of id) :why (graph/why graphs change id)}))
-         :skip (mapv ns-of (sort (:skipped value)))
+                     {:ns (name-of id) :why (graph/why graphs change id)}))
+         :skip (mapv name-of (sort (:skipped value)))
          :all? (when (:affects-all? witness) (:reason witness))
          :because (vec (concat unknown (mapcat :unresolved graphs)))
          :changed changed})
@@ -190,13 +203,13 @@
 
 (defn -main [& args]
   (let [{:keys [since plan?]} (options args)
+        adapter (adapter-for ".")
         entries (enumeration-seq (StringTokenizer. (System/getProperty "java.class.path")
                                                    java.io.File/pathSeparator))
-        found (plan {:root "." :since since :classpath entries})
+        found (plan {:root "." :since since :classpath entries :adapter adapter})
         names (map :ns (:run found))]
     (explain found)
     (let [failed? (when (and (seq names) (not plan?))
-                    (apply require names)
-                    (not (test/successful? (apply test/run-tests names))))]
+                    (not ((:run-tests adapter) names)))]
       (shutdown-agents)
       (System/exit (if failed? 1 0)))))
