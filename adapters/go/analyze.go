@@ -34,12 +34,13 @@ const lang = "go"
 
 // Graph is a murmuration graph: the keys of murmuration.edges/Graph.
 type Graph struct {
-	FormatVersion int       `json:"format_version"`
-	Lang          string    `json:"lang"`
-	Subjects      []Subject `json:"subjects"`
-	Tests         []string  `json:"tests"`
-	Edges         []Edge    `json:"edges"`
-	Unresolved    []string  `json:"unresolved"`
+	FormatVersion int                 `json:"format_version"`
+	Lang          string              `json:"lang"`
+	Subjects      []Subject           `json:"subjects"`
+	Tests         []string            `json:"tests"`
+	Edges         []Edge              `json:"edges"`
+	Unresolved    []string            `json:"unresolved"`
+	Bounds        map[string][]string `json:"bounds"`
 }
 
 // Subject is one unit a change can move. Interface and Body are texts the
@@ -97,6 +98,7 @@ type analyzer struct {
 	pkgMembers      map[string][]string
 	fileSubjects    map[string]bool
 	subjectIDs      map[string]bool
+	bounds          map[string][]string
 }
 
 func (a *analyzer) addSubject(s Subject, rel string, from, to int) {
@@ -219,6 +221,7 @@ func analyze(dir string, tags []string) (*Graph, error) {
 	a.uncertainEdges(paths)
 	a.triggerEdges()
 	a.usesEdges(paths)
+	a.addBounds(loaded)
 	return a.graph(), nil
 }
 
@@ -509,6 +512,10 @@ func (a *analyzer) graph() *Graph {
 	sort.Strings(tests)
 	// :unresolved stays empty: an unanalysed part of the module is an
 	// uncertain lookup of its subjects, never the whole domain
+	bounds := a.bounds
+	if bounds == nil {
+		bounds = map[string][]string{}
+	}
 	return &Graph{
 		FormatVersion: 1,
 		Lang:          lang,
@@ -516,6 +523,7 @@ func (a *analyzer) graph() *Graph {
 		Tests:         tests,
 		Edges:         edges,
 		Unresolved:    []string{},
+		Bounds:        bounds,
 	}
 }
 
