@@ -546,13 +546,51 @@
     (is (= ["a.core-test"] (mapv :package (:packages data))))
     (is (= ["a.core-test"] (get-in data [:packages 0 :tests])))))
 
-(deftest a-go-project-without-plan-stops-before-any-analysis
-  (let [go (force (:go run/adapters))
-        clj (force (:clojure run/adapters))]
-    (is (= "murmuration: for Go this version makes the plan only; add --plan"
-           (run/plan-only-error go (run/options []))))
-    (is (nil? (run/plan-only-error go (run/options ["--plan"]))))
-    (is (nil? (run/plan-only-error clj (run/options []))))))
+(deftest a-go-project-without-plan-runs-the-selected-tests
+  (let [{:keys [root files]} (copy!)
+        new-graph (edit-subject "go:shop-go/price.WithTax"
+                                "{ return cents + (cents*TaxBasisPoints)/8 }")
+        old-text (slurp "test/fixtures/shop-go-graph.json")
+        _ (spit (io/file root "price/price.go") (str/replace (files "price/price.go") "10000" "8"))
+        calls (atom [])
+        real shell/sh
+        with-go (fn [exit f]
+                  (with-redefs [shell/sh (fn [& args]
+                                           (cond
+                                             (contains? #{"git" "tar"} (first args)) (apply real args)
+                                             (and (= "go" (first args)) (= "test" (second args)))
+                                             (do (swap! calls conj (vec (take-while #(not (keyword? %)) args)))
+                                                 {:exit exit :out (if (zero? exit) "ok\n" "--- FAIL: TestTotal\n") :err ""})
+                                             :else (let [dir (second (drop-while #(not= "-dir" %) args))]
+                                                     {:exit 0 :out (if (str/includes? (str dir) "/old") old-text new-graph) :err ""})))]
+                    (f)))]
+    (testing "--plan runs nothing"
+      (with-go 0 (fn []
+                   (is (= 0 (run/execute (run/options ["--plan"]) root)))
+                   (is (= [] @calls)))))
+    (testing "without --plan the selected tests run with go test and exit 0 on success"
+      (reset! calls [])
+      (let [code (with-go 0 (fn [] (run/execute (run/options []) root)))]
+        (is (= 0 code))
+        (is (= [["go" "test" "-tags" "" "-run" "^(TestTotal)$" "shop-go/cart"]
+                ["go" "test" "-tags" "" "-run" "^(TestWithTax)$" "shop-go/price"]
+                ["go" "test" "-tags" "" "-run" "^(TestReceiptComputed|TestRender)$" "shop-go/report"]]
+               @calls))))
+    (testing "a failing go test exits 1 and the output is passed through"
+      (reset! calls [])
+      (let [code (atom nil)
+            printed (with-go 1 (fn []
+                                 (with-out-str
+                                   (reset! code (run/execute (run/options []) root)))))]
+        (is (= 1 @code))
+        (is (str/includes? printed "--- FAIL: TestTotal"))))
+    (testing "go flags and tags from murmuration.edn reach the go test call"
+      (reset! calls [])
+      (put-file! root "murmuration.edn"
+                 (pr-str {:go-flags ["-count=1"] :tags ["integration"]}))
+      (is (= 0 (with-go 0 (fn [] (run/execute (run/options []) root)))))
+      (is (= ["go" "test" "-count=1" "-tags" "integration" "-run" "^(TestTotal)$" "shop-go/cart"]
+             (first @calls))))))
 
 (deftest a-build-input-is-never-made-known-by-a-file-subject
   (testing "a changed vendored .go file runs everything, also when a file subject names it"

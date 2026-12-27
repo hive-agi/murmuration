@@ -80,9 +80,9 @@
 (defn- test-name [subject] (symbol (:module subject)))
 
 (defn- run-tests
-  "Require and run the test namespaces `names` with clojure.test. True when
-  every one passed."
-  [names]
+  "Require and run the test namespaces `names` of the seam map {:root
+  :settings :names :plan} with clojure.test. True when every one passed."
+  [{:keys [names]}]
   (apply require names)
   (test/successful? (apply test/run-tests names)))
 

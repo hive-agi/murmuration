@@ -92,11 +92,11 @@
         (is (= sel explained))))))
 
 (deftest settings-come-from-murmuration-edn
-  (testing "defaults: only the settings the plan part uses"
-    (is (= {:tags [] :analyzer ["murmuration-go"] :aside [] :key []}
+  (testing "defaults: tags, analyzer, aside, key and the go flags"
+    (is (= {:tags [] :analyzer ["murmuration-go"] :aside [] :key [] :go-flags []}
            ((:settings go/adapter) "." nil)))
     (is (= ["."] ((:dirs go/adapter) ((:settings go/adapter) "." nil)))))
-  (testing "values from murmuration.edn; :packages and :go-flags are not settings here"
+  (testing "values from murmuration.edn; :packages is not a setting here"
     (let [s ((:settings go/adapter) "." {:tags [:integration "firebird"]
                                          :packages ["./price" "./cart"]
                                          :go-flags ["-count=1" "-short"]
@@ -107,8 +107,8 @@
       (is (= ["/opt/bin/murmuration-go" "--fast"] (:analyzer s)))
       (is (= ["VERSION"] (:aside s)))
       (is (= ["db=abc" "go=1.27"] (:key s)))
-      (is (not (contains? s :packages)))
-      (is (not (contains? s :go-flags)))))
+      (is (= ["-count=1" "-short"] (:go-flags s)))
+      (is (not (contains? s :packages)))))
   (testing "the source predicate: .go files outside vendor"
     (let [source? (:source? go/adapter)]
       (is (true? (source? "price/price.go")))
@@ -124,6 +124,63 @@
       (is (nil? (namespace s)))
       (is (= "shop-go/report.TestRender"
              (str (test-name {:module "shop-go/report.test" :name "TestRender"})))))))
+
+(deftest run-tests-groups-selected-tests-by-package
+  (testing "one go test call per package, flags unchanged, tags and anchored -run"
+    (let [calls (atom [])]
+      (with-redefs [shell/sh (fn [& args]
+                               (let [argv (vec (take-while #(not (keyword? %)) args))
+                                     kv (apply hash-map (drop (count argv) args))]
+                                 (swap! calls conj {:argv argv :dir (:dir kv)})
+                                 {:exit 0 :out "ok  \tshop-go/price\n" :err ""}))]
+        (let [result ((:run-tests go/adapter)
+                      {:root "/repo"
+                       :settings {:go-flags ["-count=1" "-short"]
+                                  :tags ["integration" "firebird"]}
+                       :names [(symbol nil "shop-go/price.TestWithTax")
+                               (symbol nil "shop-go/price.TestLineTotal")
+                               (symbol nil "shop-go/price.FuzzWithTax")
+                               (symbol nil "shop-go/price.ExampleLineTotal")
+                               (symbol nil "shop-go/report.TestRender")]
+                       :plan {}})]
+          (is (true? result))
+          (is (= [{:argv ["go" "test" "-count=1" "-short" "-tags" "integration,firebird"
+                          "-run" "^(ExampleLineTotal|FuzzWithTax|TestLineTotal|TestWithTax)$"
+                          "shop-go/price"]
+                   :dir "/repo"}
+                  {:argv ["go" "test" "-count=1" "-short" "-tags" "integration,firebird"
+                          "-run" "^(TestRender)$"
+                          "shop-go/report"]
+                   :dir "/repo"}]
+                 @calls))))))
+  (testing "an empty selection calls go not at all"
+    (let [called (atom 0)]
+      (with-redefs [shell/sh (fn [& _] (swap! called inc) {:exit 0 :out "" :err ""})]
+        (is (true? ((:run-tests go/adapter)
+                    {:root "/repo" :settings {:go-flags [] :tags []} :names [] :plan {}})))
+        (is (zero? @called)))))
+  (testing "no tags still passes -tags with an empty value, and no flags is no flag"
+    (let [calls (atom [])]
+      (with-redefs [shell/sh (fn [& args]
+                               (swap! calls conj (vec (take-while #(not (keyword? %)) args)))
+                               {:exit 0 :out "" :err ""})]
+        ((:run-tests go/adapter)
+         {:root "/repo" :settings {:go-flags [] :tags []}
+          :names [(symbol nil "shop-go/cart.TestTotal")] :plan {}})
+        (is (= [["go" "test" "-tags" "" "-run" "^(TestTotal)$" "shop-go/cart"]]
+               @calls)))))
+  (testing "a non-zero exit makes the run fail and the output is passed through"
+    (let [result (atom nil)
+          printed (with-out-str
+                    (with-redefs [shell/sh (fn [& _] {:exit 1
+                                                      :out "--- FAIL: TestTotal (0.00s)\nFAIL\n"
+                                                      :err ""})]
+                      (reset! result ((:run-tests go/adapter)
+                                      {:root "/repo" :settings {:go-flags [] :tags []}
+                                       :names [(symbol nil "shop-go/cart.TestTotal")]
+                                       :plan {}}))))]
+      (is (false? @result))
+      (is (str/includes? printed "--- FAIL: TestTotal")))))
 
 (deftest a-go-path-whose-canonical-file-lies-outside-root-is-unknown
   (let [outside (.toFile (java.nio.file.Files/createTempDirectory

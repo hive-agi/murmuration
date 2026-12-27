@@ -4,8 +4,8 @@
 
   `adapter` is the map of functions murmuration.run calls:
     :language   :go
-    :settings   the Go part of the settings, with the :aside and :key of
-                murmuration.edn
+    :settings   the Go part of the settings, with the :aside, :key and
+                :go-flags of murmuration.edn
     :dirs       the directories the graph covers, relative to root: [\".\"]
     :prepare    nothing to export: the analyzer loads the whole module
     :analyze    the analyzer program's JSON graph of one checkout, its
@@ -13,7 +13,7 @@
     :source?    a .go file outside vendor
     :unchanged? no Go file is unchanged when its text changed: false
     :test-name  the test function as a symbol: package.TestName
-    :run-tests  not part of this step yet"
+    :run-tests  go test per package, -run anchored on the selected names"
   (:require [cheshire.core :as json]
             [clojure.java.io :as io]
             [clojure.java.shell :as shell]
@@ -42,14 +42,16 @@
 
 (defn- settings
   "Where the source and the tests of the Go module in `root` are. `edn` is
-  the content of murmuration.edn, or nil when there is none. :packages and
-  :go-flags belong to the go test runner (a later step), not to the plan."
+  the content of murmuration.edn, or nil when there is none. :go-flags are
+  passed to go test unchanged. :packages is not a setting: the plan decides
+  the packages." 
   [_root edn]
   {:tags (setting-vector (:tags edn))
    :analyzer (let [a (setting-vector (:analyzer edn))]
                (if (seq a) a ["murmuration-go"]))
    :aside (or (:aside edn) [])
-   :key (vec (distinct (map str (or (:key edn) []))))})
+   :key (vec (distinct (map str (or (:key edn) []))))
+   :go-flags (setting-vector (:go-flags edn))})
 
 (defn- dirs [_settings] ["."])
 
@@ -427,8 +429,54 @@
         nm (str (or (:name s) (:module s)))]
     (symbol nil (if (seq pkg) (str pkg "." nm) nm))))
 
-(defn- run-tests [_names]
-  (throw (ex-info "murmuration: the Go test runner is not part of this step yet" {})))
+(defn- split-test-name
+  "A test name symbol as [package test-name]. A Go test name is a printed
+  symbol \"<import path>.<TestName>\": the last dot splits it."
+  [sym]
+  (let [s (str sym)
+        i (str/last-index-of s ".")]
+    (if (and i (pos? i))
+      [(subs s 0 i) (subs s (inc i))]
+      [s s])))
+
+(defn- run-pattern
+  "The anchored -run pattern of `tests`: ^(TestA|TestB)$."
+  [tests]
+  (str "^(" (str/join "|" (sort (distinct tests))) ")$"))
+
+(defn- pass-through
+  "Print what go test wrote: its output to stdout, its errors to stderr."
+  [{:keys [out err]}]
+  (when (seq out) (print out) (flush))
+  (when (seq err)
+    (binding [*out* *err*] (print err) (flush))))
+
+(defn run-tests
+  "Run the selected test functions `names` (symbols \"<import path>.<Test>\")
+  with go test, one call per package: go test <go-flags> -tags <tags>
+  -run '^(TestA|TestB)$' <package> in `root`. A package with no selected test
+  is not called at all; nothing is called with an empty -run pattern. The
+  output is passed through. True when every call exited zero."
+  [{:keys [root settings names]}]
+  (let [by-pkg (->> names
+                    (map split-test-name)
+                    (group-by first)
+                    (sort-by (comp str key)))]
+    (if (empty? by-pkg)
+      true
+      (every? (fn [[pkg pairs]]
+                (let [argv (into ["go" "test"]
+                                 (concat (:go-flags settings)
+                                         ["-tags" (str/join "," (:tags settings))
+                                          "-run" (run-pattern (map second pairs))
+                                          pkg]))
+                      r (try
+                          (apply shell/sh (concat argv [:dir (str root)]))
+                          (catch Exception e
+                            {:exit 1 :out "" :err (str "murmuration: go test could not be run: " (one-line e))}))]
+                  (pass-through r)
+                  (zero? (:exit r))))
+              by-pkg))))
 
 (def adapter
   "The Go project adapter murmuration.run calls. :analysed? is a path the

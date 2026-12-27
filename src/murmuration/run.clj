@@ -328,14 +328,6 @@
                       {})))
     acc))
 
-(defn plan-only-error
-  "A line saying why this run must stop before any analysis, or nil. A Go
-  project is planned only in this version: without --plan it stops with one
-  clear line."
-  [adapter opts]
-  (when (and (= :go (:language adapter)) (not (:plan? opts)))
-    "murmuration: for Go this version makes the plan only; add --plan"))
-
 (defn- test-parts
   "A test name as [package test-name]. A Go test name is a printed symbol
   \"<import path>.<TestName>\": the last dot splits it. A name with no slash
@@ -401,25 +393,38 @@
   (let [s (str/replace (or (ex-message t) (str t)) #"\s+" " ")]
     (if (str/starts-with? s "murmuration:") s (str "murmuration: " s))))
 
+(defn execute
+  "What `-main` does, returning the exit code: make the plan for `opts` in
+  directory `root` and print it, then run the selected tests with the
+  adapter's :run-tests unless --plan was asked. The runner receives one map
+  {:root :settings :names :plan}. 0 when every selected test passed, 1 when
+  one failed."
+  [opts root]
+  (let [adapter (adapter-for root)
+        edn (read-edn root "murmuration.edn")
+        entries (enumeration-seq (StringTokenizer. (System/getProperty "java.class.path")
+                                                   java.io.File/pathSeparator))
+        found (plan (cond-> {:root root :since (:since opts) :classpath entries :adapter adapter}
+                      (contains? opts :tags) (assoc :tags (:tags opts))
+                      (:key opts) (assoc :key (:key opts))))
+        settings (cond-> ((:settings adapter) root edn)
+                   (contains? opts :tags) (assoc :tags (vec (:tags opts))))
+        plan? (:plan? opts)
+        format (:format opts)
+        names (map :ns (:run found))]
+    (if format
+      (print-plan (plan-data found) format)
+      (explain found))
+    (if (and (seq names) (not plan?))
+      (if ((:run-tests adapter) {:root root :settings settings :names names :plan found})
+        0 1)
+      0)))
+
 (defn -main [& args]
   (try
-    (let [{:keys [since plan? format tags key] :as opts} (options args)
-          adapter (adapter-for ".")
-          _ (when-let [line (plan-only-error adapter opts)]
-              (throw (ex-info line {})))
-          entries (enumeration-seq (StringTokenizer. (System/getProperty "java.class.path")
-                                                     java.io.File/pathSeparator))
-          found (plan (cond-> {:root "." :since since :classpath entries :adapter adapter}
-                        (contains? opts :tags) (assoc :tags tags)
-                        key (assoc :key key)))
-          names (map :ns (:run found))]
-      (if format
-        (print-plan (plan-data found) format)
-        (explain found))
-      (let [failed? (when (and (seq names) (not plan?))
-                      (not ((:run-tests adapter) names)))]
-        (shutdown-agents)
-        (System/exit (if failed? 1 0))))
+    (let [code (execute (options args) ".")]
+      (shutdown-agents)
+      (System/exit code))
     (catch Throwable t
       (binding [*out* *err*]
         (println (error-line t)))
