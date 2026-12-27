@@ -101,6 +101,15 @@ Settings are optional, in a `murmuration.edn` next to `deps.edn`:
  :aside   ["VERSION" "doc/"]}    ; files no test depends on, unless its code reads files
 ```
 
+## Install and versioning
+
+Nothing is published today. murmuration is source-available and used from a
+checkout, as above.
+
+`VERSION` in the tree is the release floor (0.1.0) and only opens a new line.
+The released number comes from the `v*` git tags; a release mints the next
+version, deploys it and then tags it. A published version cannot be taken back.
+
 ## How it decides
 
 1. clj-kondo reads the project at both revisions. Each becomes a graph of
