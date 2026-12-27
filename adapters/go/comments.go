@@ -78,9 +78,9 @@ func stripComments(text string, keep map[int]bool) string {
 }
 
 // isDirective: a comment the compiler reads: //go:..., //export, //line and
-// the old //+build form.
+// the old //+build form, and the block-form line directive /*line f:n*/ (S9).
 func isDirective(comment string) bool {
-	for _, prefix := range []string{"//go:", "//export", "//line ", "//+build"} {
+	for _, prefix := range []string{"//go:", "//export", "//line ", "//+build", "/*line "} {
 		if strings.HasPrefix(comment, prefix) {
 			return true
 		}
