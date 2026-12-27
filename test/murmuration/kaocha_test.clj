@@ -66,13 +66,14 @@
              (str/replace (slurp f) #"shop([./])" (str p "$1"))]))))
 
 (defn- tests-edn
-  [root {:keys [profile? extra-suite?]}]
+  [root {:keys [profile? extra-suite? focus-meta? extra-plugins]}]
   (let [patterns (if profile?
                    "#profile {:default [\"-test$\"] :ci [\"-test$\"] :other [\"-test$\" \"never$\"]}"
                    "[\"-test$\"]")
         extra (when extra-suite?
                 (str "                {:kaocha.testable/type :murmuration.kaocha-test/plain-suite\n"
-                     "                 :kaocha.testable/id :plain}\n"))]
+                     "                 :kaocha.testable/id :plain}\n"))
+        plugins (concat [:kaocha.plugin/filter] extra-plugins [:murmuration.adapter.kaocha/plugin])]
     (str "{:kaocha/tests [{:kaocha.testable/type :kaocha.type/clojure.test\n"
          "                 :kaocha.testable/id :unit\n"
          "                 :kaocha/ns-patterns " patterns "\n"
@@ -80,7 +81,10 @@
          "                 :kaocha/test-paths [\"" (str root "/test") "\"]}\n"
          extra
          "               ]\n"
-         " :kaocha/plugins [:kaocha.plugin/filter :murmuration.adapter.kaocha/plugin]}\n")))
+         " :kaocha/plugins [" (str/join " " (map pr-str plugins)) "]\n"
+         (when focus-meta?
+           " :kaocha.filter/focus-meta [:focus]\n")
+         "}\n")))
 
 (defn- shop-copy!
   "A temporary git repository holding a renamed copy of examples/shop with a
@@ -318,6 +322,24 @@
         (is (= 0 exit))
         (is (= all ran))
         (is (re-find #"the recorded baseline no longer applies \(runner\)" out))))))
+
+(deftest a-focus-meta-test-records-nothing
+  (let [p (shop-copy! :ka1 :focus-meta? true)
+        root (:root p)
+        baseline-file (baseline/record-file root)
+        prefix (name (:prefix p))]
+    (run-kaocha root)
+    (let [before (slurp baseline-file)]
+      (spit (io/file root (str "test/" prefix "/focused_test.clj"))
+            (str "(ns " prefix ".focused-test (:require [clojure.test :refer [deftest is]]))\n"
+                 "(deftest ^:focus only-this-one (is true))\n"))
+      (let [{:keys [exit out ran]} (run-kaocha root)]
+        (is (= 0 exit))
+        (is (= #{(keyword (str prefix ".focused-test"))} ran))
+        (is (re-find #"murmuration: nothing recorded" out))
+        (is (= before (slurp baseline-file))
+            "a run narrowed by ^:focus records nothing"))
+      (io/delete-file (io/file root (str "test/" prefix "/focused_test.clj")) true))))
 
 (deftest murmuration-failing-runs-everything
   (let [p (shop-copy! :k9)

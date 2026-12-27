@@ -142,10 +142,42 @@
              (mapv #(mark-skipped % skip-set) children))
       testable)))
 
+(defn- all-testables
+  "Every testable of the result tree, at any depth: the run results and the
+  test plan below a skipped testable, the skipped ones included."
+  [result-map]
+  (letfn [(walk [t]
+            (cons t (mapcat walk (concat (:kaocha.result/tests t)
+                                         (:kaocha.test-plan/tests t)))))]
+    (mapcat walk (:kaocha.result/tests result-map))))
+
+(defn- filter-meta-keys
+  "The keys of a :kaocha.filter/focus-meta or :kaocha.filter/skip-meta value of
+  `result-map` and of each of its suites."
+  [result-map kind]
+  (vec (distinct
+        (mapcat (fn [m] (map keyword (or (get m kind) [])))
+                (cons result-map (:kaocha.result/tests result-map))))))
+
+(defn- meta-marked?
+  "Is any key of `keys` truthy in the :kaocha.testable/meta of a testable of
+  `result-map`, at any depth, skipped ones included?"
+  [result-map keys]
+  (boolean
+   (some (fn [t]
+           (let [m (:kaocha.testable/meta t)]
+             (and (map? m) (some #(get m %) keys))))
+         (all-testables result-map))))
+
 (defn- green? [result-map]
-  (let [totals (result/totals (:kaocha.result/tests result-map))]
-    (zero? (+ (or (:kaocha.result/error totals) 0)
-              (or (:kaocha.result/fail totals) 0)))))
+  (and (not (some :kaocha.testable/load-error (all-testables result-map)))
+       (let [totals (result/totals (:kaocha.result/tests result-map))]
+         (zero? (+ (or (:kaocha.result/error totals) 0)
+                   (or (:kaocha.result/fail totals) 0))))))
+
+(defn- focused-line [keys]
+  (str "murmuration: nothing recorded, a :kaocha.filter/focus-meta key ("
+       (str/join " " keys) ") selected tests and the rest did not run"))
 
 (defn- safe [f fallback]
   (try (f) (catch Throwable t
@@ -175,7 +207,14 @@
   (post-run [result-map]
     (safe
      (fn []
-       (when (green? result-map)
-         (selection/record! (root-of result-map) (:murmuration/decision result-map)))
+       (let [focus-keys (filter-meta-keys result-map :kaocha.filter/focus-meta)
+             hit (when (seq focus-keys)
+                   (filter #(meta-marked? result-map [%]) focus-keys))]
+         (cond
+           (seq hit)
+           (println (focused-line (vec hit)))
+
+           (green? result-map)
+           (selection/record! (root-of result-map) (:murmuration/decision result-map))))
        result-map)
      result-map)))
