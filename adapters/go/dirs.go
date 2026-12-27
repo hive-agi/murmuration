@@ -1,0 +1,117 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// dirNode is one directory of a directory-and-file tree read beneath a subject
+// directory: the files directly inside it and the directories directly inside
+// it, all module-relative, directories with the trailing slash of their subject
+// ids.
+type dirNode struct {
+	rel   string
+	files []string
+	dirs  []string
+}
+
+// addDirSubject adds the directory subject "file:<dir>/" (dir with a trailing
+// slash, module-relative) and, for every directory it holds, one directory
+// subject per level with reads-resource edges from each directory to the files
+// directly beneath it. Files that have no subject yet get one the way
+// fileReadEdges makes them. .git is skipped. It answers false when a directory
+// cannot be read: the caller then falls back to an uncertain lookup, and
+// nothing was added.
+func (a *analyzer) addDirSubject(dir string) bool {
+	dir = strings.TrimSuffix(dir, "/") + "/"
+	if a.subjectIDs["file:"+dir] {
+		return true
+	}
+	nodes, ok := a.readDirTree(dir)
+	if !ok {
+		return false
+	}
+	// one directory subject per level, sorted so the graph is stable
+	sort.Slice(nodes, func(i, j int) bool { return nodes[i].rel < nodes[j].rel })
+	for _, n := range nodes {
+		a.fileSubjects[n.rel] = true
+		a.subjects = append(a.subjects, Subject{
+			ID: "file:" + n.rel, Kind: "file", Lang: lang, File: strings.TrimSuffix(n.rel, "/"),
+			Interface: "", Body: a.dirBody(n.rel),
+		})
+		a.subjectIDs["file:"+n.rel] = true
+	}
+	for _, n := range nodes {
+		for _, childDir := range n.dirs {
+			a.addEdge(Edge{From: "file:" + n.rel, To: "file:" + childDir, Kind: "reads-resource",
+				On: "body", Source: "analysis", Confidence: "seen"})
+		}
+		for _, childFile := range n.files {
+			if !a.addFileSubject(childFile) {
+				return false
+			}
+			a.addEdge(Edge{From: "file:" + n.rel, To: "file:" + childFile, Kind: "reads-resource",
+				On: "body", Source: "analysis", Confidence: "seen"})
+		}
+	}
+	return true
+}
+
+// readDirTree walks the directory and everything beneath it, skipping .git. It
+// answers every directory node of the subtree, or false when any directory
+// cannot be read.
+func (a *analyzer) readDirTree(dir string) ([]dirNode, bool) {
+	var nodes []dirNode
+	var walk func(rel string) bool
+	walk = func(rel string) bool {
+		abs := filepath.Join(a.root, filepath.FromSlash(rel))
+		entries, err := os.ReadDir(abs)
+		if err != nil {
+			return false
+		}
+		node := dirNode{rel: rel}
+		for _, e := range entries {
+			name := e.Name()
+			if e.IsDir() {
+				if name == ".git" {
+					continue
+				}
+				child := rel + name + "/"
+				node.dirs = append(node.dirs, child)
+				if !walk(child) {
+					return false
+				}
+				continue
+			}
+			node.files = append(node.files, rel+name)
+		}
+		sort.Strings(node.dirs)
+		sort.Strings(node.files)
+		nodes = append(nodes, node)
+		return true
+	}
+	if !walk(dir) {
+		return nil, false
+	}
+	return nodes, true
+}
+
+// dirBody is the body text of a directory subject: the sorted names of what it
+// holds directly, so adding or removing an entry moves the directory above it.
+func (a *analyzer) dirBody(dir string) string {
+	abs := filepath.Join(a.root, filepath.FromSlash(strings.TrimSuffix(dir, "/")))
+	entries, err := os.ReadDir(abs)
+	if err != nil {
+		return ""
+	}
+	var names []string
+	for _, e := range entries {
+		if e.Name() != ".git" {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	return strings.Join(names, "\n")
+}

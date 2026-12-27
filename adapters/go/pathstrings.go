@@ -18,6 +18,13 @@ import (
 // the path resolves against the package directory (the working directory of a
 // test) or against the module root. A literal that already gave a file edge is
 // not uncertain, and import paths and struct tags do not count.
+//
+// A bare word (no separator, not "." and not "..") that names only directories
+// is no uncertain lookup (R22): it reads what is beneath those directories, in
+// the package directory AND in the module root, every match used. Each match
+// is a file subject "file:<dir>/" with reads-resource edges to the files
+// directly beneath it, one directory subject per level, so the number of edges
+// stays linear. A bare word that names any file stays uncertain.
 func (a *analyzer) stringPathEdges(paths []string) {
 	fileEdges := map[string]map[string]bool{}
 	for _, e := range a.edges {
@@ -46,12 +53,37 @@ func (a *analyzer) stringPathEdges(paths []string) {
 				if err != nil || s == "" {
 					return true
 				}
-				target, ok := a.existingPath(p.Dir, s)
-				if !ok {
-					return true
-				}
 				owner := a.ownerAt(rel, a.offset(lit.Pos()))
 				if owner == "" {
+					return true
+				}
+				if isBareWord(s) {
+					dirs, onlyDirs, ok := a.bareDirMatches(p.Dir, s)
+					if ok && onlyDirs {
+						want := fileEdges[owner]
+						covered := len(dirs) > 0
+						for _, d := range dirs {
+							if want == nil || !want[d] {
+								covered = false
+								break
+							}
+						}
+						if covered {
+							return true
+						}
+						for _, d := range dirs {
+							if !a.addDirSubject(d) {
+								a.addEdge(unresolvedEdge(owner))
+								continue
+							}
+							a.addEdge(Edge{From: owner, To: "file:" + d, Kind: "reads-resource",
+								On: "body", Source: "analysis", Confidence: "seen"})
+						}
+						return true
+					}
+				}
+				target, ok := a.existingPath(p.Dir, s)
+				if !ok {
 					return true
 				}
 				if fileEdges[owner][target] {
@@ -62,6 +94,45 @@ func (a *analyzer) stringPathEdges(paths []string) {
 			})
 		}
 	}
+}
+
+// isBareWord: a string is one bare word: no slash, no backslash, not "." and
+// not "..".
+func isBareWord(s string) bool {
+	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, "/\\")
+}
+
+// bareDirMatches looks a bare word up against the package directory and the
+// module root. It answers the module-relative directory subjects ("<dir>/") of
+// every match, whether every match is a directory (a match that is a file makes
+// the literal uncertain), and ok=false when a directory cannot be read. It
+// answers no matches with onlyDirs true when the word names nothing; the
+// caller then treats the literal through the existing-path rule.
+func (a *analyzer) bareDirMatches(pkgDir, s string) ([]string, bool, bool) {
+	var dirs []string
+	seen := map[string]bool{}
+	for _, base := range []string{pkgDir, a.root} {
+		abs := filepath.Join(base, s)
+		if !within(a.root, abs) {
+			continue
+		}
+		info, err := os.Stat(abs)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, false, false
+		}
+		if !info.IsDir() {
+			return nil, false, true
+		}
+		rel := a.rel(abs) + "/"
+		if !seen[rel] {
+			seen[rel] = true
+			dirs = append(dirs, rel)
+		}
+	}
+	return dirs, true, true
 }
 
 // existingPath answers the module-relative path a string names when it exists
