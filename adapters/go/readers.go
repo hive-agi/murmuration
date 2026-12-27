@@ -98,7 +98,7 @@ func (a *analyzer) uncertainReaderEdges(paths []string) {
 			}
 			pos := a.fset.Position(ident.Pos())
 			rel := a.rel(pos.Filename)
-			if owner := a.ownerAt(rel, pos.Offset); owner != "" {
+			for _, owner := range a.ownersAt(rel, pos.Offset) {
 				a.addEdge(unresolvedEdge(owner))
 			}
 		}

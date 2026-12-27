@@ -78,6 +78,7 @@ func unresolvedEdge(v string) Edge {
 type span struct {
 	from, to int
 	id       string
+	ids      []string // several owners of one span (a multi-name ValueSpec)
 }
 
 type analyzer struct {
@@ -115,7 +116,10 @@ func (a *analyzer) addEdge(e Edge) { a.edges = append(a.edges, e) }
 // addUnresolved marks a subject as an uncertain lookup: it depends on "*".
 func (a *analyzer) addUnresolved(id string) { a.unresolved[id] = true }
 
-func (a *analyzer) ownerAt(rel string, off int) string {
+// ownersAt answers every subject whose span covers off: a whole ValueSpec of
+// several names belongs to each of its non-blank names (S10), so an offset in
+// it may have several owners.
+func (a *analyzer) ownersAt(rel string, off int) []string {
 	var best *span
 	for i := range a.owners[rel] {
 		sp := &a.owners[rel][i]
@@ -126,9 +130,15 @@ func (a *analyzer) ownerAt(rel string, off int) string {
 		}
 	}
 	if best != nil {
-		return best.id
+		if len(best.ids) > 0 {
+			return best.ids
+		}
+		return []string{best.id}
 	}
-	return a.fileMod[rel]
+	if id := a.fileMod[rel]; id != "" {
+		return []string{id}
+	}
+	return nil
 }
 
 func modulePath(root string) (string, error) {
@@ -414,6 +424,7 @@ func (a *analyzer) genDecl(p *packages.Package, pkgPath, module, rel, text strin
 				continue
 			}
 			from, to := a.offset(vs.Pos()), a.offset(vs.End())
+			var specIDs []string
 			for _, nm := range vs.Names {
 				if nm.Name == "_" {
 					continue
@@ -423,6 +434,7 @@ func (a *analyzer) genDecl(p *packages.Package, pkgPath, module, rel, text strin
 					continue
 				}
 				id := "go:" + pkgPath + "." + nm.Name
+				specIDs = append(specIDs, id)
 				a.addSubject(Subject{
 					ID: id, Kind: "definition", Lang: lang, Module: module, Name: nm.Name,
 					File: rel, Interface: a.valueInterface(pkgPath, obj, vs, rel, text), Body: "",
@@ -433,6 +445,17 @@ func (a *analyzer) genDecl(p *packages.Package, pkgPath, module, rel, text strin
 				// initializer is not pure
 				if decl.Tok == token.VAR && !a.pureInit(p, vs, nm) {
 					a.pkgMembers[pkgPath] = append(a.pkgMembers[pkgPath], id)
+				}
+			}
+			// the span of the whole spec belongs to every non-blank name of it
+			// (S10): every use in the spec moves every name, whatever its
+			// position. Constants need no change: their text holds the value.
+			if decl.Tok == token.VAR && len(specIDs) > 1 {
+				for i := len(specIDs); i > 0; i-- {
+					sp := &a.owners[rel][len(a.owners[rel])-i]
+					if sp.from == from && sp.to == to {
+						sp.ids = specIDs
+					}
 				}
 			}
 		}
@@ -482,15 +505,16 @@ func (a *analyzer) usesEdges(paths []string) {
 		for ident, obj := range p.TypesInfo.Uses {
 			pos := a.fset.Position(ident.Pos())
 			rel := a.rel(pos.Filename)
-			owner := a.ownerAt(rel, pos.Offset)
-			if owner == "" {
-				continue
-			}
 			target, ok := a.objectID(obj)
-			if !ok || target == owner {
+			if !ok {
 				continue
 			}
-			a.addEdge(edge(owner, target, "uses"))
+			for _, owner := range a.ownersAt(rel, pos.Offset) {
+				if target == owner {
+					continue
+				}
+				a.addEdge(edge(owner, target, "uses"))
+			}
 		}
 	}
 }

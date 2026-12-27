@@ -53,31 +53,33 @@ func (a *analyzer) stringPathEdges(paths []string) {
 				if err != nil || s == "" {
 					return true
 				}
-				owner := a.ownerAt(rel, a.offset(lit.Pos()))
-				if owner == "" {
+				owners := a.ownersAt(rel, a.offset(lit.Pos()))
+				if len(owners) == 0 {
 					return true
 				}
 				if isBareWord(s) {
 					dirs, onlyDirs, ok := a.bareDirMatches(p.Dir, s)
 					if ok && onlyDirs {
-						want := fileEdges[owner]
-						covered := len(dirs) > 0
-						for _, d := range dirs {
-							if want == nil || !want[d] {
-								covered = false
-								break
+						for _, owner := range owners {
+							want := fileEdges[owner]
+							covered := len(dirs) > 0
+							for _, d := range dirs {
+								if want == nil || !want[d] {
+									covered = false
+									break
+								}
 							}
-						}
-						if covered {
-							return true
-						}
-						for _, d := range dirs {
-							if !a.addDirSubject(d) {
-								a.addEdge(unresolvedEdge(owner))
+							if covered {
 								continue
 							}
-							a.addEdge(Edge{From: owner, To: "file:" + d, Kind: "reads-resource",
-								On: "body", Source: "analysis", Confidence: "seen"})
+							for _, d := range dirs {
+								if !a.addDirSubject(d) {
+									a.addEdge(unresolvedEdge(owner))
+									continue
+								}
+								a.addEdge(Edge{From: owner, To: "file:" + d, Kind: "reads-resource",
+									On: "body", Source: "analysis", Confidence: "seen"})
+							}
 						}
 						return true
 					}
@@ -86,10 +88,12 @@ func (a *analyzer) stringPathEdges(paths []string) {
 				if !ok {
 					return true
 				}
-				if fileEdges[owner][target] {
-					return true
+				for _, owner := range owners {
+					if fileEdges[owner][target] {
+						continue
+					}
+					a.addEdge(unresolvedEdge(owner))
 				}
-				a.addEdge(unresolvedEdge(owner))
 				return true
 			})
 		}

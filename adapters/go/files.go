@@ -89,25 +89,33 @@ func (a *analyzer) fileReadEdges(paths []string) {
 			}
 			pos := a.fset.Position(ident.Pos())
 			rel := a.rel(pos.Filename)
-			owner := a.ownerAt(rel, pos.Offset)
-			if owner == "" {
+			owners := a.ownersAt(rel, pos.Offset)
+			if len(owners) == 0 {
 				continue
 			}
 			call, isCall := direct[ident]
 			if kind != fileReader || !isCall || !strings.HasSuffix(rel, "_test.go") || chdir[testBinary(path)] {
-				a.addEdge(unresolvedEdge(owner))
+				for _, owner := range owners {
+					a.addEdge(unresolvedEdge(owner))
+				}
 				continue
 			}
 			if len(call.Args) == 0 {
-				a.addEdge(unresolvedEdge(owner))
+				for _, owner := range owners {
+					a.addEdge(unresolvedEdge(owner))
+				}
 				continue
 			}
 			lit, ok := stringLit(call.Args[0])
 			if !ok {
-				a.addEdge(unresolvedEdge(owner))
+				for _, owner := range owners {
+					a.addEdge(unresolvedEdge(owner))
+				}
 				continue
 			}
-			a.fileEdge(owner, p.Dir, lit)
+			for _, owner := range owners {
+				a.fileEdge(owner, p.Dir, lit)
+			}
 		}
 	}
 }
