@@ -2,7 +2,7 @@
   "Run the tests of a checkout whose source was broken by hand, one test
   namespace at a time, and print one EDN map of what failed. The variant's
   broken var is named by the caller.
-    java -cp <classpath> clojure.main -i hand_break.clj -e '(hand-break/-main "hive-dsl.result/let-ok")'"
+    java -cp <classpath> clojure.main -i hand_break.clj -e '(hand-break/-main (quote some.ns/broken-var))'"
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :as test]))
