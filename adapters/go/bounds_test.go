@@ -105,18 +105,18 @@ func TestExtra(t *testing.T) {
 	setup(dir)
 	g := mustAnalyze(t, dir)
 	cases := map[string]string{
-		"test:go:shop-go/price.TestFake":           "shop-go/price.test",
-		"go:shop-go/price.fake":                    "shop-go/price.test",
-		"go:shop-go/price.fake.Off":                "shop-go/price.test",
-		"go:shop-go/price.helperForTest":           "shop-go/price.test",
-		"test:go:shop-go/report_test.TestExtra":    "shop-go/report.test",
-		"go:shop-go/report_test.testOnly":          "shop-go/report.test",
-		"go:shop-go/report_test":                   "shop-go/report.test",
-		"go:shop-go/report_test.TestMain":           "shop-go/report.test",
-		"go:shop-go/price":                         "shop-go/price",
-		"go:shop-go/price.Item":                    "shop-go/price",
-		"test:go:shop-go/price.TestLineTotal":       "shop-go/price.test",
-		"go:shop-go/report":                        "shop-go/report",
+		"test:go:shop-go/price.TestFake":        "shop-go/price.test",
+		"go:shop-go/price.fake":                 "shop-go/price.test",
+		"go:shop-go/price.fake.Off":             "shop-go/price.test",
+		"go:shop-go/price.helperForTest":        "shop-go/price.test",
+		"test:go:shop-go/report_test.TestExtra": "shop-go/report.test",
+		"go:shop-go/report_test.testOnly":       "shop-go/report.test",
+		"go:shop-go/report_test":                "shop-go/report.test",
+		"go:shop-go/report_test.TestMain":       "shop-go/report.test",
+		"go:shop-go/price":                      "shop-go/price",
+		"go:shop-go/price.Item":                 "shop-go/price",
+		"test:go:shop-go/price.TestLineTotal":   "shop-go/price.test",
+		"go:shop-go/report":                     "shop-go/report",
 	}
 	for id, want := range cases {
 		s := subjectByID(t, g, id)
@@ -169,7 +169,7 @@ func TestRuleBoundsNoKeyWithoutTestMain(t *testing.T) {
 		return []*packages.Package{planeCart, planePrice, main}
 	}
 	for _, c := range []struct {
-		name          string
+		name            string
 		mainErr, depErr bool
 	}{
 		{"test main error", true, false},

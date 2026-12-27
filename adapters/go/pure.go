@@ -59,11 +59,31 @@ func (a *analyzer) pureExpr(info *types.Info, e ast.Expr) bool {
 	case *ast.Ident:
 		return true
 	case *ast.SelectorExpr:
-		// a field or package selector on a pure operand
-		return a.pureExpr(info, x.X)
+		// a package-qualified name is pure; a field selector is pure only on
+		// a pure non-pointer operand (a pointer field read may dereference)
+		if ident, ok := unparen(x.X).(*ast.Ident); ok {
+			if _, isPkg := info.Uses[ident].(*types.PkgName); isPkg {
+				return true
+			}
+		}
+		if !a.pureExpr(info, x.X) {
+			return false
+		}
+		tv, ok := info.Types[x.X]
+		if !ok || tv.Type == nil {
+			return false
+		}
+		_, isPtr := types.Unalias(tv.Type).Underlying().(*types.Pointer)
+		return !isPtr
 	case *ast.CompositeLit:
+		// a map literal's keys are expressions; a struct literal's keys are
+		// field names
+		_, isMap := a.typeOf(info, x).Underlying().(*types.Map)
 		for _, elt := range x.Elts {
 			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				if isMap && !a.pureExpr(info, kv.Key) {
+					return false
+				}
 				if !a.pureExpr(info, kv.Value) {
 					return false
 				}
@@ -77,9 +97,10 @@ func (a *analyzer) pureExpr(info *types.Info, e ast.Expr) bool {
 	case *ast.UnaryExpr:
 		switch x.Op.String() {
 		case "&":
-			// & of a composite literal is an address, which runs nothing
-			_, isLit := unparen(x.X).(*ast.CompositeLit)
-			return isLit
+			// & of a composite literal is an address, which runs nothing;
+			// the literal's own elements are still checked
+			lit, isLit := unparen(x.X).(*ast.CompositeLit)
+			return isLit && a.pureExpr(info, lit)
 		case "+", "-", "!", "^":
 			return a.pureExpr(info, x.X)
 		}
@@ -94,4 +115,13 @@ func (a *analyzer) pureExpr(info *types.Info, e ast.Expr) bool {
 	}
 	// a call, a conversion, a receive, an index, a slice, a type assertion
 	return false
+}
+
+// typeOf answers the type of an expression, or the empty interface when the
+// type information does not know it: callers only ask Underlying for a map.
+func (a *analyzer) typeOf(info *types.Info, e ast.Expr) types.Type {
+	if tv, ok := info.Types[e]; ok && tv.Type != nil {
+		return tv.Type
+	}
+	return types.Typ[types.Invalid]
 }
