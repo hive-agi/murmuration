@@ -107,10 +107,12 @@ func (a *analyzer) readDirTree(dir string) ([]dirNode, bool) {
 		node := dirNode{rel: rel}
 		for _, e := range entries {
 			name := e.Name()
+			// Q2: a directory walk leaves out an entry named .git, directory
+			// or file; the directory text does not name it either
+			if name == ".git" {
+				continue
+			}
 			if e.IsDir() {
-				if name == ".git" {
-					continue
-				}
 				child := rel + name + "/"
 				if a.goesThroughSymlink(filepath.Join(abs, name)) {
 					return false

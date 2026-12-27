@@ -1,23 +1,30 @@
 (ns murmuration.run
-  "Run the tests of a Clojure project that a change reaches, and no others.
+  "Run the tests of a project that a change reaches, and no others.
 
   With murmuration on the classpath of the project's test run (see
   examples/shop):
     clojure ... -M:test -m murmuration.run    what differs from HEAD
       --since main    what differs from another revision
       --plan          say what would run and why, run nothing
+      --format edn|json   with --plan: print the plan as one value, nothing else
+      --tags a,b      Go build tags: wins over :tags in murmuration.edn
+      --key TEXT      a fact outside the repository; part of the baseline key
 
   The revision must be one whose tests passed: what is skipped is skipped
   because it passed there.
 
   Settings, all optional, in murmuration.edn:
-    :language the language adapter, :clojure when absent
+    :language the language adapter, :clojure when absent (:go for a go.mod)
     :aliases  aliases of the test run, [:test] by default
+    :tags     Go build tags, none by default
+    :key      facts outside the repository, [] by default
     :aside    files, and directories ending in \"/\", that no test depends on
               unless its code reads files. Such a test is always selected."
-  (:require [clojure.edn :as edn]
+  (:require [cheshire.core :as json]
+            [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [murmuration.adapter.baseline :as baseline]
             [murmuration.adapter.git :as git]
             [murmuration.edges :as edges]
             [murmuration.graph :as graph])
@@ -33,19 +40,21 @@
   "Language keyword -> a delay that requires the adapter's namespace and
   yields the adapter, so a project loads only the adapter of its own language.
   A new language is added here and nowhere else in this namespace."
-  {:clojure (delay @(requiring-resolve 'murmuration.adapter.clojure-project/adapter))})
+  {:clojure (delay @(requiring-resolve 'murmuration.adapter.clojure-project/adapter))
+   :go (delay @(requiring-resolve 'murmuration.adapter.go-project/adapter))})
 
 (defn adapter-for
   "The adapter for the project in `root`: :language from murmuration.edn,
-  else :clojure when the project has a deps.edn, else an exception with one
-  clear line."
+  else :clojure when the project has a deps.edn, else :go when it has a
+  go.mod and no deps.edn, else an exception with one clear line."
   [root]
   (let [language (or (:language (read-edn root "murmuration.edn"))
-                     (when (some-> (io/file root "deps.edn") .isFile) :clojure))
+                     (when (some-> (io/file root "deps.edn") .isFile) :clojure)
+                     (when (some-> (io/file root "go.mod") .isFile) :go))
         make (get adapters language)]
     (cond
       (nil? language)
-      (throw (ex-info "murmuration: cannot tell the language of this project: neither :language in murmuration.edn nor a deps.edn is present" {:root (str root)}))
+      (throw (ex-info "murmuration: cannot tell the language of this project: neither :language in murmuration.edn, nor a deps.edn, nor a go.mod is present" {:root (str root)}))
 
       (nil? make)
       (throw (ex-info (str "murmuration: no adapter for language " language
@@ -59,7 +68,22 @@
   [root]
   ((:settings (adapter-for root)) root (read-edn root "murmuration.edn")))
 
-(defn- below? [path dir] (str/starts-with? path (str dir "/")))
+(defn- below?
+  "Is `path` inside `dir`? \".\" is the whole project, so every relative path
+  is below it."
+  [path dir]
+  (or (= dir ".") (= dir "")
+      (or (= path dir) (str/starts-with? path (str dir "/")))))
+
+(defn- file-subject-pred
+  "A predicate: is `path` the file subject of `graphs`? A changed non-Go file
+  that is a file subject moves that subject instead of moving everything."
+  [graphs]
+  (let [ids (set (for [g graphs
+                       s (:subjects g)
+                       :when (= :file (:kind s))]
+                   (:id s)))]
+    (fn [path] (contains? ids (str "file:" path)))))
 
 (defn- aside-fn [root since adapter {:keys [aside] :as settings}]
   (fn [path]
@@ -74,6 +98,30 @@
 (defn- delete-tree [dir]
   (doseq [f (reverse (file-seq dir))] (io/delete-file f true)))
 
+(defn- read-baseline
+  "The recorded baseline of `root`: {:baseline state-or-nil :error nil} or,
+  when a baseline file is there and cannot be read or does not load, {:baseline
+  nil :error one-line-reason}. A missing file is simply no baseline."
+  [root]
+  (try
+    (let [f (baseline/record-file root)]
+      (cond
+        (not (.isFile f)) {:baseline nil :error nil}
+        :else
+        (do
+          (try
+            (edn/read-string (slurp f))
+            (catch Exception e
+              (throw (ex-info (str "the baseline file " (.getPath f) " cannot be read: " (or (ex-message e) (str e))) {}))))
+          (let [loaded (baseline/load root)]
+            (if (nil? loaded)
+              {:baseline nil
+               :error (str "the baseline file " (.getPath f) " is there but does not load: its tree is no longer in the repository or its entry is not a state")}
+              {:baseline loaded :error nil})))))
+    (catch Exception e
+      {:baseline nil :error (let [s (or (ex-message e) (str e))]
+                              (str/replace s #"\s+" " "))})))
+
 (defn plan
   "What the difference between `since` and the working tree in `root` selects.
     :classpath  entries of the test run; its dependencies that call back into
@@ -82,12 +130,33 @@
                 changed is the diff between `since` and this tree (`since` may
                 itself be a tree id), not between `since` and the files
     :adapter    optional adapter value; default (adapter-for root)
-  Returns {:run [{:ns symbol :why [ids]}] :skip [symbols] :all? reason-or-nil
-  :because [paths] :changed [paths]}."
-  [{:keys [root since classpath tree] :as args}]
+    :tags       optional vector of build tags overriding the project's :tags
+    :key        optional vector of facts outside the repository, added to the
+                project's :key; a recorded baseline whose key differs makes
+                the whole domain run
+  Returns {:run [{:ns symbol :why [ids] :package p :test t}] :skip [symbols]
+  :all? reason-or-nil :because [paths] :changed [paths] :language :tags :key
+  :since}."
+  [{:keys [root since classpath tree tags key] :as args}]
   (let [adapter (or (:adapter args) (adapter-for root))
         edn (read-edn root "murmuration.edn")
-        settings ((:settings adapter) root edn)
+        settings0 ((:settings adapter) root edn)
+        settings (cond-> settings0
+                   (contains? args :tags) (assoc :tags (vec (or tags []))))
+        current-key (vec (sort (distinct (map str (concat (:key settings0) key)))))
+        {:keys [baseline error]} (read-baseline root)
+        recorded-key (vec (sort (distinct (map str (:key baseline)))))
+        key-diff (when (and baseline (not= recorded-key current-key))
+                   (vec (sort (concat (map #(str "+key " %) (remove (set recorded-key) current-key))
+                                      (map #(str "-key " %) (remove (set current-key) recorded-key))))))
+        current-tags (set (map str (:tags settings)))
+        ;; a baseline that does not hold :tags counts as recorded with []
+        recorded-tags (when baseline (set (map str (or (:tags baseline) []))))
+        tags-diff (when (and baseline (not= recorded-tags current-tags))
+                    (vec (sort (concat (map #(str "+tag " %) (remove recorded-tags current-tags))
+                                       (map #(str "-tag " %) (remove current-tags recorded-tags))))))
+        baseline-reason (when error (str "the baseline cannot be read: " error))
+        outside (when-let [ob (:outside-build? adapter)] (ob root))
         dir (temp-dir)]
     (try
       (let [dirs (vec ((:dirs adapter) settings))
@@ -101,20 +170,50 @@
             changed (if tree
                       (git/changed-paths root since tree)
                       (git/changed-paths root since))
+            build-input? (if-let [b (:build-input? adapter)]
+                           (fn [p] (or (b old-root p) (b root p)))
+                           (constantly false))
+            analysed? (if-let [a (:analysed? adapter)]
+                        (fn [p] (and (not (build-input? p))
+                                     (a old-root p) (a root p)))
+                        (fn [p] (and (not (build-input? p))
+                                     ((:source? adapter) p)
+                                     (some #(below? p %) dirs))))
+            file-subject? (file-subject-pred graphs)
             {:keys [change unknown]}
             (git/->change {:old (first graphs) :new (second graphs) :paths changed
-                           :analysed? (fn [p] (and ((:source? adapter) p)
-                                                   (some #(below? p %) dirs)))
-                           :aside? (aside-fn root since adapter settings)})
+                           :analysed? analysed?
+                           :build-input? build-input?
+                           :aside? (fn [p] (and (not (build-input? p))
+                                                (or (file-subject? p)
+                                                    ((aside-fn root since adapter settings) p))))})
+            change (cond-> change
+                     (or key-diff tags-diff error outside) (assoc :affects-all? true))
             {:keys [value witness]} (graph/select graphs change (edges/test-ids (second graphs)))
             by-id (into {} (map (juxt :id identity)) (:subjects (second graphs)))
-            name-of #(when-let [s (get by-id %)] ((:test-name adapter) s))]
-        {:run (vec (for [id (sort (:selected value))]
-                     {:ns (name-of id) :why (graph/why graphs change id)}))
+            name-of #(when-let [s (get by-id %)] ((:test-name adapter) s))
+            parts-of (fn [s]
+                       (when (and s (:test-parts adapter)) ((:test-parts adapter) s)))
+            explain (graph/explainer graphs change)]
+        {:run (vec (for [id (sort (:selected value))
+                         :let [s (get by-id id)
+                               [pkg tname] (parts-of s)]]
+                     (cond-> {:ns (name-of id) :why (explain id)}
+                       pkg (assoc :package pkg :test tname))))
          :skip (mapv name-of (sort (:skipped value)))
-         :all? (when (:affects-all? witness) (:reason witness))
-         :because (vec (concat unknown (mapcat :unresolved graphs)))
-         :changed changed})
+         :all? (cond
+                 baseline-reason baseline-reason
+                 outside (:reason outside)
+                 tags-diff (str "the baseline tags changed: " (str/join ", " tags-diff))
+                 key-diff (str "the baseline key changed: " (str/join ", " key-diff))
+                 (:affects-all? witness) (:reason witness)
+                 :else nil)
+         :because (vec (concat unknown (when outside [(:because outside)]) (or tags-diff []) (or key-diff []) (when error ["baseline.edn"]) (mapcat :unresolved graphs)))
+         :changed changed
+         :language (or (:language adapter) :clojure)
+         :tags (vec (:tags settings))
+         :key current-key
+         :since since})
       (finally (delete-tree dir)))))
 
 (defn- plural
@@ -158,8 +257,9 @@
 
 (defn lines
   "The lines that `explain` prints for a plan: what changed and how many test
-  namespaces run or are skipped, the reason when the whole domain runs, and one
-  line for each test namespace with a shortest path from it to what moved.
+  namespaces (or tests, when the run entries carry :test) run or are skipped,
+  the reason when the whole domain runs, and one line for each test namespace
+  or test with a shortest path from it to what moved.
   Names print short in the lines; the ids in the plan keep their language.
   A plan whose steps hold one language drops its prefix everywhere; a plan
   whose steps hold two or more keeps the prefix on every printed step."
@@ -168,11 +268,15 @@
                             :when (not (or all? (nil? why)))
                             id (rest why)]
                         id))
-        one-lang? (= 1 (count (distinct (keep lang-of path-ids))))]
+        one-lang? (= 1 (count (distinct (keep lang-of path-ids))))
+        tests? (boolean (some :test run))]
     (vec
      (concat
       [(str (plural (count changed) "changed file" "changed files") ", "
-            (plural (count run) "test namespace" "test namespaces") " to run, "
+            (if tests?
+              (plural (count run) "test" "tests")
+              (plural (count run) "test namespace" "test namespaces"))
+            " to run, "
             (count skip) " skipped")]
       (when all?
         [(str "everything runs: " all?
@@ -193,23 +297,132 @@
 (defn- explain [found]
   (doseq [line (lines found)] (println line)))
 
-(defn- options [args]
-  (loop [[a & more] args acc {:since "HEAD"}]
-    (case a
-      nil acc
-      "--plan" (recur more (assoc acc :plan? true))
-      "--since" (recur (rest more) (assoc acc :since (or (first more) "HEAD")))
-      (throw (ex-info (str "unknown argument " a ". Known: --since REVISION, --plan") {})))))
+(defn options
+  "The command-line options as a map. --format edn|json needs --plan: the
+  value is the plan and nothing else, so it never mixes with test output."
+  [args]
+  (let [acc (loop [[a & more] args acc {:since "HEAD"}]
+              (case a
+                nil acc
+                "--plan" (recur more (assoc acc :plan? true))
+                "--since" (recur (rest more) (assoc acc :since (or (first more) "HEAD")))
+                "--format" (let [f (first more)]
+                             (when-not (#{"edn" "json"} f)
+                               (throw (ex-info (str "unknown format " (pr-str f) "; known: edn, json") {})))
+                             (recur (rest more) (assoc acc :format f)))
+                "--tags" (let [v (first more)]
+                           (when (or (nil? v) (str/starts-with? (str v) "--"))
+                             (throw (ex-info "--tags needs a value: a comma-separated list of Go build tags" {})))
+                           (let [ts (vec (remove str/blank?
+                                                 (map str/trim (str/split (str v) #","))))]
+                             (recur (rest more) (update acc :tags (fnil into []) ts))))
+                "--key" (let [v (first more)]
+                          (when (or (nil? v) (str/starts-with? (str v) "--"))
+                            (throw (ex-info "--key needs a TEXT value" {})))
+                          (recur (rest more) (update acc :key (fnil conj []) (str v))))
+                (throw (ex-info (str "unknown argument " a
+                                     ". Known: --since REVISION, --plan, --format edn|json, --tags a,b, --key TEXT")
+                                {}))))]
+    (when (and (:format acc) (not (:plan? acc)))
+      (throw (ex-info "--format needs --plan: --format edn|json prints the plan as one value and nothing else, and runs nothing"
+                      {})))
+    acc))
+
+(defn plan-only-error
+  "A line saying why this run must stop before any analysis, or nil. A Go
+  project is planned only in this version: without --plan it stops with one
+  clear line."
+  [adapter opts]
+  (when (and (= :go (:language adapter)) (not (:plan? opts)))
+    "murmuration: for Go this version makes the plan only; add --plan"))
+
+(defn- test-parts
+  "A test name as [package test-name]. A Go test name is a printed symbol
+  \"<import path>.<TestName>\": the last dot splits it. A name with no slash
+  is a Clojure namespace: it stands for itself as the package."
+  [sym]
+  (let [s (str sym)
+        i (str/last-index-of s ".")]
+    (if (and i (str/includes? s "/") (pos? i))
+      [(subs s 0 i) (subs s (inc i))]
+      [s s])))
+
+(defn plan-data
+  "The plan as one plain data value, the one `--plan --format edn|json`
+  prints: the language, the tags, the since revision, the reason when
+  everything runs, the packages with their top-level test names and why each
+  was selected, the skipped count, and :say \"nothing changed\" when nothing
+  did. The package and the test name come from the run entry when the adapter
+  supplied them (:package, :test from the subject itself), else from the
+  printed name (test-parts)."
+  [{:keys [run skip all? changed language tags since] :as found}]
+  (let [entries (for [{:keys [ns why package test] :as entry} run
+                      :let [[pkg tname] (if package
+                                          [package test]
+                                          (test-parts ns))]]
+                  {:package pkg :test tname :why why})
+        pkgs (->> entries
+                  (group-by :package)
+                  (sort-by (comp str first)))]
+    {:language language
+     :tags (vec tags)
+     :since since
+     :all? all?
+     :key (vec (:key found))
+     :packages (vec (for [[pkg items] pkgs]
+                      {:package pkg
+                       :tests (vec (sort (map :test items)))
+                       :why (into {}
+                                  (for [{:keys [test why]} items]
+                                    [test
+                                     (cond
+                                       (seq why) (if (= "*" (last why))
+                                                   (str "reads files or runs programs: "
+                                                        (str/join " <- " why))
+                                                   (vec why))
+                                       :else nil)]))}))
+     :skipped (count skip)
+     :changed (vec changed)
+     :say (cond
+            (and (empty? run) (empty? all?) (empty? changed)) "nothing changed"
+            (and (empty? run) (empty? all?)) "nothing selected"
+            :else nil)}))
+
+(defn- print-plan
+  "Print the plan as one value and nothing else on stdout: EDN (default) or
+  JSON."
+  [data format]
+  (case format
+    "json" (println (json/generate-string data))
+    (println (pr-str data)))
+  (flush))
+
+(defn- error-line [t]
+  (let [s (str/replace (or (ex-message t) (str t)) #"\s+" " ")]
+    (if (str/starts-with? s "murmuration:") s (str "murmuration: " s))))
 
 (defn -main [& args]
-  (let [{:keys [since plan?]} (options args)
-        adapter (adapter-for ".")
-        entries (enumeration-seq (StringTokenizer. (System/getProperty "java.class.path")
-                                                   java.io.File/pathSeparator))
-        found (plan {:root "." :since since :classpath entries :adapter adapter})
-        names (map :ns (:run found))]
-    (explain found)
-    (let [failed? (when (and (seq names) (not plan?))
-                    (not ((:run-tests adapter) names)))]
+  (try
+    (let [{:keys [since plan? format tags key] :as opts} (options args)
+          adapter (adapter-for ".")
+          _ (when-let [line (plan-only-error adapter opts)]
+              (throw (ex-info line {})))
+          entries (enumeration-seq (StringTokenizer. (System/getProperty "java.class.path")
+                                                     java.io.File/pathSeparator))
+          found (plan (cond-> {:root "." :since since :classpath entries :adapter adapter}
+                        (contains? opts :tags) (assoc :tags tags)
+                        key (assoc :key key)))
+          names (map :ns (:run found))]
+      (if format
+        (print-plan (plan-data found) format)
+        (explain found))
+      (let [failed? (when (and (seq names) (not plan?))
+                      (not ((:run-tests adapter) names)))]
+        (shutdown-agents)
+        (System/exit (if failed? 1 0))))
+    (catch Throwable t
+      (binding [*out* *err*]
+        (println (error-line t)))
+      (flush)
       (shutdown-agents)
-      (System/exit (if failed? 1 0)))))
+      (System/exit 2))))

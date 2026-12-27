@@ -261,3 +261,34 @@
                                               :adapter adapter})]
         (is (some? all?))
         (is (= ["data.cfg"] because))))))
+
+(deftest format-without-plan-is-refused
+  (testing "--format with --plan parses"
+    (is (= "json" (:format (run/options ["--plan" "--format" "json"]))))
+    (is (= "edn" (:format (run/options ["--plan" "--format" "edn"])))))
+  (testing "--format without --plan is one clear line, never a value mixed with test output"
+    (let [e (exception-of #(run/options ["--format" "json"]))]
+      (is (some? e))
+      (is (re-find #"--format needs --plan" (ex-message e)))))
+  (testing "an unknown format is refused"
+    (let [e (exception-of #(run/options ["--plan" "--format" "yaml"]))]
+      (is (some? e))
+      (is (re-find #"unknown format" (ex-message e))))))
+
+(deftest lines-say-tests-when-the-entries-are-test-functions
+  (testing "a Go plan counts tests, not namespaces"
+    (let [found {:changed ["price/price.go"] :skip [] :all? nil :because []
+                 :run [{:ns (symbol nil "shop-go/price.TestWithTax")
+                        :package "shop-go/price" :test "TestWithTax"
+                        :why ["test:go:shop-go/price.TestWithTax" "go:shop-go/price.WithTax"]}
+                       {:ns (symbol nil "shop-go/cart.TestTotal")
+                        :package "shop-go/cart" :test "TestTotal"
+                        :why ["test:go:shop-go/cart.TestTotal" "go:shop-go/cart.Cart.Total"]}]}]
+      (is (str/starts-with? (first (run/lines found))
+                            "1 changed file, 2 tests to run, 0 skipped"))))
+  (testing "a Clojure plan still counts test namespaces"
+    (let [found {:changed ["src/a/core.clj"] :skip [] :all? nil :because []
+                 :run [{:ns 'a.core-test
+                        :why ["test:clojure:a.core-test" "clojure:a.core-test/t" "clojure:a.core/f"]}]}]
+      (is (str/starts-with? (first (run/lines found))
+                            "1 changed file, 1 test namespace to run, 0 skipped")))))

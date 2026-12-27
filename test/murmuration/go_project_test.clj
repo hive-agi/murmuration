@@ -1,0 +1,247 @@
+(ns murmuration.go-project-test
+  "The Go project adapter from the analyzer's recorded JSON of examples/shop-go:
+  no go toolchain is needed here. The analyzer program's failure modes are
+  tested by standing in for the shell; real go runs live in
+  murmuration.go-toolchain-test."
+  (:require [cheshire.core :as json]
+            [clojure.java.shell :as shell]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [murmuration.adapter.go-project :as go]
+            [murmuration.edges :as edges]
+            [murmuration.graph :as graph]
+            [murmuration.subject :as subject]
+            [clojure.java.io :as io]))
+
+(def fixture-text (slurp "test/fixtures/shop-go-graph.json"))
+
+(defn fixture-graph []
+  (go/->graph (go/parse-json fixture-text)))
+
+(defn- by-id [g id] (some #(when (= id (:id %)) %) (:subjects g)))
+
+(defn- selected-when [g id]
+  (get-in (graph/select g {:rev 1 :deltas [{:id id :old-body "a" :new-body "b"}]}
+                        (edges/test-ids g))
+          [:value :selected]))
+
+(deftest the-recorded-json-becomes-a-valid-graph
+  (let [g (fixture-graph)]
+    (is (edges/valid-graph? g))
+    (is (= "go" (:lang g)))
+    (is (= (get (json/parse-string fixture-text false) "bounds") (:bounds g))
+        "bounds pass through unchanged, package paths as strings")
+    (is (= ["shop-go/cart.test" "shop-go/price.test" "shop-go/report.test"]
+           (sort (keys (:bounds g)))))
+    (is (not (edges/affects-all? g)))
+    (is (= 9 (count (edges/test-ids g))))
+    (is (every? (fn [s] (str/ends-with? (str (:module s)) ".test"))
+                (filter #(subject/test? %) (:subjects g)))
+        "every test subject carries the test binary module P.test")
+    (testing "interface and body texts are hashed, not kept"
+      (let [s (by-id g "go:shop-go/price.WithTax")
+            raw (some #(when (= "go:shop-go/price.WithTax" (:id %)) %)
+                      (:subjects (json/parse-string fixture-text true)))]
+        (is (= :definition (:kind s)))
+        (is (= "shop-go/price" (:module s)))
+        (is (= (subject/interface-hash (:interface raw)) (:interface-hash s)))
+        (is (= (subject/body-hash (:body raw)) (:body-hash s)))
+        (is (not (contains? s :interface)))
+        (is (not (contains? s :body)))))
+    (testing "file subjects keep their hashed body"
+      (let [s (by-id g "file:report/testdata/receipt.txt")]
+        (is (= :file (:kind s)))
+        (is (str/starts-with? (:body-hash s) "b:"))))))
+
+(deftest edges-keep-their-kinds
+  (let [g (fixture-graph)
+        e (first (filter #(and (= "go:shop-go/cart.Cart.Total" (:from %))
+                               (= "go:shop-go/price.WithTax" (:to %)))
+                         (:edges g)))]
+    (is (= :uses (:kind e)))
+    (is (= :body (:on e)))
+    (is (= :analysis (:source e)))
+    (is (= :seen (:confidence e)))
+    (is (some #(and (= "*" (:from %)) (= "file:go.mod" (:to %)) (= :affects-all (:kind %)))
+              (:edges g)))))
+
+(deftest selection-on-the-recorded-graph
+  (let [g (fixture-graph)]
+    (testing "a change of WithTax selects the tests whose binary links it"
+      (is (= #{"test:go:shop-go/price.TestWithTax"
+               "test:go:shop-go/cart.TestTotal"
+               "test:go:shop-go/report_test.TestRender"
+               "test:go:shop-go/report_test.TestReceiptComputed"}
+             (selected-when g "go:shop-go/price.WithTax"))))
+    (testing "a method reached only through its interface selects the interface's test and the always-moved one"
+      (is (= #{"test:go:shop-go/price.TestDiscount"
+               "test:go:shop-go/report_test.TestReceiptComputed"}
+             (selected-when g "go:shop-go/price.FlatOff.Off"))))
+    (testing "a testdata file moves the test that reads it and the always-moved ones"
+      (is (= #{"test:go:shop-go/report_test.TestReceiptLiteral"
+               "test:go:shop-go/report_test.TestReceiptComputed"}
+             (selected-when g "file:report/testdata/receipt.txt"))))
+    (testing "go.mod moves everything"
+      (is (= (set (edges/test-ids g))
+             (selected-when g "file:go.mod"))))
+    (testing "why agrees with select on the same change"
+      (let [change {:rev 1 :deltas [{:id "go:shop-go/price.WithTax"
+                                     :old-body "a" :new-body "b"}]}
+            sel (get-in (graph/select g change (edges/test-ids g)) [:value :selected])
+            explained (set (filter #(some? (graph/why g change %)) (edges/test-ids g)))]
+        (is (= sel explained))))))
+
+(deftest settings-come-from-murmuration-edn
+  (testing "defaults: only the settings the plan part uses"
+    (is (= {:tags [] :analyzer ["murmuration-go"] :aside [] :key []}
+           ((:settings go/adapter) "." nil)))
+    (is (= ["."] ((:dirs go/adapter) ((:settings go/adapter) "." nil)))))
+  (testing "values from murmuration.edn; :packages and :go-flags are not settings here"
+    (let [s ((:settings go/adapter) "." {:tags [:integration "firebird"]
+                                         :packages ["./price" "./cart"]
+                                         :go-flags ["-count=1" "-short"]
+                                         :analyzer ["/opt/bin/murmuration-go" "--fast"]
+                                         :aside ["VERSION"]
+                                         :key ["db=abc" "go=1.27"]})]
+      (is (= ["integration" "firebird"] (:tags s)))
+      (is (= ["/opt/bin/murmuration-go" "--fast"] (:analyzer s)))
+      (is (= ["VERSION"] (:aside s)))
+      (is (= ["db=abc" "go=1.27"] (:key s)))
+      (is (not (contains? s :packages)))
+      (is (not (contains? s :go-flags)))))
+  (testing "the source predicate: .go files outside vendor"
+    (let [source? (:source? go/adapter)]
+      (is (true? (source? "price/price.go")))
+      (is (true? (source? "main.go")))
+      (is (false? (source? "go.mod")))
+      (is (false? (source? "price/price_test.go.bak")))
+      (is (false? (source? "vendor/example.com/x/y.go")))
+      (is (false? (source? "internal/vendor/y.go")))))
+  (testing "a test subject becomes a symbol package.TestName, no Clojure namespace split"
+    (let [test-name (:test-name go/adapter)
+          s (test-name {:module "shop-go/price.test" :name "TestWithTax"})]
+      (is (= "shop-go/price.TestWithTax" (str s)))
+      (is (nil? (namespace s)))
+      (is (= "shop-go/report.TestRender"
+             (str (test-name {:module "shop-go/report.test" :name "TestRender"})))))))
+
+(deftest a-go-path-whose-canonical-file-lies-outside-root-is-unknown
+  (let [outside (.toFile (java.nio.file.Files/createTempDirectory
+                          "murmuration-go-outside" (make-array java.nio.file.attribute.FileAttribute 0)))
+        root (.toFile (java.nio.file.Files/createTempDirectory
+                       "murmuration-go-root" (make-array java.nio.file.attribute.FileAttribute 0)))
+        real (io/file outside "real.go")
+        _ (spit real "package x\n")
+        link (io/file root "linked.go")
+        _ (java.nio.file.Files/createSymbolicLink (.toPath link) (.toPath real)
+                                                 (make-array java.nio.file.attribute.FileAttribute 0))]
+    (is (false? (go/analysed? root "linked.go"))
+        "a symlink whose canonical file lies outside root is not analysed")
+    (is (true? (go/build-input? root "linked.go"))
+        "it is unknown, so it runs everything")
+    (testing "an inside file is still analysed"
+      (let [inner (io/file root "x.go")]
+        (spit inner "package x\n")
+        (is (true? (go/analysed? root "x.go")))
+        (is (false? (go/build-input? root "x.go")))))))
+
+(defn- run-analyze
+  "Call the adapter's analyze with `analyzer` settings, with the shell stood in
+  by `sh`; answers {:result ... :calls [...]} or the exception."
+  [settings sh]
+  (let [calls (atom [])
+        result (try
+                 {:value ((:analyze go/adapter) {:root "/repo" :settings settings})}
+                 (catch Exception e {:error e}))]
+    (reset! calls (atom calls))
+    result))
+
+(deftest analyze-runs-the-program-with-dir-and-tags
+  (let [calls (atom [])
+        out (atom fixture-text)]
+    (with-redefs [shell/sh (fn [& args]
+                             (swap! calls conj args)
+                             {:exit 0 :out @out :err ""})]
+      (testing "default analyzer, -dir and -tags"
+        (let [g ((:analyze go/adapter) {:root "/repo" :settings {:analyzer ["murmuration-go"]
+                                                                 :tags ["a" "b"]}})]
+          (is (= [["murmuration-go" "-dir" "/repo" "-tags" "a,b"]] @calls))
+          (is (edges/valid-graph? g))
+          (is (= "go" (:lang g)))))
+      (testing "no tags means an empty -tags value and a custom command vector is kept"
+        (reset! calls [])
+        ((:analyze go/adapter) {:root "/repo" :settings {:analyzer ["go" "run" "."] :tags []}})
+        (is (= [["go" "run" "." "-dir" "/repo" "-tags" ""]] @calls))))))
+
+(deftest analyze-failures-are-one-clear-line-never-an-empty-graph
+  (let [settings {:analyzer ["murmuration-go"] :tags []}]
+    (testing "the program is missing"
+      (with-redefs [shell/sh (fn [& _] (throw (java.io.IOException. "Cannot run program \"murmuration-go\": error=2")))]
+        (let [e (try ((:analyze go/adapter) {:root "/repo" :settings settings})
+                     nil (catch Exception e e))]
+          (is (some? e))
+          (is (re-find #"could not be run" (ex-message e)))
+          (is (not (str/includes? (ex-message e) "\n"))))))
+    (testing "a non-zero exit"
+      (with-redefs [shell/sh (fn [& _] {:exit 1 :out "" :err "murmuration-go: go.mod not found\n"})]
+        (let [e (try ((:analyze go/adapter) {:root "/repo" :settings settings})
+                     nil (catch Exception e e))]
+          (is (some? e))
+          (is (re-find #"failed \(exit 1\): murmuration-go: go.mod not found" (ex-message e))))))
+    (testing "no output"
+      (with-redefs [shell/sh (fn [& _] {:exit 0 :out "  " :err ""})]
+        (let [e (try ((:analyze go/adapter) {:root "/repo" :settings settings})
+                     nil (catch Exception e e))]
+          (is (some? e))
+          (is (re-find #"printed no output" (ex-message e))))))
+    (testing "not valid JSON"
+      (with-redefs [shell/sh (fn [& _] {:exit 0 :out "not json" :err ""})]
+        (let [e (try ((:analyze go/adapter) {:root "/repo" :settings settings})
+                     nil (catch Exception e e))]
+          (is (some? e))
+          (is (re-find #"no valid JSON" (ex-message e))))))
+    (testing "valid JSON but not a graph"
+      (with-redefs [shell/sh (fn [& _] {:exit 0 :out "{\"format_version\":1}" :err ""})]
+        (let [e (try ((:analyze go/adapter) {:root "/repo" :settings settings})
+                     nil (catch Exception e e))]
+          (is (some? e))
+          (is (re-find #"no graph" (ex-message e)))
+          (is (not (str/includes? (ex-message e) "\n"))))))
+    (testing "valid JSON with a graph shape but an invalid edge"
+      (with-redefs [shell/sh (fn [& _] {:exit 0
+                                       :out (json/generate-string
+                                             {:format_version 1 :lang "go"
+                                              :subjects [] :edges [{:from "a" :to "b" :kind "nonsense"
+                                                                    :on "body" :source "analysis"}]})
+                                       :err ""})]
+        (let [e (try ((:analyze go/adapter) {:root "/repo" :settings settings})
+                     nil (catch Exception e e))]
+          (is (some? e))
+          (is (re-find #"invalid graph" (ex-message e)))
+          (is (not (str/includes? (ex-message e) "\n"))))))
+    (testing "an empty JSON value"
+      (with-redefs [shell/sh (fn [& _] {:exit 0 :out "null" :err ""})]
+        (let [e (try ((:analyze go/adapter) {:root "/repo" :settings settings})
+                     nil (catch Exception e e))]
+          (is (some? e))
+          (is (re-find #"no graph" (ex-message e))))))))
+
+(deftest graph-refuses-duplicate-subjects-and-a-test-without-a-subject
+  (testing "a duplicate subject id is refused with one clear line"
+    (let [data (json/parse-string fixture-text false)
+          data (update data "subjects" conj (first (get data "subjects")))
+          e (try (go/->graph (go/parse-json (json/generate-string data))) nil
+                 (catch Exception e e))]
+      (is (some? e))
+      (is (re-find #"duplicate subject id" (ex-message e)))
+      (is (re-find #"file:go\.mod" (ex-message e)))
+      (is (not (str/includes? (ex-message e) "\n")))))
+  (testing "a test id without a subject is refused with one clear line"
+    (let [data (update (json/parse-string fixture-text false)
+                       "tests" conj "test:go:shop-go/price.TestGhost")
+          e (try (go/->graph (go/parse-json (json/generate-string data))) nil
+                 (catch Exception e e))]
+      (is (some? e))
+      (is (re-find #"test id without a subject" (ex-message e)))
+      (is (re-find #"TestGhost" (ex-message e)))
+      (is (not (str/includes? (ex-message e) "\n"))))))

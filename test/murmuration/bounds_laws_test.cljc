@@ -200,6 +200,20 @@
                          (selected cuts change ts))))
                   by-bound))))))
 
+(defspec why-agrees-with-select
+  300
+  (prop/for-all [{:keys [graphs]} gen-scenario
+                 change gen-change]
+    (let [tests (scenario-tests graphs)
+          ans (graph/select graphs change tests)]
+      (if (get-in ans [:witness :affects-all?])
+        true
+        (let [sel (get-in ans [:value :selected])]
+          (every? (fn [t]
+                    (= (contains? sel t)
+                       (some? (graph/why graphs change t))))
+                  tests))))))
+
 (def ^:private perf-subjects 13000)
 (def ^:private perf-edges 70000)
 (def ^:private perf-tests 3000)
@@ -274,3 +288,25 @@
         (str "select took " elapsed-ms " ms on " subjects " subjects, "
              es " edges, " test-count " tests, " bounded " bounded modules"))
     (println "select elapsed-ms:" elapsed-ms)))
+
+(deftest why-is-fast-for-a-thousand-selected-tests
+  (let [gr (perf-graph)
+        tests (edges/test-ids gr)
+        ;; each test t<i>-test depends on definition s<i>, so 1000 moved
+        ;; definitions select about 1000 tests, each reached over an edge
+        change {:rev 1
+                :deltas (mapv (fn [i] {:id (str "s" i) :old-body "a" :new-body "b"})
+                              (range 1000))}
+        sel (get-in (graph/select gr change tests) [:value :selected])
+        picked (take 1000 (sort sel))
+        _ (is (>= (count sel) 1000) "the change selects at least 1000 tests")
+        start (System/nanoTime)
+        explain (graph/explainer gr change)
+        paths (doall (map explain picked))
+        elapsed-ms (/ (- (System/nanoTime) start) 1e6)]
+    (is (= 1000 (count paths)))
+    (is (every? #(and (some? %) (> (count %) 1)) paths)
+        "every selected test has a path through an edge, not itself")
+    (is (< elapsed-ms 10000)
+        (str "explaining 1000 selected tests took " elapsed-ms " ms"))
+    (println "why elapsed-ms:" elapsed-ms)))

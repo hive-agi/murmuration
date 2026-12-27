@@ -57,6 +57,12 @@ func (a *analyzer) stringPathEdges(paths []string) {
 				if len(owners) == 0 {
 					return true
 				}
+				if namesDotGit(s) {
+					for _, owner := range owners {
+						a.addEdge(unresolvedEdge(owner))
+					}
+					return true
+				}
 				if isBareWord(s) {
 					dirs, onlyDirs, ok := a.bareDirMatches(p.Dir, s)
 					if ok && onlyDirs {
@@ -98,6 +104,17 @@ func (a *analyzer) stringPathEdges(paths []string) {
 			})
 		}
 	}
+}
+
+// namesDotGit: does any path component equal .git? A literal that names .git
+// itself is an uncertain lookup (Q2).
+func namesDotGit(s string) bool {
+	for _, part := range strings.Split(filepath.ToSlash(s), "/") {
+		if part == ".git" {
+			return true
+		}
+	}
+	return false
 }
 
 // isBareWord: a string is one bare word: no slash, no backslash, not "." and
@@ -213,6 +230,20 @@ func (a *analyzer) skippedLiterals(p *packages.Package, f *ast.File) map[*ast.Ba
 				}
 			}
 		case *ast.CallExpr:
+			// Q9: by argument position some arguments of strings and bytes
+			// can never be a path, whatever the call returns
+			for _, i := range nonPathArgPositions(p, x.Fun, len(x.Args)) {
+				if i < len(x.Args) {
+					markTextSlot(p, x.Args[i], skip)
+				}
+			}
+			// Q9b: WriteString(".") on a strings.Builder or a bytes.Buffer is a
+			// piece of a longer text, like an operand of +; any other literal
+			// keeps the rule of T3
+			if isDotWriteString(p, x) {
+				mark(unparen(x.Args[0]))
+				return true
+			}
 			if !a.nonPathFunc(p, x.Fun) || a.callCarriesText(p, x) {
 				return true
 			}

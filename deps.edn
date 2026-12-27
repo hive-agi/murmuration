@@ -5,7 +5,9 @@
   ;; schemas of subjects, edges and answers (cljc)
   metosin/malli {:mvn/version "0.20.4"}
   ;; the Clojure adapter's analysis source
-  clj-kondo/clj-kondo {:mvn/version "2026.12.07"}}
+  clj-kondo/clj-kondo {:mvn/version "2026.12.07"}
+  ;; reads the Go analyzer's graph, writes the plan as JSON
+  cheshire/cheshire {:mvn/version "5.13.0"}}
 
  :aliases
  {;; this repository's own tests, only those a change reaches: -M:test:murmur

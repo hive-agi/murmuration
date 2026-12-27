@@ -85,8 +85,10 @@
 (deftest the-record-is-usable-when-what-it-depends-on-agrees
   (let [root (io/file (repo! files) ".")
         s (baseline/state root {:aliases [:test]})]
-    (is (= #{:tree :aliases :java :jvm :murmuration :classpath :links} (set (keys s))))
+    (is (= #{:tree :aliases :tags :java :jvm :murmuration :classpath :links} (set (keys s))))
     (is (= [:test] (:aliases s)))
+    (is (= [] (:tags s)) "no tags recorded is []")
+    (is (= ["a" "b"] (:tags (baseline/state root {:aliases [:test] :tags ["b" "a"]}))))
     (is (string? (:tree s)))
     (is (string? (:murmuration s)))
     (is (baseline/usable? s s))

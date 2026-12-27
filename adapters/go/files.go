@@ -385,6 +385,13 @@ func (a *analyzer) embedPatternEdges(owner, dir, pattern string) {
 			if fi.Mode()&os.ModeSymlink != 0 {
 				return errSymlink
 			}
+			// Q2: the walk leaves out an entry named .git, directory or file
+			if fi.Name() == ".git" {
+				if fi.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
 			if fi != nil && !fi.IsDir() {
 				sub = append(sub, p)
 			}

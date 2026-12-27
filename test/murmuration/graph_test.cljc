@@ -470,3 +470,39 @@
           imp (graph/impact trigger-graph {:rev 1 :deltas [(d-body v)]})]
       (or (:affects-all? imp)
           (= (set (map :id (:subjects trigger-graph))) (:ids imp))))))
+
+(deftest why-agrees-with-select
+  (testing "an :on :interface edge carries only an interface move"
+    (let [gr (g ["lib" "contract-test"]
+                [["contract-test" "lib" :uses :interface]])
+          body-change {:rev 1 :deltas [(d-body "lib")]}
+          iface-change {:rev 1 :deltas [(d-iface "lib")]}]
+      (is (= #{} (selected gr body-change ["contract-test"])))
+      (is (nil? (graph/why gr body-change "contract-test")))
+      (is (= #{"contract-test"} (selected gr iface-change ["contract-test"])))
+      (is (= ["contract-test" "lib"] (graph/why gr iface-change "contract-test")))))
+  (testing "a delta with equal old and new text is no goal"
+    (let [gr (g ["lib" "app-test"]
+                [["app-test" "lib" :uses :body]])]
+      (is (= #{} (selected gr {:rev 1 :deltas [(d-same-body "lib")]} ["app-test"])))
+      (is (nil? (graph/why gr {:rev 1 :deltas [(d-same-body "lib")]} "app-test")))))
+  (testing "a change that moves nothing has no why, not even a path to *"
+    (let [gr (g ["a" "a-test"]
+                [["a-test" "a" :uses :body]
+                 (edges/unresolved-edge "a")])]
+      (is (= #{} (selected gr {:rev 1 :deltas []} ["a-test"])))
+      (is (nil? (graph/why gr {:rev 1 :deltas []} "a-test")))))
+  (testing "when everything is selected why is nil"
+    (let [gr (g ["lib" "app-test" "other-test"]
+                [["app-test" "lib" :uses :body]
+                 ["*" "lib" :affects-all]])
+          change {:rev 1 :deltas [(d-body "lib")]}]
+      (is (= #{"app-test" "other-test"} (selected gr change ["app-test" "other-test"])))
+      (is (nil? (graph/why gr change "app-test")))
+      (is (nil? (graph/why gr change "other-test")))))
+  (testing "a delta with an interface change reaches an :on :interface dependent"
+    (let [gr (g ["lib" "app" "contract-test"]
+                [["app" "lib" :uses :interface]
+                 ["contract-test" "app" :uses :body]])]
+      (is (= ["contract-test" "app" "lib"]
+             (graph/why gr {:rev 1 :deltas [(d-iface "lib")]} "contract-test"))))))

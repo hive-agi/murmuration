@@ -211,15 +211,20 @@
 
 (defn state
   "The state of the project in `root` now. `settings` is murmuration.run/settings
-  (its :aliases are used); read from murmuration.edn when absent. `classpath`
-  is the list of classpath entries of the test run, for what is outside the
-  git tree."
+  (its :aliases and :tags are used); read from murmuration.edn when absent.
+  `classpath` is the list of classpath entries of the test run, for what is
+  outside the git tree. :tags is a sorted vector of strings, [] when the
+  project has none, so a recorded baseline always holds one."
   ([root] (state root nil []))
   ([root settings] (state root settings []))
   ([root settings classpath]
-   (let [tree (current-tree root)]
+   (let [tree (current-tree root)
+         tags (:tags (if (and (map? settings) (contains? settings :tags))
+                       settings
+                       (or (read-edn root "murmuration.edn") settings)))]
      {:tree tree
       :aliases (aliases-of root settings)
+      :tags (vec (sort (distinct (map str (or tags [])))))
       :java (System/getProperty "java.version")
       :jvm (jvm-arguments)
       :murmuration (version)

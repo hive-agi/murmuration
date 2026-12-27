@@ -36,20 +36,29 @@
 
 (defn ->change
   "The change between two graphs and the paths git names.
-    :analysed?  predicate: is this path a source file of the graphs?
-    :aside?     predicate: does the project declare that no test depends on
-                this path, unless its code reads files? None by default.
-  Prose and what is aside become file subjects. Any other file that is not
-  analysed (deps.edn, runner and linter settings, data, resources) moves
+    :analysed?     predicate: is this path a source file of the graphs?
+    :aside?        predicate: does the project declare that no test depends on
+                   this path, unless its code reads files? None by default.
+    :build-input?  predicate: is this path one the build reads itself (a
+                   language adapter says so)? Such a path is unknown, so a
+                   change to it runs everything; neither prose? nor :aside?
+                   hides it.
+  Every path adds a file delta {:id \"file:<path>\"} to the change: an
+  analysed file whose subjects did not move (a comment, a file behind another
+  build tag) still leaves a trace, and the change is non-empty, so uncertain
+  lookups move. An aside path is a file subject too. Any other file that is
+  not analysed (deps.edn, runner and linter settings, data, resources) moves
   everything; those paths are the second value, so a report can say why."
-  [{:keys [old new paths analysed? aside? rev]}]
+  [{:keys [old new paths analysed? aside? build-input? rev]}]
   (let [others (remove analysed? paths)
-        apart? (fn [p] (or (prose? p) (boolean (when aside? (aside? p)))))
+        build? (or build-input? (constantly false))
+        apart? (fn [p] (and (not (build? p))
+                            (or (prose? p) (boolean (when aside? (aside? p))))))
         unknown (vec (sort (remove apart? others)))]
     {:change (cond-> {:rev (or rev 1)
                       :deltas (into (subject-deltas old new)
                                     (map (fn [p] {:id (subject/file-id p)}))
-                                    (filter apart? others))}
+                                    paths)}
                (seq unknown) (assoc :affects-all? true))
      :unknown unknown}))
 

@@ -248,38 +248,95 @@
               final (walk-affected by-to affected0 iface0 inside?)]
           (:affected final))))))
 
+(defn explainer
+  "A function of a subject id answering the shortest path `why` answers for
+  that id, for one change over `graphs`. Everything that depends only on the
+  graphs and the change (the impact, the modules and bounds, the incoming
+  edges, the deltas) is computed once here, so a caller explaining many
+  tests (a plan of 1,000 selected tests) does not recompute it for each.
+
+  One path is kept per state [id interface-seen?] in a level: a state reached
+  again in the same level is not expanded twice, so the frontier cannot grow
+  with the number of paths to one state."
+  [graphs change]
+  (let [graphs (if (map? graphs) [graphs] graphs)
+        imp (impact graphs change)
+        nothing? (or (:affects-all? imp) (empty? (:ids imp)))
+        modules (when-not nothing? (subject-modules graphs))
+        bounds (when-not nothing? (module-bounds graphs modules))
+        union (when-not nothing? (vec (mapcat :edges graphs)))
+        by-from (when-not nothing? (group-by :from union))
+        always (when-not nothing? (set (for [e union
+                                             :when (and (= "*" (:to e))
+                                                        (not= "*" (:from e)))]
+                                         (:from e))))
+        deltas (when-not nothing? (group-by :id (:deltas change)))
+        goal (fn [x iface-seen?]
+               (cond
+                 (contains? always x) :always
+                 (some (fn [d]
+                         (let [{:keys [interface? body?]} (delta-moves d)]
+                           (or interface? (and body? (not iface-seen?)))))
+                       (get deltas x)) :delta))]
+    (fn [id]
+      (when-not nothing?
+        (let [bound (id-bound bounds modules id)
+              inside? (inside-for modules bound)]
+          (when (inside? id)
+            (loop [frontier [[[id] false]]
+                   seen #{[id false]}]
+              (when (seq frontier)
+                (let [answer (some (fn [[path iface-seen?]]
+                                     (let [g (goal (peek path) iface-seen?)]
+                                       (when g
+                                         (if (= :always g) (conj path "*") path))))
+                                   frontier)]
+                  (if (some? answer)
+                    answer
+                    (let [[steps in-level]
+                          (reduce
+                           (fn [[steps in-level] [path iface-seen?]]
+                             (reduce
+                              (fn [[steps in-level] e]
+                                (let [t (:to e)
+                                      f? (or iface-seen? (= :interface (:on e)))
+                                      st [t f?]]
+                                  (if (and (not= "*" t)
+                                           (inside? t)
+                                           (not (contains? seen st))
+                                           (not (contains? in-level st)))
+                                    [(conj steps [(conj path t) f?])
+                                     (conj in-level st)]
+                                    [steps in-level])))
+                              [steps in-level]
+                              (by-from (peek path))))
+                           [[] #{}]
+                           frontier)]
+                      (recur steps (into seen in-level)))))))))))))
+
 (defn why
   "A shortest path of ids from `id` to something the change moved, over the
-  edges of every graph given: [id ... moved], or [id ... \"*\"] when an
-  unresolved lookup on the way is moved by every change. nil when there is
+  edges of every graph given: [id ... moved], [id ... \"*\"] when an
+  unresolved lookup on the way is moved by every change, or nil when there is
   none. An explanation for a person; `impact` decides.
+
+  The path agrees with `select`: it carries the move the way `impact` does,
+  so an :on :interface edge counts only for a delta whose interface text
+  moved, and a delta whose old and new text are equal moves nothing. A change
+  that moves nothing gives nil. When everything is selected (an affects-all
+  mark, graph or trigger) why answers nil: the reason is in the plan's
+  :all?.
 
   When `id` is a test of a bounded module the path stays inside the same
   bound `select` uses (the union of the module's bounds in the graphs that
   bound it, the module always inside its own bound, no bound when a graph has
   tests of the module and no bound for it): a subject outside the bound is
   neither a start nor a step, so why never explains a selection by a path
-  that does not count."
+  that does not count.
+
+  `explainer` is the same answer for many ids of one change, computed once."
   [graphs change id]
-  (let [graphs (if (map? graphs) [graphs] graphs)
-        modules (subject-modules graphs)
-        bounds (module-bounds graphs modules)
-        bound (id-bound bounds modules id)
-        inside? (inside-for modules bound)
-        by-from (group-by :from (mapcat :edges graphs))
-        goal? (conj (set (map :id (:deltas change))) "*")]
-    (when (inside? id)
-      (loop [frontier [[id]] seen #{id}]
-        (when (seq frontier)
-          (or (first (filter (comp goal? peek) frontier))
-              (let [steps (for [path frontier
-                                e (by-from (peek path))
-                                :when (and (not (seen (:to e)))
-                                           (inside? (:to e)))]
-                            (conj path (:to e)))
-                    fresh (vals (reduce (fn [m p] (if (m (peek p)) m (assoc m (peek p) p)))
-                                        {} steps))]
-                (recur fresh (into seen (map peek) fresh)))))))))
+  ((explainer graphs change) id))
 
 (defn select
   "Which test subject ids are selected for a change given the graphs (old and

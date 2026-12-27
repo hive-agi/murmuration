@@ -1,0 +1,1212 @@
+{
+  "format_version": 1,
+  "lang": "go",
+  "subjects": [
+    {
+      "id": "file:go.mod",
+      "kind": "file",
+      "lang": "go",
+      "file": "go.mod",
+      "interface": "",
+      "body": "e169c4a01517ddabddbe49d68c37d85774d8a33687e0f573e0a58f87a3b99a02"
+    },
+    {
+      "id": "file:report/template.txt",
+      "kind": "file",
+      "lang": "go",
+      "file": "report/template.txt",
+      "interface": "",
+      "body": "eeeb46f4c17f13e6b3c8876d2cd4e007d23de46a7404bb3ed44f8fd8f481542f"
+    },
+    {
+      "id": "file:report/testdata/receipt.txt",
+      "kind": "file",
+      "lang": "go",
+      "file": "report/testdata/receipt.txt",
+      "interface": "",
+      "body": "61efe5e885e6b6a3a85dccb6eff3ca96f646ba6e71bb08f8d28ef0dba4dd8786"
+    },
+    {
+      "id": "go:shop-go/cart",
+      "kind": "module",
+      "lang": "go",
+      "module": "shop-go/cart",
+      "name": "cart",
+      "file": "cart/cart.go",
+      "interface": "package cart",
+      "body": "package cart\nimport \"shop-go/price\"\npackage cart\nimport (\n\t\"testing\"\n\t\"shop-go/price\""
+    },
+    {
+      "id": "go:shop-go/cart.Cart",
+      "kind": "definition",
+      "lang": "go",
+      "module": "shop-go/cart",
+      "name": "Cart",
+      "file": "cart/cart.go",
+      "interface": "type Cart struct{Items []shop-go/price.Item}\nmethod Total() int",
+      "body": ""
+    },
+    {
+      "id": "go:shop-go/cart.Cart.Total",
+      "kind": "definition",
+      "lang": "go",
+      "module": "shop-go/cart",
+      "name": "Cart.Total",
+      "file": "cart/cart.go",
+      "interface": "func() int",
+      "body": "{\n\tn := 0\n\tfor _, it := range c.Items {\n\t\tline, err := price.LineTotal(it)\n\t\tif err != nil {\n\t\t\tcontinue\n\t\t}\n\t\tn += line\n\t}\n\treturn price.WithTax(n)\n}"
+    },
+    {
+      "id": "go:shop-go/cmd/shop",
+      "kind": "module",
+      "lang": "go",
+      "module": "shop-go/cmd/shop",
+      "name": "main",
+      "file": "cmd/shop/main.go",
+      "interface": "package main",
+      "body": "package main\nimport (\n\t\"fmt\"\n\t\"shop-go/cart\"\n\t\"shop-go/price\"\n\t\"shop-go/report\""
+    },
+    {
+      "id": "go:shop-go/cmd/shop.main",
+      "kind": "definition",
+      "lang": "go",
+      "module": "shop-go/cmd/shop",
+      "name": "main",
+      "file": "cmd/shop/main.go",
+      "interface": "func()",
+      "body": "{\n\tc := cart.Cart{Items: []price.Item{{Name: \"tea\", Cents: 100, Quantity: 2}}}\n\tfmt.Print(report.Render(c))\n}"
+    },
+    {
+      "id": "go:shop-go/price",
+      "kind": "module",
+      "lang": "go",
+      "module": "shop-go/price",
+      "name": "price",
+      "file": "price/price.go",
+      "interface": "package price",
+      "body": "package price\nimport \"errors\"\nfunc init() {\n\tif TaxBasisPoints < 0 {\n\t\tpanic(\"negative tax\")\n\t}\n}\npackage price\nimport \"testing\""
+    },
+    {
+      "id": "go:shop-go/price.Currency",
+      "kind": "definition",
+      "lang": "go",
+      "module": "shop-go/price",
+      "name": "Currency",
+      "file": "price/price.go",
+      "interface": "var Currency string = \"BRL\"",
+      "body": ""
+    },
+    {
+      "id": "go:shop-go/price.Discount",
+      "kind": "dispatch",
+      "lang": "go",
+      "module": "shop-go/price",
+      "name": "Discount",
+      "file": "price/price.go",
+      "interface": "type Discount interface{Off(cents int) int}",
+      "body": ""
+    },
+    {
+      "id": "go:shop-go/price.Discount.Off",
+      "kind": "definition",
+      "lang": "go",
+      "module": "shop-go/price",
+      "name": "Discount.Off",
+      "file": "price/price.go",
+      "interface": "func(cents int) int",
+      "body": ""
+    },
+    {
+      "id": "go:shop-go/price.ErrNegative",
+      "kind": "definition",
+      "lang": "go",
+      "module": "shop-go/price",
+      "name": "ErrNegative",
+      "file": "price/price.go",
+      "interface": "var ErrNegative error = errors.New(\"negative price\")",
+      "body": ""
+    },
+    {
+      "id": "go:shop-go/price.FlatOff",
+      "kind": "definition",
+      "lang": "go",
+      "module": "shop-go/price",
+      "name": "FlatOff",
+      "file": "price/price.go",
+      "interface": "type FlatOff struct{Cents int}\nmethod Off(cents int) int",
+      "body": ""
+    },
+    {
+      "id": "go:shop-go/price.FlatOff.Off",
+      "kind": "definition",
+      "lang": "go",
+      "module": "shop-go/price",
+      "name": "FlatOff.Off",
+      "file": "price/price.go",
+      "interface": "func(cents int) int",
+      "body": "{ return cents - f.Cents }"
+    },
+    {
+      "id": "go:shop-go/price.Item",
+      "kind": "definition",
+      "lang": "go",
+      "module": "shop-go/price",
+      "name": "Item",
+      "file": "price/price.go",
+      "interface": "type Item struct{Name string; Cents int; Quantity int}",
+      "body": ""
+    },
+    {
+      "id": "go:shop-go/price.LineTotal",
+      "kind": "definition",
+      "lang": "go",
+      "module": "shop-go/price",
+      "name": "LineTotal",
+      "file": "price/price.go",
+      "interface": "func(it Item) (int, error)",
+      "body": "{\n\tif it.Cents < 0 {\n\t\treturn 0, ErrNegative\n\t}\n\treturn it.Cents * it.Quantity, nil\n}"
+    },
+    {
+      "id": "go:shop-go/price.Priced",
+      "kind": "definition",
+      "lang": "go",
+      "module": "shop-go/price",
+      "name": "Priced",
+      "file": "price/price.go",
+      "interface": "type Priced struct{Item Item; Cents int}",
+      "body": ""
+    },
+    {
+      "id": "go:shop-go/price.TaxBasisPoints",
+      "kind": "definition",
+      "lang": "go",
+      "module": "shop-go/price",
+      "name": "TaxBasisPoints",
+      "file": "price/price.go",
+      "interface": "const TaxBasisPoints untyped int = 1100",
+      "body": ""
+    },
+    {
+      "id": "go:shop-go/price.TenPercentOff",
+      "kind": "definition",
+      "lang": "go",
+      "module": "shop-go/price",
+      "name": "TenPercentOff",
+      "file": "price/price.go",
+      "interface": "type TenPercentOff struct{}\nmethod Off(cents int) int",
+      "body": ""
+    },
+    {
+      "id": "go:shop-go/price.TenPercentOff.Off",
+      "kind": "definition",
+      "lang": "go",
+      "module": "shop-go/price",
+      "name": "TenPercentOff.Off",
+      "file": "price/price.go",
+      "interface": "func(cents int) int",
+      "body": "{ return cents - cents/10 }"
+    },
+    {
+      "id": "go:shop-go/price.WithTax",
+      "kind": "definition",
+      "lang": "go",
+      "module": "shop-go/price",
+      "name": "WithTax",
+      "file": "price/price.go",
+      "interface": "func(cents int) int",
+      "body": "{\n\treturn cents + (cents*TaxBasisPoints)/10000\n}"
+    },
+    {
+      "id": "go:shop-go/report",
+      "kind": "module",
+      "lang": "go",
+      "module": "shop-go/report",
+      "name": "report",
+      "file": "report/report.go",
+      "interface": "package report",
+      "body": "package report\nimport (\n\t_ \"embed\"\n\t\"fmt\"\n\t\"os\"\n\t\"strings\"\n\t\"shop-go/cart\"\n\t\"shop-go/price\"\n//go:embed template.txt\nfunc init() {\n\t_ = os.Getenv(\"SHOP_VERBOSE\")\n}"
+    },
+    {
+      "id": "go:shop-go/report.Render",
+      "kind": "definition",
+      "lang": "go",
+      "module": "shop-go/report",
+      "name": "Render",
+      "file": "report/report.go",
+      "interface": "func(c shop-go/cart.Cart) string",
+      "body": "{\n\tvar b strings.Builder\n\tfor _, it := range c.Items {\n\t\tfmt.Fprintf(&b, \"%s x%d\\n\", it.Name, it.Quantity)\n\t}\n\tfmt.Fprintf(&b, \"total %d\\n\", c.Total())\n\treturn b.String()\n}"
+    },
+    {
+      "id": "go:shop-go/report.TaxLabel",
+      "kind": "definition",
+      "lang": "go",
+      "module": "shop-go/report",
+      "name": "TaxLabel",
+      "file": "report/report.go",
+      "interface": "func() string",
+      "body": "{\n\treturn fmt.Sprintf(\"%s %d\", price.Currency, price.TaxBasisPoints)\n}"
+    },
+    {
+      "id": "go:shop-go/report.Template",
+      "kind": "definition",
+      "lang": "go",
+      "module": "shop-go/report",
+      "name": "Template",
+      "file": "report/report.go",
+      "interface": "var Template string",
+      "body": ""
+    },
+    {
+      "id": "go:shop-go/report_test",
+      "kind": "module",
+      "lang": "go",
+      "module": "shop-go/report.test",
+      "name": "report_test",
+      "file": "report/report_test.go",
+      "interface": "package report_test",
+      "body": "package report_test\nimport (\n\t\"os\"\n\t\"testing\"\n\t\"shop-go/cart\"\n\t\"shop-go/price\"\n\t\"shop-go/report\""
+    },
+    {
+      "id": "go:shop-go/report_test.TestMain",
+      "kind": "definition",
+      "lang": "go",
+      "module": "shop-go/report.test",
+      "name": "TestMain",
+      "file": "report/report_test.go",
+      "interface": "func(m *testing.M)",
+      "body": "{\n\tsetup()\n\tos.Exit(m.Run())\n}"
+    },
+    {
+      "id": "go:shop-go/report_test.setup",
+      "kind": "definition",
+      "lang": "go",
+      "module": "shop-go/report.test",
+      "name": "setup",
+      "file": "report/report_test.go",
+      "interface": "func()",
+      "body": "{\n\t_ = report.Template\n}"
+    },
+    {
+      "id": "test:go:shop-go/cart.TestTotal",
+      "kind": "test",
+      "lang": "go",
+      "module": "shop-go/cart.test",
+      "name": "TestTotal",
+      "file": "cart/cart_test.go",
+      "interface": "func(t *testing.T)",
+      "body": "{\n\tc := Cart{Items: []price.Item{{Name: \"tea\", Cents: 100, Quantity: 2}}}\n\tif got := c.Total(); got != 222 {\n\t\tt.Fatalf(\"got %d\", got)\n\t}\n}"
+    },
+    {
+      "id": "test:go:shop-go/price.TestDiscount",
+      "kind": "test",
+      "lang": "go",
+      "module": "shop-go/price.test",
+      "name": "TestDiscount",
+      "file": "price/price_test.go",
+      "interface": "func(t *testing.T)",
+      "body": "{\n\tvar d Discount = TenPercentOff{}\n\tif d.Off(100) != 90 {\n\t\tt.Fatalf(\"got %d\", d.Off(100))\n\t}\n\tvar f Discount = FlatOff{Cents: 15}\n\tif f.Off(100) != 85 {\n\t\tt.Fatalf(\"got %d\", f.Off(100))\n\t}\n}"
+    },
+    {
+      "id": "test:go:shop-go/price.TestLineTotal",
+      "kind": "test",
+      "lang": "go",
+      "module": "shop-go/price.test",
+      "name": "TestLineTotal",
+      "file": "price/price_test.go",
+      "interface": "func(t *testing.T)",
+      "body": "{\n\tgot, err := LineTotal(Item{Name: \"tea\", Cents: 100, Quantity: 2})\n\tif err != nil || got != 200 {\n\t\tt.Fatalf(\"got %d, %v\", got, err)\n\t}\n}"
+    },
+    {
+      "id": "test:go:shop-go/price.TestTaxBasisPoints",
+      "kind": "test",
+      "lang": "go",
+      "module": "shop-go/price.test",
+      "name": "TestTaxBasisPoints",
+      "file": "price/price_test.go",
+      "interface": "func(t *testing.T)",
+      "body": "{\n\tif TaxBasisPoints != 1100 || Currency == \"\" {\n\t\tt.Fatal(\"unexpected defaults\")\n\t}\n}"
+    },
+    {
+      "id": "test:go:shop-go/price.TestWithTax",
+      "kind": "test",
+      "lang": "go",
+      "module": "shop-go/price.test",
+      "name": "TestWithTax",
+      "file": "price/price_test.go",
+      "interface": "func(t *testing.T)",
+      "body": "{\n\tif got := WithTax(200); got != 222 {\n\t\tt.Fatalf(\"got %d\", got)\n\t}\n}"
+    },
+    {
+      "id": "test:go:shop-go/report_test.TestReceiptComputed",
+      "kind": "test",
+      "lang": "go",
+      "module": "shop-go/report.test",
+      "name": "TestReceiptComputed",
+      "file": "report/report_test.go",
+      "interface": "func(t *testing.T)",
+      "body": "{\n\tname := os.Getenv(\"SHOP_RECEIPT\")\n\tif name == \"\" {\n\t\tname = \"receipt.txt\"\n\t}\n\tb, err := os.ReadFile(\"testdata/\" + name)\n\tif err != nil || len(b) == 0 {\n\t\tt.Fatalf(\"read: %v\", err)\n\t}\n}"
+    },
+    {
+      "id": "test:go:shop-go/report_test.TestReceiptLiteral",
+      "kind": "test",
+      "lang": "go",
+      "module": "shop-go/report.test",
+      "name": "TestReceiptLiteral",
+      "file": "report/report_test.go",
+      "interface": "func(t *testing.T)",
+      "body": "{\n\tb, err := os.ReadFile(\"testdata/receipt.txt\")\n\tif err != nil || len(b) == 0 {\n\t\tt.Fatalf(\"read: %v\", err)\n\t}\n}"
+    },
+    {
+      "id": "test:go:shop-go/report_test.TestRender",
+      "kind": "test",
+      "lang": "go",
+      "module": "shop-go/report.test",
+      "name": "TestRender",
+      "file": "report/report_test.go",
+      "interface": "func(t *testing.T)",
+      "body": "{\n\tc := cart.Cart{Items: []price.Item{{Name: \"tea\", Cents: 100, Quantity: 2}}}\n\tif got := report.Render(c); got == \"\" {\n\t\tt.Fatal(\"empty render\")\n\t}\n}"
+    },
+    {
+      "id": "test:go:shop-go/report_test.TestTemplateEmbed",
+      "kind": "test",
+      "lang": "go",
+      "module": "shop-go/report.test",
+      "name": "TestTemplateEmbed",
+      "file": "report/report_test.go",
+      "interface": "func(t *testing.T)",
+      "body": "{\n\tif report.Template == \"\" {\n\t\tt.Fatal(\"template is not embedded\")\n\t}\n}"
+    }
+  ],
+  "tests": [
+    "test:go:shop-go/cart.TestTotal",
+    "test:go:shop-go/price.TestDiscount",
+    "test:go:shop-go/price.TestLineTotal",
+    "test:go:shop-go/price.TestTaxBasisPoints",
+    "test:go:shop-go/price.TestWithTax",
+    "test:go:shop-go/report_test.TestReceiptComputed",
+    "test:go:shop-go/report_test.TestReceiptLiteral",
+    "test:go:shop-go/report_test.TestRender",
+    "test:go:shop-go/report_test.TestTemplateEmbed"
+  ],
+  "edges": [
+    {
+      "from": "*",
+      "to": "file:go.mod",
+      "kind": "affects-all",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "inferred"
+    },
+    {
+      "from": "go:shop-go/cart",
+      "to": "go:shop-go/price",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/cart.Cart",
+      "to": "go:shop-go/cart",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/cart.Cart",
+      "to": "go:shop-go/cart.Cart.Total",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/cart.Cart",
+      "to": "go:shop-go/price.Item",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/cart.Cart.Total",
+      "to": "go:shop-go/cart",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/cart.Cart.Total",
+      "to": "go:shop-go/cart.Cart",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/cart.Cart.Total",
+      "to": "go:shop-go/price.LineTotal",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/cart.Cart.Total",
+      "to": "go:shop-go/price.WithTax",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/cmd/shop",
+      "to": "go:shop-go/cart",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/cmd/shop",
+      "to": "go:shop-go/price",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/cmd/shop",
+      "to": "go:shop-go/report",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/cmd/shop.main",
+      "to": "go:shop-go/cart.Cart",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/cmd/shop.main",
+      "to": "go:shop-go/cmd/shop",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/cmd/shop.main",
+      "to": "go:shop-go/price.Item",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/cmd/shop.main",
+      "to": "go:shop-go/report.Render",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price",
+      "to": "go:shop-go/price.ErrNegative",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price",
+      "to": "go:shop-go/price.TaxBasisPoints",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.Currency",
+      "to": "go:shop-go/price",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.Discount",
+      "to": "go:shop-go/price",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.Discount",
+      "to": "go:shop-go/price.FlatOff",
+      "kind": "implements",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.Discount",
+      "to": "go:shop-go/price.TenPercentOff",
+      "kind": "implements",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.Discount.Off",
+      "to": "go:shop-go/price",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.Discount.Off",
+      "to": "go:shop-go/price.FlatOff.Off",
+      "kind": "implements",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.Discount.Off",
+      "to": "go:shop-go/price.TenPercentOff.Off",
+      "kind": "implements",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.ErrNegative",
+      "to": "go:shop-go/price",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.FlatOff",
+      "to": "go:shop-go/price",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.FlatOff",
+      "to": "go:shop-go/price.Discount",
+      "kind": "implements",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.FlatOff",
+      "to": "go:shop-go/price.FlatOff.Off",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.FlatOff.Off",
+      "to": "go:shop-go/price",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.FlatOff.Off",
+      "to": "go:shop-go/price.Discount.Off",
+      "kind": "implements",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.FlatOff.Off",
+      "to": "go:shop-go/price.FlatOff",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.Item",
+      "to": "go:shop-go/price",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.LineTotal",
+      "to": "go:shop-go/price",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.LineTotal",
+      "to": "go:shop-go/price.ErrNegative",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.LineTotal",
+      "to": "go:shop-go/price.Item",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.Priced",
+      "to": "go:shop-go/price",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.Priced",
+      "to": "go:shop-go/price.Item",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.TaxBasisPoints",
+      "to": "go:shop-go/price",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.TenPercentOff",
+      "to": "go:shop-go/price",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.TenPercentOff",
+      "to": "go:shop-go/price.Discount",
+      "kind": "implements",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.TenPercentOff",
+      "to": "go:shop-go/price.TenPercentOff.Off",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.TenPercentOff.Off",
+      "to": "go:shop-go/price",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.TenPercentOff.Off",
+      "to": "go:shop-go/price.Discount.Off",
+      "kind": "implements",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.TenPercentOff.Off",
+      "to": "go:shop-go/price.TenPercentOff",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.WithTax",
+      "to": "go:shop-go/price",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/price.WithTax",
+      "to": "go:shop-go/price.TaxBasisPoints",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/report",
+      "to": "go:shop-go/cart",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/report",
+      "to": "go:shop-go/price",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/report",
+      "to": "go:shop-go/report.Template",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/report.Render",
+      "to": "go:shop-go/cart.Cart",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/report.Render",
+      "to": "go:shop-go/cart.Cart.Total",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/report.Render",
+      "to": "go:shop-go/report",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/report.TaxLabel",
+      "to": "go:shop-go/price.Currency",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/report.TaxLabel",
+      "to": "go:shop-go/price.TaxBasisPoints",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/report.TaxLabel",
+      "to": "go:shop-go/report",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/report.Template",
+      "to": "file:report/template.txt",
+      "kind": "reads-resource",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/report.Template",
+      "to": "go:shop-go/report",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/report_test",
+      "to": "go:shop-go/cart",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/report_test",
+      "to": "go:shop-go/price",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/report_test",
+      "to": "go:shop-go/report",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/report_test.TestMain",
+      "to": "go:shop-go/report_test",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/report_test.TestMain",
+      "to": "go:shop-go/report_test.setup",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/report_test.setup",
+      "to": "go:shop-go/report.Template",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "go:shop-go/report_test.setup",
+      "to": "go:shop-go/report_test",
+      "kind": "requires",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/cart.TestTotal",
+      "to": "go:shop-go/cart",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/cart.TestTotal",
+      "to": "go:shop-go/cart.Cart",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/cart.TestTotal",
+      "to": "go:shop-go/cart.Cart.Total",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/cart.TestTotal",
+      "to": "go:shop-go/price.Item",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/price.TestDiscount",
+      "to": "go:shop-go/price",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/price.TestDiscount",
+      "to": "go:shop-go/price.Discount",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/price.TestDiscount",
+      "to": "go:shop-go/price.Discount.Off",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/price.TestDiscount",
+      "to": "go:shop-go/price.FlatOff",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/price.TestDiscount",
+      "to": "go:shop-go/price.TenPercentOff",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/price.TestLineTotal",
+      "to": "go:shop-go/price",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/price.TestLineTotal",
+      "to": "go:shop-go/price.Item",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/price.TestLineTotal",
+      "to": "go:shop-go/price.LineTotal",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/price.TestTaxBasisPoints",
+      "to": "go:shop-go/price",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/price.TestTaxBasisPoints",
+      "to": "go:shop-go/price.Currency",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/price.TestTaxBasisPoints",
+      "to": "go:shop-go/price.TaxBasisPoints",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/price.TestWithTax",
+      "to": "go:shop-go/price",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/price.TestWithTax",
+      "to": "go:shop-go/price.WithTax",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/report_test.TestReceiptComputed",
+      "to": "*",
+      "kind": "names-at-run-time",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "unresolved"
+    },
+    {
+      "from": "test:go:shop-go/report_test.TestReceiptComputed",
+      "to": "go:shop-go/report",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/report_test.TestReceiptComputed",
+      "to": "go:shop-go/report_test",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/report_test.TestReceiptComputed",
+      "to": "go:shop-go/report_test.TestMain",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/report_test.TestReceiptLiteral",
+      "to": "file:report/testdata/receipt.txt",
+      "kind": "reads-resource",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/report_test.TestReceiptLiteral",
+      "to": "go:shop-go/report",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/report_test.TestReceiptLiteral",
+      "to": "go:shop-go/report_test",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/report_test.TestReceiptLiteral",
+      "to": "go:shop-go/report_test.TestMain",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/report_test.TestRender",
+      "to": "go:shop-go/cart.Cart",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/report_test.TestRender",
+      "to": "go:shop-go/price.Item",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/report_test.TestRender",
+      "to": "go:shop-go/report",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/report_test.TestRender",
+      "to": "go:shop-go/report.Render",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/report_test.TestRender",
+      "to": "go:shop-go/report_test",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/report_test.TestRender",
+      "to": "go:shop-go/report_test.TestMain",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/report_test.TestTemplateEmbed",
+      "to": "go:shop-go/report",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/report_test.TestTemplateEmbed",
+      "to": "go:shop-go/report.Template",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/report_test.TestTemplateEmbed",
+      "to": "go:shop-go/report_test",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    },
+    {
+      "from": "test:go:shop-go/report_test.TestTemplateEmbed",
+      "to": "go:shop-go/report_test.TestMain",
+      "kind": "uses",
+      "on": "body",
+      "source": "analysis",
+      "confidence": "seen"
+    }
+  ],
+  "unresolved": [],
+  "bounds": {
+    "shop-go/cart.test": [
+      "shop-go/cart",
+      "shop-go/cart.test",
+      "shop-go/price"
+    ],
+    "shop-go/price.test": [
+      "shop-go/price",
+      "shop-go/price.test"
+    ],
+    "shop-go/report.test": [
+      "shop-go/cart",
+      "shop-go/price",
+      "shop-go/report",
+      "shop-go/report.test",
+      "shop-go/report_test"
+    ]
+  }
+}

@@ -1,0 +1,452 @@
+(ns murmuration.adapter.go-project
+  "The Go project adapter: what murmuration.run needs to know about a project
+  whose module is go.mod and whose tests run with go test.
+
+  `adapter` is the map of functions murmuration.run calls:
+    :language   :go
+    :settings   the Go part of the settings, with the :aside and :key of
+                murmuration.edn
+    :dirs       the directories the graph covers, relative to root: [\".\"]
+    :prepare    nothing to export: the analyzer loads the whole module
+    :analyze    the analyzer program's JSON graph of one checkout, its
+                interface and body texts hashed into subjects
+    :source?    a .go file outside vendor
+    :unchanged? no Go file is unchanged when its text changed: false
+    :test-name  the test function as a symbol: package.TestName
+    :run-tests  not part of this step yet"
+  (:require [cheshire.core :as json]
+            [clojure.java.io :as io]
+            [clojure.java.shell :as shell]
+            [clojure.string :as str]
+            [malli.core :as m]
+            [murmuration.adapter.git :as git]
+            [murmuration.edges :as edges]
+            [murmuration.subject :as subject]))
+
+(def language :go)
+
+(defn- one-line [t]
+  (-> (or (ex-message t) (str t))
+      (str/replace #"\s+" " ")
+      str/trim))
+
+(defn- setting-vector
+  "A vector of strings from an EDN value: keywords become their name, nil is
+  empty, blank strings are dropped."
+  [v]
+  (vec (keep (fn [x]
+               (let [s (cond (keyword? x) (name x) (string? x) x (some? x) (str x) :else nil)
+                     s (some-> s str/trim)]
+                 (when (seq s) s)))
+             (if (sequential? v) v (if (some? v) [v] [])))))
+
+(defn- settings
+  "Where the source and the tests of the Go module in `root` are. `edn` is
+  the content of murmuration.edn, or nil when there is none. :packages and
+  :go-flags belong to the go test runner (a later step), not to the plan."
+  [_root edn]
+  {:tags (setting-vector (:tags edn))
+   :analyzer (let [a (setting-vector (:analyzer edn))]
+               (if (seq a) a ["murmuration-go"]))
+   :aside (or (:aside edn) [])
+   :key (vec (distinct (map str (or (:key edn) []))))})
+
+(defn- dirs [_settings] ["."])
+
+(defn- prepare [_] {})
+
+(defn- subject-kind [s]
+  (let [k (keyword (or s ""))]
+    (when-not (some #{k} subject/kinds)
+      (throw (ex-info (str "murmuration: the Go analyzer printed an unknown subject kind \"" s "\"") {})))
+    k))
+
+(defn- edge-of [e]
+  (cond-> {:from (:from e) :to (:to e)
+           :kind (keyword (:kind e))
+           :on (keyword (:on e))
+           :source (keyword (:source e))}
+    (:confidence e) (assoc :confidence (keyword (:confidence e)))))
+
+(defn- keyword-keys [m]
+  (when (map? m)
+    (into {} (map (fn [[k v]] [(keyword k) v]) m))))
+
+(defn parse-json
+  "The analyzer's JSON text as the map ->graph takes: the keys of the graph,
+  its subjects and its edges become keywords, while the keys of :bounds
+  (package import paths) stay strings. A text that is not a JSON object
+  answers nil."
+  [text]
+  (let [data (json/parse-string text false)]
+    (when (map? data)
+      (let [kw (keyword-keys data)]
+        (cond-> kw
+          (sequential? (:subjects kw)) (update :subjects (partial mapv keyword-keys))
+          (sequential? (:edges kw)) (update :edges (partial mapv keyword-keys)))))))
+
+(defn ->graph
+  "The neutral graph of the analyzer's JSON, as a map of keyword keys (what
+  parse-json reads; :bounds keeps its string keys). Interface and body texts
+  are hashed into subjects by murmuration.subject; bounds pass through.
+  Throws one clear line when the shape is not a graph, when two subjects
+  share an id, or when a test id names no subject."
+  [data]
+  (when-not (and (map? data)
+                 (int? (:format_version data))
+                 (contains? data :subjects)
+                 (sequential? (:subjects data))
+                 (contains? data :edges)
+                 (sequential? (:edges data)))
+    (throw (ex-info "murmuration: the Go analyzer printed no graph: a graph needs format_version, subjects and edges"
+                    {:keys (when (map? data) (sort (keys data)))})))
+  (let [subjects (mapv (fn [s]
+                         (subject/make
+                          {:id (:id s)
+                           :kind (subject-kind (:kind s))
+                           :lang (str (or (:lang s) "go"))
+                           :module (:module s)
+                           :name (:name s)
+                           :file (:file s)
+                           :interface (or (:interface s) "")
+                           :body (or (:body s) "")}))
+                       (:subjects data))
+        ids (map :id subjects)
+        dups (->> (frequencies ids) (filter #(> (val %) 1)) (map key) sort)
+        _ (when (seq dups)
+            (throw (ex-info (str "murmuration: the Go analyzer printed duplicate subject id "
+                                 (first dups) (when (> (count dups) 1) (str " (and " (dec (count dups)) " more)")))
+                            {:duplicates (vec dups)})))
+        test-ids (mapv str (or (:tests data) []))
+        orphan (->> test-ids (remove (set ids)) sort first)
+        _ (when orphan
+            (throw (ex-info (str "murmuration: the Go analyzer printed test id without a subject: " orphan)
+                            {:test orphan})))
+        g (edges/graph
+           {:lang (str (or (:lang data) "go"))
+            :subjects subjects
+            :edges (mapv edge-of (:edges data))
+            :tests test-ids
+            :unresolved (vec (or (:unresolved data) []))
+            :bounds (:bounds data)
+            :source-tool {:name "murmuration-go"}})]
+    (when-not (edges/valid-graph? g)
+      (throw (ex-info "murmuration: the Go analyzer printed an invalid graph"
+                      {:errors (some->> (m/explain edges/Graph g) (take 3)
+                                        (mapv #(pr-str (select-keys % [:path :in :type :value]))))})))
+    g))
+
+(defn- analyze
+  "Run the analyzer program with -dir and -tags and read its JSON into a
+  graph. A program that is missing, exits non-zero or prints no valid graph is
+  an exception with one clear line: never an empty graph."
+  [{:keys [root settings]}]
+  (let [analyzer (vec (:analyzer settings))
+        cmd (into analyzer ["-dir" (str root) "-tags" (str/join "," (:tags settings))])
+        result (try
+                 (apply shell/sh cmd)
+                 (catch Exception e
+                   (throw (ex-info (str "murmuration: the Go analyzer " (first analyzer)
+                                        " could not be run: " (one-line e))
+                                   {:analyzer analyzer :root (str root)}))))
+        {:keys [exit out err]} result]
+    (when-not (zero? exit)
+      (throw (ex-info (str "murmuration: the Go analyzer failed (exit " exit "): "
+                           (let [e (one-line (if (str/blank? err) out err))]
+                             (if (seq e) e "no output")))
+                      {:analyzer analyzer :exit exit})))
+    (when (str/blank? out)
+      (throw (ex-info "murmuration: the Go analyzer printed no output, so there is no graph"
+                      {:analyzer analyzer})))
+    (let [data (try
+                 (parse-json out)
+                 (catch Exception e
+                   (throw (ex-info (str "murmuration: the Go analyzer printed no valid JSON: " (one-line e))
+                                   {:analyzer analyzer}))))]
+      (try
+        (->graph data)
+        (catch clojure.lang.ExceptionInfo e
+          (throw (ex-info (ex-message e) (merge {:analyzer analyzer} (ex-data e)))))))))
+
+(defn nested-module?
+  "Is `path` (relative to `root`) inside a directory strictly below `root`
+  that holds its own go.mod? Such a file belongs to another module, is not
+  in this module's graph, and must count as an unknown path: everything runs,
+  never a silent empty change."
+  [root path]
+  (let [root-c (.getCanonicalPath (io/file root))
+        start (.getParentFile (.getCanonicalFile (io/file root path)))
+        sep java.io.File/separator]
+    (boolean
+     (loop [^java.io.File d start]
+       (when d
+         (let [c (.getCanonicalPath d)]
+           (cond
+             (or (= c root-c) (not (str/starts-with? c (str root-c sep)))) false
+             (.isFile (io/file d "go.mod")) true
+             :else (recur (.getParentFile d)))))))))
+
+(defn- strip-comment
+  "Drop a // comment from `line`, outside double quotes."
+  [line]
+  (let [sb (StringBuilder.)]
+    (loop [i 0 in-q false]
+      (when (< i (count line))
+        (let [c (.charAt ^String line i)]
+          (if in-q
+            (do (.append sb c)
+                (if (= c \") (recur (inc i) false) (recur (inc i) true)))
+            (cond
+              (and (= c \/) (< (inc i) (count line)) (= \/ (.charAt ^String line (inc i)))) nil
+              (= c \") (do (.append sb c) (recur (inc i) true))
+              :else (do (.append sb c) (recur (inc i) false)))))))
+    (.toString sb)))
+
+(defn- tokens
+  "Whitespace-separated tokens of `s`; a double-quoted token stays one token
+  with its quotes removed."
+  [s]
+  (let [m (re-matcher #"\"([^\"]*)\"|(\S+)" s)]
+    (loop [acc []]
+      (if (.find m)
+        (recur (conj acc (if (.group m 1) (.group m 1) (.group m 2))))
+        acc))))
+
+(defn- lines-of
+  "The non-blank lines of `file` with comments dropped, or nil when absent."
+  [^java.io.File file]
+  (when (and file (.isFile file))
+    (->> (str/split-lines (slurp file))
+         (map strip-comment)
+         (remove str/blank?)
+         vec)))
+
+(defn- replace-targets
+  "The target tokens after => of every replace line of a go.mod or go.work
+  whose target has no version after it (a local directory). Handles the
+  single-line and the grouped `replace ( ... )` form, bare or quoted."
+  [lines]
+  (loop [ls lines in-block? false acc []]
+    (if-let [line (first ls)]
+      (let [ts (vec (tokens line))]
+        (cond
+          in-block?
+          (if (= ")" (first ts))
+            (recur (rest ls) false acc)
+            (let [i (.indexOf ts "=>")]
+              (recur (rest ls) true
+                     (if (and (>= i 0) (= (inc i) (dec (count ts))))
+                       (conj acc (nth ts (inc i)))
+                       acc))))
+
+          (= "replace" (first ts))
+          (let [r (rest ts)]
+            (if (= "(" (first r))
+              (recur (rest ls) true acc)
+              (let [rv (vec r)
+                    i (.indexOf rv "=>")]
+                (recur (rest ls) false
+                       (if (and (>= i 0) (= (inc i) (dec (count rv))))
+                         (conj acc (nth rv (inc i)))
+                         acc)))))
+
+          :else (recur (rest ls) in-block? acc)))
+      acc)))
+
+(defn- use-dirs
+  "The directory tokens of every use directive of a go.work file, single or
+  grouped."
+  [lines]
+  (loop [ls lines in-block? false acc []]
+    (if-let [line (first ls)]
+      (let [ts (vec (tokens line))]
+        (cond
+          in-block?
+          (if (= ")" (first ts))
+            (recur (rest ls) false acc)
+            (recur (rest ls) true (into acc ts)))
+
+          (= "use" (first ts))
+          (let [r (rest ts)]
+            (if (= "(" (first r))
+              (recur (rest ls) true acc)
+              (recur (rest ls) false (into acc r))))
+
+          :else (recur (rest ls) in-block? acc)))
+      acc)))
+
+(defn- local-path?
+  "A replace or use target that names a local directory: rooted or dot-prefixed."
+  [t]
+  (boolean
+   (and (string? t)
+        (or (str/starts-with? t ".") (str/starts-with? t "/") (str/starts-with? t "\\")
+            (re-find #"^[A-Za-z]:[\\/]" t)))))
+
+(defn- under-root? [root-c abs]
+  (let [sep java.io.File/separator]
+    (or (= abs root-c) (str/starts-with? abs (str root-c sep)))))
+
+(defn- outside-target
+  "The first local `target` (resolved against `base`) that lies outside root,
+  else nil."
+  [root-c base targets]
+  (some (fn [t]
+          (when (local-path? t)
+            (let [abs (.getCanonicalPath (io/file (io/file base) t))]
+              (when-not (under-root? root-c abs) t))))
+        targets))
+
+(defn- local-replace-outside
+  "The first `replace ... => <local dir>` target of go.mod under `root` that
+  is a local directory outside `root`, else nil. A versioned replace (a module
+  path on the right) is not a local directory; a quoted target counts like a
+  bare one."
+  [root root-c]
+  (let [f (io/file root "go.mod")]
+    (outside-target root-c root (replace-targets (lines-of f)))))
+
+(defn- go-work-file
+  "The go.work file that applies to `root`, or nil. GOWORK=off means none;
+  GOWORK=<path> names one; otherwise the go command walks up from `root`
+  itself to the file system root and the first go.work found applies."
+  [root env]
+  (let [g (some-> (get env "GOWORK") str str/trim)]
+    (cond
+      (= g "off") nil
+      (str/blank? g) (loop [^java.io.File d (.getCanonicalFile (io/file root))]
+                       (when d
+                         (let [f (io/file d "go.work")]
+                           (if (.isFile f) f (recur (.getParentFile d))))))
+      :else (let [f (io/file g)]
+              (when (.isFile f) f)))))
+
+(defn outside-build?
+  "Why this module's build reaches outside `root`, as {:reason string :because
+  string}, or nil. git/changed-paths sees only paths below root, so a change
+  out there is invisible and everything must run when:
+    - go.mod has a replace whose target is a local directory outside root;
+    - the go.work file that applies (GOWORK, or the nearest one found walking
+      up from root to the file system root) lies outside root; or
+    - that go.work has a use or replace naming a directory outside root.
+  `env` is the environment map; GOWORK=off means no go.work, GOWORK=<path>
+  means that file."
+  ([root] (outside-build? root (System/getenv)))
+  ([root env]
+   (let [root-c (str/replace (.getCanonicalPath (io/file root)) #"/$" "")
+         rep (local-replace-outside root root-c)]
+     (cond
+       rep
+       {:reason (str "go.mod has a replace to a local directory outside the module root: " rep)
+        :because "go.mod"}
+
+       :else
+       (when-let [wf (go-work-file root env)]
+         (let [wf-c (.getCanonicalPath wf)
+               base (.getCanonicalFile (.getParentFile wf))
+               base-c (.getCanonicalPath base)
+               ls (lines-of wf)
+               out (outside-target root-c base (concat (use-dirs ls) (replace-targets ls)))]
+           (cond
+             out
+             {:reason (str "the go.work file " wf-c " names a directory outside the module root: " out)
+              :because "go.work"}
+
+             (not (under-root? root-c base-c))
+             {:reason (str "a go.work file outside the module root applies to this build: " wf-c)
+              :because "go.work"})))))))
+
+(declare source?)
+
+(defn analysed?
+  "Is `path` a Go source file of the module at `root` that the graph covers?
+  A .go file below a nested module (its own go.mod), and a path whose
+  canonical file lies outside `root` (a symbolic link out), is never analysed:
+  it counts as unknown so a change to it runs everything."
+  [root path]
+  (and (source? path)
+       (not (nested-module? root path))
+       (let [root-c (.getCanonicalPath (io/file root))
+             f-c (.getCanonicalPath (io/file root path))
+             sep java.io.File/separator]
+         (or (= f-c root-c)
+             (str/starts-with? f-c (str root-c sep))))))
+
+(defn- source? [path]
+  (boolean
+   (and (string? path)
+        (str/ends-with? path ".go")
+        (not (or (str/starts-with? path "vendor/")
+                 (str/includes? path "/vendor/"))))))
+
+(def ^:private build-files
+  "Files of the module definition and dependency locks the Go build reads itself."
+  #{"go.mod" "go.sum" "go.work" "go.work.sum"})
+
+(def ^:private native-exts
+  "Native build inputs the Go build compiles or links beside the Go source."
+  #{".s" ".S" ".syso" ".c" ".cc" ".cpp" ".cxx" ".h" ".hh" ".hpp"
+    ".m" ".f" ".F" ".for" ".f90" ".swig" ".swigcxx"})
+
+(defn- in-testdata? [path]
+  (boolean (some #(= "testdata" %) (str/split path #"/"))))
+
+(defn build-input?
+  "Is `path` (relative to `root`, or an exported old checkout) a path the Go
+  build reads itself? Such a path is never made known by a file subject: it is
+  unknown, so a change to it runs everything. They are go.mod, go.sum, go.work,
+  go.work.sum, everything below vendor/, every .go file analysed? refuses, and
+  every native source file outside testdata, its extension read from the last
+  dot of the path."
+  [root path]
+  (boolean
+   (and (string? path)
+        (or (contains? build-files (last (str/split path #"/")))
+            (str/starts-with? path "vendor/")
+            (str/includes? path "/vendor/")
+            (and (str/ends-with? path ".go") (not (analysed? root path)))
+            (and (contains? native-exts (let [i (str/last-index-of path ".")]
+                                          (when (and i (pos? i))
+                                            (subs path i))))
+                 (not (in-testdata? path)))))))
+
+(defn- unchanged? [_root _since _settings _path] false)
+
+(defn- package-of [module]
+  (if (str/ends-with? module ".test")
+    (subs module 0 (- (count module) 5))
+    module))
+
+(defn- test-name
+  "A test subject as a symbol whose printed form is package.TestName: the
+  package go test runs and the top-level test function. The package is an
+  import path with slashes, so the symbol carries the whole string as its
+  name (no Clojure namespace split): shop-go/price.TestWithTax."
+  [s]
+  (let [pkg (package-of (str (or (:module s) "")))
+        nm (str (or (:name s) (:module s)))]
+    (symbol nil (if (seq pkg) (str pkg "." nm) nm))))
+
+(defn- run-tests [_names]
+  (throw (ex-info "murmuration: the Go test runner is not part of this step yet" {})))
+
+(def adapter
+  "The Go project adapter murmuration.run calls. :analysed? is a path the
+  graph of revision `root` covers: a .go file outside vendor and outside any
+  nested module (a directory below root with its own go.mod). :build-input?
+  answers [root path] and is true for a path the Go build reads itself, which
+  is never made known by a file subject. :test-parts answers the test subject's
+  package and test name from the subject itself."
+  {:language language
+   :settings settings
+   :dirs dirs
+   :prepare prepare
+   :analyze analyze
+   :source? source?
+   :analysed? (fn [root path] (analysed? root path))
+   :build-input? (fn [root path] (build-input? root path))
+   :outside-build? (fn [root] (outside-build? root))
+   :unchanged? unchanged?
+   :test-name test-name
+   :test-parts (fn [s] [(package-of (str (or (:module s) ""))) (str (:name s))])
+   :run-tests run-tests})
