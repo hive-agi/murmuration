@@ -367,3 +367,168 @@
     (is (not (clj/same-basis? (with "1" 1) (with "2" 1) [:test])))
     (is (not (clj/same-basis? (with "1" 1) (with "1" 2) [:test :build])))
     (is (not (clj/same-basis? "" "{" [:test])))))
+
+(defn- path-files
+  "A project with a library function that takes an options map, the text of a
+  test that passes a path to it, and an unrelated test."
+  [test-text]
+  {"src/a/walk.clj" "(ns a.walk)\n(defn walk [opts] opts)\n"
+   "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+   "test/a/walk_test.clj" test-text
+   "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"})
+
+(defn- uncertain-owners
+  "The owners marked uncertain: every subject with an edge to \"*\"."
+  [g]
+  (set (for [e (:edges g) :when (= "*" (:to e))] (:from e))))
+
+(deftest a-string-that-names-a-path-of-the-project-is-an-uncertain-lookup
+  (testing "a path passed to a function marks the test that passes it uncertain"
+    (let [g (analyze (path-files "(ns a.walk-test (:require [a.walk :as w] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (w/walk {:roots [\"src\"]}))))\n"))]
+      (is (contains? (uncertain-owners g) "clojure:a.walk-test/t"))
+      (is (= #{"test:clojure:a.walk-test"}
+             (selected g "clojure:a.walk/walk")))
+      (is (= #{"test:clojure:a.walk-test" "test:clojure:a.other-test"}
+             (selected g "clojure:a.other/elsewhere"))))))
+
+(deftest a-string-that-names-no-path-is-no-uncertain-lookup
+  (testing "a library call with words that name nothing is not marked"
+    (let [g (analyze (path-files "(ns a.walk-test (:require [a.walk :as w] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (w/walk {:roots [\"not-here\"] :label \"a phrase\"}))))\n"))]
+      (is (not (contains? (uncertain-owners g) "clojure:a.walk-test/t")))
+      (is (= #{"test:clojure:a.walk-test"} (selected g "clojure:a.walk/walk")))
+      (is (= #{"test:clojure:a.other-test"}
+             (selected g "clojure:a.other/elsewhere"))))))
+
+(deftest a-path-word-in-a-comment-docstring-or-ns-form-is-no-uncertain-lookup
+  (testing "a comment, a docstring sentence and an ns form give no mark"
+    (let [g (analyze (path-files "(ns a.walk-test (:require [a.walk :as w] [clojure.test :refer [deftest is testing]]))\n;; \"src\" is where the code lives\n(deftest t (testing \"walks src files\" (is (= 1 (w/walk 1)))))\n"))]
+      (is (not (contains? (uncertain-owners g) "clojure:a.walk-test/t")))
+      (is (= #{"test:clojure:a.other-test"}
+             (selected g "clojure:a.other/elsewhere")))))
+  (testing "a path named in an ns form gives no mark"
+    (let [g (analyze {"src/a/use.clj" "(ns a.use {:roots [\"src\"]})\n(defn f [] 1)\n"
+                      "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                      "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"})]
+      (is (not (contains? (uncertain-owners g) "clojure:a.use"))
+          "the place inside the ns form marks neither the definition nor its module")
+      (is (= #{"test:clojure:a.other-test"}
+             (selected g "clojure:a.other/elsewhere"))))))
+
+(deftest a-change-in-a-directory-named-by-a-string-selects-the-test-that-names-it
+  (testing "end to end through analyze and the selection"
+    (let [files (path-files "(ns a.walk-test (:require [a.walk :as w] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (w/walk {:roots [\"src\"]}))))\n")
+          changed (update files "src/a/walk.clj" #(.replace ^String % "opts" "opts2"))]
+      (is (= #{"test:clojure:a.walk-test"}
+             (edit files changed ["src/a/walk.clj"]))
+          "a change under src/ selects the test that names src, not the unrelated one")
+      (is (= #{"test:clojure:a.walk-test" "test:clojure:a.other-test"}
+             (edit files (update files "src/a/other.clj" #(.replace ^String % "2" "3"))
+                   ["src/a/other.clj"]))))))
+
+(deftest a-relative-root-finds-its-own-directories
+  (testing "the predicate built from a relative root: the command line passes root \".\""
+    (let [p (clj/path-predicate ".")]
+      (is (true? (p "src")) "an existing directory under the relative root")
+      (is (true? (p ".")) "the root itself")
+      (is (false? (p "..")) "a path that leaves the root")
+      (is (false? (p "")) "an empty string"))))
+
+(deftest a-semicolon-inside-a-string-does-not-hide-a-path-on-the-same-line
+  (testing "(f \"a;b\" \"src\"): the string after a semicolon in a string is still a place"
+    (let [places (clj/named-paths #(= % "src") "src/a/use.clj"
+                                  "(ns a.use)\n(defn f [] (g \"a;b\" \"src\"))\n" [])]
+      (is (= 1 (count places)))
+      (is (= 2 (:row (first places))))))
+  (testing "a whole-line comment gives none"
+    (is (empty? (clj/named-paths #(= % "src") "src/a/use.clj"
+                                 "(ns a.use)\n   ;; \"src\" is the code\n(defn f [] 1)\n" []))))
+  (testing "a place in a file marks its owner uncertain"
+    (let [g (analyze {"src/a/walk.clj" "(ns a.walk)\n(defn walk [opts] opts)\n"
+                      "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                      "test/a/walk_test.clj" "(ns a.walk-test (:require [a.walk :as w] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (w/walk [\"a;b\" \"src\"]))))\n"
+                      "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"})]
+      (is (contains? (uncertain-owners g) "clojure:a.walk-test/t"))
+      (is (= #{"test:clojure:a.walk-test" "test:clojure:a.other-test"}
+             (selected g "clojure:a.other/elsewhere"))))))
+
+(deftest a-path-with-a-space-or-punctuation-inside-is-one-candidate
+  (testing "the text between two consecutive quotes is one candidate, not one word"
+    (let [places (clj/named-paths #(= % "test/fixtures/sample data.edn") "src/a/use.clj"
+                                  "(ns a.use)\n(defn f [] (load-it \"test/fixtures/sample data.edn\"))\n" [])]
+      (is (= [{:filename "src/a/use.clj" :row 2 :col 22}] places))))
+  (testing "a file with a space in its name marks its owner uncertain"
+    (let [g (analyze {"src/a/walk.clj" "(ns a.walk)\n(defn walk [opts] opts)\n"
+                      "src/a/sample data.edn" "{}\n"
+                      "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                      "test/a/walk_test.clj" "(ns a.walk-test (:require [a.walk :as w] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (w/walk \"src/a/sample data.edn\"))))\n"
+                      "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"})]
+      (is (contains? (uncertain-owners g) "clojure:a.walk-test/t"))
+      (is (= #{"test:clojure:a.walk-test" "test:clojure:a.other-test"}
+             (selected g "clojure:a.other/elsewhere"))))))
+
+(deftest a-file-named-relative-to-a-source-directory-counts
+  (testing "the predicate also takes the source dirs: a file below one counts, a directory does not"
+    (let [p (clj/path-predicate "." ["src"] ["test"])]
+      (is (true? (p "murmuration/adapter/clojure.clj")) "a file below src/")
+      (is (true? (p "murmuration/adapter_test.clj")) "a file below test/")
+      (is (false? (p "murmuration/adapter/not_a_file.clj")) "a name that exists nowhere")
+      (is (false? (p "murmuration")) "a directory counts only relative to the root")
+      (is (true? (p "src/murmuration")) "a directory relative to the root")
+      (is (true? (p ".")) "the root itself")))
+  (testing "end to end: a test naming a file below a source dir is uncertain"
+    (let [g (analyze {"src/a/walk.clj" "(ns a.walk)\n(defn walk [opts] opts)\n"
+                      "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                      "test/a/walk_test.clj" "(ns a.walk-test (:require [a.walk :as w] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (w/walk \"a/walk.clj\"))))\n"
+                      "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"})]
+      (is (contains? (uncertain-owners g) "clojure:a.walk-test/t"))
+      (is (= #{"test:clojure:a.walk-test" "test:clojure:a.other-test"}
+             (selected g "clojure:a.other/elsewhere"))))))
+
+(deftest ordinary-words-that-happen-to-be-paths-are-not-candidates
+  (testing "a string handed to =, not= or a clojure.string function is no place"
+    (let [p #(= % "test")
+          no-place (fn [line] (clj/named-paths p "src/a/use.clj" (str "(ns a.use)\n" line) []))]
+      (is (empty? (no-place "(defn f [x] (= \"test\" x))\n")))
+      (is (empty? (no-place "(defn f [x] (not= \"test\" x))\n")))
+      (is (empty? (no-place "(defn f [xs] (str/join \"test\" xs))\n")))
+      (is (empty? (no-place "(defn f [xs] (string/join \"test\" xs))\n")))
+      (is (seq (no-place "(defn f [xs] (clojure.string/upper-case \"test\"))\n"))
+          "a clojure.string function that returns its text does not exempt")))
+  (testing "a dot handed to str or format is no place"
+    (let [p #(= % ".")
+          no-place (fn [line] (clj/named-paths p "src/a/use.clj" (str "(ns a.use)\n" line) []))]
+      (is (empty? (no-place "(defn f [a b] (str a \".\" b))\n")))
+      (is (empty? (no-place "(defn f [a] (format \"%s.\" a))\n")))))
+  (testing "a path in a call that is none of those still counts"
+    (is (seq (clj/named-paths #(= % "src") "src/a/use.clj"
+                              "(ns a.use)\n(defn f [] (g \"src\"))\n" []))))
+  (testing "a head is read from tokens outside string literals"
+    (is (seq (clj/named-paths #(= % "src") "src/a/use.clj"
+                              "(ns a.use)\n(defn f [] (f \"(=\" \"src\"))\n" []))))
+  (testing "with no open parenthesis on the line a candidate still counts"
+    (is (seq (clj/named-paths #(= % "src") "src/a/use.clj"
+                              "(ns a.use)\n(def opts \"src\")\n" []))))
+  (testing "an equality check on a real path is no place, so it does not mark its owner"
+    (let [g (analyze {"src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                      "test/a/eq_test.clj" "(ns a.eq-test (:require [clojure.test :refer [deftest is]]))\n(deftest t (is (= \"test\" (System/getProperty \"user.dir\"))))\n"
+                      "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"})]
+      (is (not (contains? (uncertain-owners g) "clojure:a.eq-test/t")))
+      (is (= #{"test:clojure:a.other-test"}
+             (selected g "clojure:a.other/elsewhere"))))))
+
+(deftest a-path-is-seen-when-it-is-not-surely-an-ordinary-word
+  (let [places (fn [line] (clj/named-paths #(= % "src") "src/a/use.clj"
+                                           (str "(ns a.use)\n" line) []))]
+    (testing "a line on which a multi-line string ends"
+      (is (seq (places "   end of the text\" (scan \"src\"))\n"))))
+    (testing "a nested form before the candidate"
+      (is (seq (places "(scan (= a b) \"src\")\n")))
+      (is (seq (places "(scan (str/trim x) \"src\")\n"))))
+    (testing "a clojure.string function that returns its text"
+      (is (seq (places "(scan (str/replace \"src\" x y))\n"))))
+    (testing "a candidate inside another form, not a direct argument"
+      (is (seq (places "(scan (str/join \"/\" [\"src\" \"a\"]))\n"))))
+    (testing "an escaped quote earlier on the line"
+      (is (seq (places "(scan \"a\\\"b\" \"src\")\n"))))
+    (testing "a quote character literal earlier on the line"
+      (is (seq (places "(scan \\\" \"src\")\n"))))))
