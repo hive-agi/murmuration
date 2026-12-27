@@ -536,6 +536,72 @@ func TestRuleBuildTags(t *testing.T) {
 	}
 }
 
+func TestRuleDirectoryWalkAndSourceParsing(t *testing.T) {
+	// a directory walk reads what it finds, and a test that parses Go source
+	// reads files no name in the test bounds: both are uncertain lookups, so
+	// the test always runs
+	walker := func(dir string) {
+		write(t, dir, "report/walk_test.go", `package report_test
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestWalkTestdata(t *testing.T) {
+	n := 0
+	err := filepath.Walk("testdata", func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			n++
+		}
+		return nil
+	})
+	if err != nil || n == 0 {
+		t.Fatalf("walk: %v, %d files", err, n)
+	}
+}
+`)
+	}
+	dir := copyFixture(t)
+	walker(dir)
+	g := mustAnalyze(t, dir)
+	if !hasEdge(g, "test:go:shop-go/report_test.TestWalkTestdata", "*", "names-at-run-time") {
+		t.Errorf("TestWalkTestdata is not an uncertain lookup")
+	}
+
+	parser := func(dir string) {
+		write(t, dir, "cart/parse_test.go", `package cart
+
+import (
+	"go/parser"
+	"go/token"
+	"testing"
+)
+
+func TestParseSource(t *testing.T) {
+	if _, err := parser.ParseFile(token.NewFileSet(), "cart.go", nil, 0); err != nil {
+		t.Fatal(err)
+	}
+}
+`)
+	}
+	dir = copyFixture(t)
+	parser(dir)
+	g = mustAnalyze(t, dir)
+	if !hasEdge(g, "test:go:shop-go/cart.TestParseSource", "*", "names-at-run-time") {
+		t.Errorf("TestParseSource is not an uncertain lookup")
+	}
+	got, _ := reachRawAfterEditIn(t, parser, "price/price.go",
+		"const TaxBasisPoints = 1100", "const TaxBasisPoints = 1200")
+	if !got["test:go:shop-go/cart.TestParseSource"] {
+		t.Errorf("a change of the tax did not select TestParseSource: %v", keys(got))
+	}
+}
+
 func TestGraphHasSubjectsCallsAndTests(t *testing.T) {
 	dir := copyFixture(t)
 	g := mustAnalyze(t, dir)
