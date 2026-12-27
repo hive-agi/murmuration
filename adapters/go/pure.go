@@ -59,12 +59,17 @@ func (a *analyzer) pureExpr(info *types.Info, e ast.Expr) bool {
 	case *ast.Ident:
 		return true
 	case *ast.SelectorExpr:
-		// a package-qualified name is pure; a field selector is pure only on
-		// a pure non-pointer operand (a pointer field read may dereference)
+		// a package-qualified name is pure; a field selector is pure only
+		// when it dereferences nothing: a field reached through a pointer
+		// (including a promoted field of an embedded pointer) can panic at
+		// start-up (T4)
 		if ident, ok := unparen(x.X).(*ast.Ident); ok {
 			if _, isPkg := info.Uses[ident].(*types.PkgName); isPkg {
 				return true
 			}
+		}
+		if sel, ok := info.Selections[x]; ok && sel.Indirect() {
+			return false
 		}
 		if !a.pureExpr(info, x.X) {
 			return false
@@ -77,8 +82,13 @@ func (a *analyzer) pureExpr(info *types.Info, e ast.Expr) bool {
 		return !isPtr
 	case *ast.CompositeLit:
 		// a map literal's keys are expressions; a struct literal's keys are
-		// field names
-		_, isMap := a.typeOf(info, x).Underlying().(*types.Map)
+		// field names. A map key is pure only when its type is comparable
+		// and holds no interface anywhere: an interface key can hold a
+		// non-comparable dynamic value and panic at start-up (T4)
+		mt, isMap := a.typeOf(info, x).Underlying().(*types.Map)
+		if isMap && !a.pureMapKeyType(mt.Key()) {
+			return false
+		}
 		for _, elt := range x.Elts {
 			if kv, ok := elt.(*ast.KeyValueExpr); ok {
 				if isMap && !a.pureExpr(info, kv.Key) {
@@ -124,4 +134,74 @@ func (a *analyzer) typeOf(info *types.Info, e ast.Expr) types.Type {
 		return tv.Type
 	}
 	return types.Typ[types.Invalid]
+}
+
+// pureMapKeyType answers whether a map key type is safe at start-up: it is
+// comparable and holds no interface anywhere (T4). An interface inside the key
+// can hold a non-comparable dynamic value and panic when two keys compare.
+func (a *analyzer) pureMapKeyType(t types.Type) bool {
+	return types.Comparable(t) && !holdsInterface(t, map[types.Type]bool{})
+}
+
+// holdsInterface answers whether t is an interface or holds one anywhere: an
+// element, a field, a map key or value, a type argument, a parameter, a result.
+func holdsInterface(t types.Type, seen map[types.Type]bool) bool {
+	t = types.Unalias(t)
+	if t == nil {
+		return true
+	}
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+	switch x := t.(type) {
+	case *types.Interface:
+		return true
+	case *types.TypeParam:
+		return true
+	case *types.Named:
+		for i := 0; i < x.TypeArgs().Len(); i++ {
+			if holdsInterface(x.TypeArgs().At(i), seen) {
+				return true
+			}
+		}
+		return holdsInterface(x.Underlying(), seen)
+	case *types.Pointer:
+		return holdsInterface(x.Elem(), seen)
+	case *types.Slice:
+		return holdsInterface(x.Elem(), seen)
+	case *types.Array:
+		return holdsInterface(x.Elem(), seen)
+	case *types.Map:
+		return holdsInterface(x.Key(), seen) || holdsInterface(x.Elem(), seen)
+	case *types.Chan:
+		return holdsInterface(x.Elem(), seen)
+	case *types.Struct:
+		for i := 0; i < x.NumFields(); i++ {
+			if holdsInterface(x.Field(i).Type(), seen) {
+				return true
+			}
+		}
+		return false
+	case *types.Tuple:
+		for i := 0; i < x.Len(); i++ {
+			if holdsInterface(x.At(i).Type(), seen) {
+				return true
+			}
+		}
+		return false
+	case *types.Signature:
+		for i := 0; i < x.Params().Len(); i++ {
+			if holdsInterface(x.Params().At(i).Type(), seen) {
+				return true
+			}
+		}
+		for i := 0; i < x.Results().Len(); i++ {
+			if holdsInterface(x.Results().At(i).Type(), seen) {
+				return true
+			}
+		}
+		return false
+	}
+	return false
 }
