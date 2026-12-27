@@ -1,6 +1,7 @@
 (ns murmuration.adapter.selection
   "What the test runner adapters share: the environment gates, the state
-  before a run, the decision what runs, the one line, and the record.
+  before a run, the decision what runs, the one line, the classpath, a digest
+  and the record.
 
   An adapter supplies the namespaces its runner would run and whether the
   user named tests or narrowed the run. selection reads the recorded
@@ -41,6 +42,13 @@
       (if (and (pos? n) (= \space (.charAt sb (dec n))))
         (.substring sb 0 (dec n))
         (.toString sb)))))
+
+(defn digest
+  "A sha-256 of `value`, as 64 lowercase hex characters."
+  [value]
+  (let [d (java.security.MessageDigest/getInstance "SHA-256")
+        bs (.digest d (.getBytes (pr-str value) "UTF-8"))]
+    (apply str (map #(format "%02x" (bit-and % 0xff)) bs))))
 
 (defn classpath-entries
   "The entries of the running JVM's classpath, in order."
