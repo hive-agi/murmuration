@@ -883,6 +883,62 @@ func TestStringer(t *testing.T) {
 	}
 }
 
+// TestRuleOneTestBinary: the packages x and x_test run in one binary, so
+// TestMain, init() and package variables of either reach every test of both.
+func TestRuleOneTestBinary(t *testing.T) {
+	setup := func(dir string) {
+		write(t, dir, "report/inner_test.go", `package report
+
+import (
+	"testing"
+
+	"shop-go/cart"
+	"shop-go/price"
+)
+
+func TestInnerRender(t *testing.T) {
+	c := cart.Cart{Items: []price.Item{{Name: "tea", Cents: 100, Quantity: 2}}}
+	if Render(c) == "" {
+		t.Fatal("empty render")
+	}
+}
+`)
+		write(t, dir, "report/share_test.go", `package report_test
+
+import "testing"
+
+// sharedLabel is a package variable of the external test package.
+var sharedLabel = "shop"
+
+func TestSharedLabel(t *testing.T) {
+	if sharedLabel == "" {
+		t.Fatal("empty label")
+	}
+}
+`)
+	}
+	dir := copyFixture(t)
+	setup(dir)
+	g := mustAnalyze(t, dir)
+	// TestMain is in report_test; the in-package test of report runs in the
+	// same binary and depends on it
+	if !testReaches(g, "test:go:shop-go/report.TestInnerRender", "go:shop-go/report_test.TestMain") {
+		t.Errorf("TestInnerRender does not reach report_test.TestMain")
+	}
+	if !testReaches(g, "test:go:shop-go/report.TestInnerRender", "go:shop-go/report_test") {
+		t.Errorf("TestInnerRender does not depend on the external test package")
+	}
+	// a change of a package variable of report_test moves the in-package test
+	got := reachAfterEditIn(t, setup, "report/share_test.go", `var sharedLabel = "shop"`, `var sharedLabel = "store"`)
+	if !got["test:go:shop-go/report.TestInnerRender"] {
+		t.Errorf("a change of sharedLabel selects %v", keys(got))
+	}
+	got = reachAfterEditIn(t, setup, "report/report_test.go", "os.Exit(m.Run())", "os.Exit(m.Run() + 0)")
+	if !got["test:go:shop-go/report.TestInnerRender"] {
+		t.Errorf("a change of TestMain selects %v", keys(got))
+	}
+}
+
 func TestGraphHasSubjectsCallsAndTests(t *testing.T) {
 	dir := copyFixture(t)
 	g := mustAnalyze(t, dir)

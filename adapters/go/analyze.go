@@ -207,6 +207,7 @@ func analyze(dir string, tags []string) (*Graph, error) {
 	a.externalInterfaceEdges()
 	a.packageEdges()
 	a.testMainEdges()
+	a.testBinaryEdges()
 	a.fileReadEdges(paths)
 	a.embedEdges(paths)
 	a.uncertainEdges(paths)
