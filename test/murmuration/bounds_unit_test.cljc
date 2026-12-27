@@ -78,3 +78,33 @@
       (is (= #{"t1-test"} (selected g change ["t1-test"]))))
     (testing "why follows the same rule"
       (is (= ["t1-test" "h" "lib"] (graph/why g change "t1-test"))))))
+
+(deftest why-follows-the-bound
+  (let [gr (edges/graph
+            {:lang "x"
+             :subjects [(mk "app" :definition "m3")
+                        (mk "lib" :definition "m1")
+                        (mk "t1-test" :test "t1")]
+             :tests ["t1-test"]
+             :edges [(edges/edge "t1-test" "app" :uses :body)
+                     (edges/edge "app" "lib" :uses :body)]
+             :bounds {"t1" ["t1" "m1"]}})
+        change {:rev 1 :deltas [(d-body "lib")]}]
+    (testing "unbounded why explains by the shortest path"
+      (is (= ["t1-test" "app" "lib"]
+             (graph/why (dissoc gr :bounds) change "t1-test"))))
+    (testing "bounded why does not explain by a path outside the bound"
+      (is (nil? (graph/why gr change "t1-test"))))
+    (testing "bounded why still explains a path inside the bound"
+      (let [gr2 (edges/graph
+                 {:lang "x"
+                  :subjects (concat (:subjects gr)
+                                    [(mk "mid" :definition "m2")])
+                  :tests ["t1-test"]
+                  :edges (conj (vec (:edges gr))
+                               (edges/edge "t1-test" "mid" :uses :body)
+                               (edges/edge "mid" "lib" :uses :body))
+                  :bounds {"t1" ["t1" "m2" "m1"]}})]
+        (is (= ["t1-test" "mid" "lib"] (graph/why gr2 change "t1-test")))))
+    (testing "a test id that no graph describes has no why"
+      (is (nil? (graph/why gr change "other-test"))))))
