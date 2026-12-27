@@ -2,10 +2,14 @@ package main
 
 import (
 	"go/ast"
+	"go/token"
+	"go/types"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"golang.org/x/tools/go/packages"
 )
 
 // stringPathEdges: a string literal that names an existing file or directory of
@@ -29,7 +33,7 @@ func (a *analyzer) stringPathEdges(paths []string) {
 		p := a.pkgs[path]
 		for _, f := range p.Syntax {
 			rel := a.rel(a.fset.Position(f.Pos()).Filename)
-			skip := skippedLiterals(f)
+			skip := a.skippedLiterals(p, f)
 			ast.Inspect(f, func(n ast.Node) bool {
 				lit, ok := n.(*ast.BasicLit)
 				if !ok || lit.Kind.String() != "STRING" || skip[lit] {
@@ -77,26 +81,84 @@ func (a *analyzer) existingPath(dir, s string) (string, bool) {
 	return "", false
 }
 
-// skippedLiterals are the string literals that name no file: import paths and
-// struct tags.
-func skippedLiterals(f *ast.File) map[*ast.BasicLit]bool {
+// nonPathPackages are the packages whose functions take a pattern, a separator
+// or a message, not a path: a literal handed to one of them is not a path
+// string.
+var nonPathPackages = map[string]bool{
+	"strings": true,
+	"bytes":   true,
+	"strconv": true,
+	"unicode": true,
+	"regexp":  true,
+	"errors":  true,
+	"fmt":     true,
+}
+
+// skippedLiterals are the string literals that name no file: import paths,
+// struct tags, a direct argument of a function or method of the string
+// packages (fmt.Errorf included), and an operand of a comparison or of a case
+// clause.
+func (a *analyzer) skippedLiterals(p *packages.Package, f *ast.File) map[*ast.BasicLit]bool {
 	skip := map[*ast.BasicLit]bool{}
 	for _, imp := range f.Imports {
 		if imp.Path != nil {
 			skip[imp.Path] = true
 		}
 	}
-	ast.Inspect(f, func(n ast.Node) bool {
-		st, ok := n.(*ast.StructType)
-		if !ok || st.Fields == nil {
-			return true
+	mark := func(e ast.Expr) {
+		if lit, ok := e.(*ast.BasicLit); ok {
+			skip[lit] = true
 		}
-		for _, field := range st.Fields.List {
-			if field.Tag != nil {
-				skip[field.Tag] = true
+	}
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.StructType:
+			if x.Fields != nil {
+				for _, field := range x.Fields.List {
+					if field.Tag != nil {
+						skip[field.Tag] = true
+					}
+				}
+			}
+		case *ast.CallExpr:
+			if !a.nonPathFunc(p, x.Fun) {
+				return true
+			}
+			for _, arg := range x.Args {
+				mark(unparen(arg))
+			}
+		case *ast.BinaryExpr:
+			switch x.Op {
+			case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
+				mark(x.X)
+				mark(x.Y)
+			}
+		case *ast.CaseClause:
+			for _, e := range x.List {
+				mark(e)
 			}
 		}
 		return true
 	})
 	return skip
+}
+
+// nonPathFunc: does the expression name a function or a method of one of the
+// string packages?
+func (a *analyzer) nonPathFunc(p *packages.Package, fun ast.Expr) bool {
+	var obj types.Object
+	switch x := unparen(fun).(type) {
+	case *ast.SelectorExpr:
+		obj = p.TypesInfo.Uses[x.Sel]
+	case *ast.Ident:
+		obj = p.TypesInfo.Uses[x]
+	}
+	fn, ok := obj.(*types.Func)
+	if !ok {
+		return false
+	}
+	if fn.Pkg() == nil {
+		return false
+	}
+	return nonPathPackages[fn.Pkg().Path()]
 }

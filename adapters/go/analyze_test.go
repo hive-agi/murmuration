@@ -1204,8 +1204,11 @@ import (
 	"testing"
 )
 
+// rootPath is a path relative to the module root.
+var rootPath = "report/testdata/receipt.txt"
+
 func TestRootPath(t *testing.T) {
-	if "report/testdata/receipt.txt" == "" {
+	if rootPath == "" {
 		t.Fatal("root path")
 	}
 }
@@ -1407,6 +1410,66 @@ func (Sink) Log(v interface{}) {}
 	g := mustAnalyze(t, dir)
 	if !hasEdge(g, "go:shop-go/price.Logger", "go:shop-go/cart.Sink", "implements") {
 		t.Errorf("any and interface{} did not compare equal")
+	}
+}
+
+// TestRuleNonPathLiterals: a string literal that is a direct argument of a
+// function or method of strings, bytes, strconv, unicode, regexp, errors or
+// fmt.Errorf, or an operand of a comparison or of a case clause, is not a path
+// string, so a literal like "." handed to strings.Split stays certain.
+func TestRuleNonPathLiterals(t *testing.T) {
+	setup := func(dir string) {
+		write(t, dir, "cart/split_test.go", `package cart
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+func TestSplitDot(t *testing.T) {
+	parts := strings.Split("a.b", ".")
+	if len(parts) != 2 {
+		t.Fatal("parts")
+	}
+	if "a.b" == "." {
+		t.Fatal("compare")
+	}
+	switch "a.b" {
+	case ".":
+		t.Fatal("case")
+	}
+	if _, err := regexp.Compile("."); err != nil {
+		t.Fatal(err)
+	}
+	_ = fmt.Errorf("bad %s", ".")
+}
+`)
+		// a path held in a variable keeps the rule of R8; in another package,
+		// so that the package of TestSplitDot stays free of it
+		write(t, dir, "report/keep_test.go", `package report_test
+
+import "testing"
+
+// holdPath keeps a path in a variable: it stays a path string.
+var holdPath = "."
+
+func TestHeldPath(t *testing.T) {
+	if holdPath == "" {
+		t.Fatal("path")
+	}
+}
+`)
+	}
+	dir := copyFixture(t)
+	setup(dir)
+	g := mustAnalyze(t, dir)
+	if testReaches(g, "test:go:shop-go/cart.TestSplitDot", "*") {
+		t.Errorf("a literal argument to strings.Split or a comparison operand became a path string")
+	}
+	if !testReaches(g, "test:go:shop-go/report_test.TestHeldPath", "*") {
+		t.Errorf("a path held in a variable lost the path-string rule")
 	}
 }
 
