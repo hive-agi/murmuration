@@ -99,12 +99,84 @@
          :changed changed})
       (finally (delete-tree dir)))))
 
-(defn- explain [{:keys [run skip all? because changed]}]
-  (println (count changed) "changed files," (count run) "test namespaces to run,"
-           (count skip) "skipped")
-  (when all? (println "everything runs:" all? (str/join ", " (distinct because))))
-  (doseq [{:keys [ns why]} run]
-    (println " " ns (if (or all? (nil? why)) "" (str "  <- " (str/join " <- " (rest why)))))))
+(defn- plural
+  "A count with its noun, singular when the count is 1."
+  [n one many]
+  (str n " " (if (= 1 n) one many)))
+
+(defn- split-lang
+  "A subject id as [language rest], or [nil id] when it has no language
+  prefix. A test subject id, \"test:<lang>:<module>\", keeps its \"test:\"
+  marker in the rest."
+  [id]
+  (let [test? (str/starts-with? id "test:")
+        body (if test? (subs id 5) id)
+        i (str/index-of body ":")]
+    (if (and i (> i 0) (not (contains? #{"file" "resource"} (subs body 0 i))))
+      [(subs body 0 i) (str (when test? "test:") (subs body (inc i)))]
+      [nil id])))
+
+(defn- lang-of [id] (first (split-lang id)))
+(defn- short-id [id] (second (split-lang id)))
+
+(defn- ambiguous-ids
+  "The ids whose short form is shared with another id: a subject of another
+  language with the same module and name. They keep their prefix to be told
+  apart."
+  [ids]
+  (let [by-short (group-by short-id ids)]
+    (set (for [[_ same] by-short
+               :when (> (count (distinct same)) 1)
+               id (distinct same)]
+           id))))
+
+(defn- shown-id
+  "How one id of a path reads on the line: without the language prefix unless
+  that makes two subjects the same, and on the first step without the test
+  namespace the line already names. nil when that first step is the test
+  namespace's own module."
+  [ambiguous ns-str test-lang first? id]
+  (if (contains? ambiguous id)
+    id
+    (let [s (short-id id)
+          slash (str/index-of s "/")
+          module (if slash (subs s 0 slash) s)]
+      (if (and first? (= module ns-str) (= (lang-of id) test-lang))
+        (when slash (subs s (inc slash)))
+        s))))
+
+(defn lines
+  "The lines that `explain` prints for a plan: what changed and how many test
+  namespaces run or are skipped, the reason when the whole domain runs, and one
+  line for each test namespace with a shortest path from it to what moved.
+  Names print short in the lines; the ids in the plan keep their language."
+  [{:keys [run skip all? because changed]}]
+  (let [path-ids (vec (for [{:keys [why]} run
+                            :when (not (or all? (nil? why)))
+                            id (rest why)]
+                        id))
+        ambiguous (ambiguous-ids path-ids)]
+    (vec
+     (concat
+      [(str (plural (count changed) "changed file" "changed files") ", "
+            (plural (count run) "test namespace" "test namespaces") " to run, "
+            (count skip) " skipped")]
+      (when all?
+        [(str "everything runs: " all?
+              (when (seq because)
+                (str " " (str/join ", " (distinct because)))))])
+      (for [{:keys [ns why]} run
+            :let [ns-str (str ns)
+                  test-lang (some-> why first lang-of)
+                  path (when-not (or all? (nil? why))
+                         (vec (keep-indexed
+                               (fn [i id] (shown-id ambiguous ns-str test-lang (zero? i) id))
+                               (rest why))))]]
+        (str "  " ns-str
+             (when (seq path) (str " <- " (str/join " <- " path)))))))))
+
+(defn- explain [found]
+  (doseq [line (lines found)] (println line)))
 
 (defn- options [args]
   (loop [[a & more] args acc {:since "HEAD"}]

@@ -53,6 +53,39 @@
         (is (= '[a.other-test] skip))
         (is (nil? all?))))))
 
+(deftest the-plan-reads-short
+  (testing "ids keep their language in the data and lose it in the lines"
+    (let [found (plan-after "." {"src/a/core.clj" "(ns a.core)\n(defn f [x] (+ 1 x))\n"})]
+      (is (= '[{:ns a.core-test
+                :why ["test:clojure:a.core-test" "clojure:a.core-test/t" "clojure:a.core/f"]}]
+             (:run found)))
+      (is (= ["1 changed file, 1 test namespace to run, 1 skipped"
+              "  a.core-test <- t <- a.core/f"]
+             (run/lines found)))))
+  (testing "nothing changed"
+    (is (= ["0 changed files, 0 test namespaces to run, 2 skipped"]
+           (run/lines (plan-after "." {})))))
+  (testing "a change that selects everything names its reason and no path"
+    (let [found (plan-after "." {"data.edn" "{:a 1}"})]
+      (is (= ["1 changed file, 2 test namespaces to run, 0 skipped"
+              "everything runs: change marked affects-all data.edn"
+              "  a.core-test"
+              "  a.other-test"]
+             (run/lines found))))))
+
+(deftest subjects-of-two-languages-stay-apart
+  (let [found {:changed ["a"] :skip [] :all? nil :because []
+               :run [{:ns 'a.core-test
+                      :why ["test:clojure:a.core-test" "clojure:a.core-test/t"
+                            "clojure:shared/thing"]}
+                     {:ns 'a.wire-test
+                      :why ["test:python:a.wire-test" "python:a.wire-test/u"
+                            "python:shared/thing"]}]}]
+    (is (= ["1 changed file, 2 test namespaces to run, 0 skipped"
+            "  a.core-test <- t <- clojure:shared/thing"
+            "  a.wire-test <- u <- python:shared/thing"]
+           (run/lines found)))))
+
 (deftest nothing-changed-runs-nothing
   (is (= [] (:run (plan-after "." {})))))
 
