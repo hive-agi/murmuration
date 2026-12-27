@@ -186,6 +186,21 @@
                    (not-any? #(within? % (start place)) ns-forms))]
     (assoc place :module (symbol word))))
 
+(defn named-paths
+  "Places outside the ns form where a string literal of one word names a path
+  of the project: {:filename :row :col}. A word counts only when the token
+  before it and the token after it are both a double quote."
+  [path? filename text ns-forms]
+  (for [[i line] (map-indexed vector (str/split-lines text))
+        :let [tokens (take-while #(not= ";" (second %)) (line-words line))]
+        [[_ before] [col word] [_ after]] (partition 3 1 (concat [nil] tokens [nil]))
+        :let [place {:filename filename :row (inc i) :col col}]
+        :when (and (= "\"" before)
+                   (= "\"" after)
+                   (try (boolean (path? word)) (catch Exception _ false))
+                   (not-any? #(within? % (start place)) ns-forms))]
+    place))
+
 (defn- named-module-edges
   "Who holds a namespace by its name can reach every definition in it."
   [owner ids-by-ns from {:keys [module] :as place}]
@@ -366,8 +381,11 @@
     :unresolved  file names clj-kondo could not read
     :findings    clj-kondo findings; an unresolved name in one is an uncertain
                  lookup, so its owner is moved by every change
+    :path?       predicate on a string: is it a path of the project? A string
+                 that names one is an uncertain lookup
   A source file that gives no namespace is unresolved too."
-  [{:keys [analysis texts test-file? unresolved findings source-tool]}]
+  [{:keys [analysis texts test-file? unresolved findings source-tool path?]
+    :or {path? (constantly false)}}]
   (let [definitions (filter #(contains? texts (:filename %)) (:var-definitions analysis))
         namespaces (:namespace-definitions analysis)
         modules (set (map :name namespaces))
@@ -436,6 +454,13 @@
               place (named-modules modules filename (texts filename) forms)
               e (named-module-edges owner ids-by-ns (:name (first forms)) place)]
           e)
+        (for [[filename nses] ns-by-file
+              place (named-paths path? filename (texts filename)
+                                 (for [n nses
+                                       f (:namespace-definitions analysis)
+                                       :when (= (:name f) n)]
+                                   f))]
+          (edges/unresolved-edge (owner (assoc place :from (first nses)))))
         (mapcat #(impl-edges owner definition-ids %) (:protocol-impls analysis))
         (mapcat #(class-edges owner definition-ids modules %) (:java-class-usages analysis))))})))
 
@@ -577,6 +602,23 @@
           files)
      (into {} rows)]))
 
+(defn- path-predicate
+  "A predicate on a string: does the string, taken relative to `root`, name an
+  existing file or directory inside `root`? Empty and blank strings are false,
+  as is an absolute path outside the root and a path that leaves it with
+  \"..\". A string that names the root itself (\".\" or \"./\") is true. Never
+  throws."
+  [root]
+  (let [root-path (.toPath (io/file root))]
+    (fn [s]
+      (try
+        (and (string? s)
+             (not (str/blank? s))
+             (let [p (.normalize (.resolve root-path ^String s))]
+               (and (.startsWith p root-path)
+                    (.exists (.toFile p)))))
+        (catch Exception _ false)))))
+
 (defn analyze
   "Analyse the source files under `paths` and `test-paths` of the checkout
   `root`. Returns a graph; file names are relative to `root`, so two checkouts
@@ -617,6 +659,7 @@
                   :test-file? (fn [f] (boolean (some #(str/starts-with? f (str % "/")) test-paths)))
                   :unresolved (for [f findings :when (= :syntax (:type f))] (rel (orig (:filename f))))
                   :findings (map rename findings)
+                  :path? (path-predicate root)
                   :source-tool {:name "clj-kondo"}}))
       (finally
         (delete-tree dir)))))

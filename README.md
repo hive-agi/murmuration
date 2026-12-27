@@ -184,6 +184,10 @@ What static reading cannot settle selects more tests, not fewer:
 | a dependency that calls back into the project | its source is read too |
 | a changed file nothing explains | all tests run |
 
+A string that names a path of the project (such as `"src"`) is an uncertain
+lookup too: a library that reads the project's files by a default path that the
+project never names is not seen.
+
 The selection works on whole test namespaces.
 
 ## How far to trust it
