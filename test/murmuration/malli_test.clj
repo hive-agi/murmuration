@@ -231,3 +231,73 @@
                                    #(str/replace % "(inc x)" "(+ 1 x)")))]
           (is (contains? (selected g new ["src/a/core.clj"])
                          "test:clojure:a.reg-test")))))))
+
+(deftest a-renamed-refer-in-metadata-resolves-to-the-defining-var
+  (let [files (assoc base
+                     "src/a/meta.clj"
+                     "(ns a.meta (:require [a.schema :refer [Item] :rename {Item It}]))\n\n(defn ^{:malli/schema [:=> [:cat It] :int]} h\n  [x]\n  (:x x))\n"
+                     "test/a/meta_test.clj"
+                     "(ns a.meta-test (:require [a.meta :as a] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (a/h {:x 1}))))\n")
+        old (analyze files)
+        new (analyze (update files "src/a/schema.clj"
+                             #(str/replace % "[:x :int]" "[:x :string]")))]
+    (testing "the renamed schema reference reaches a.schema/Item"
+      (is (contains? (selected old new ["src/a/schema.clj"])
+                     "test:clojure:a.meta-test")))))
+
+(deftest a-reader-conditional-branch-that-is-an-expression-is-unreadable
+  (let [files (assoc base
+                     "src/a/reg.cljc"
+                     "(ns a.reg (:require [malli.core :as m] [a.core :as c]))\n\n(defn h [x] (c/g x))\n\n(m/=> h [:=> [:cat #?(:clj (c/make-schema :h) :cljs :string)] :int])\n"
+                     "test/a/reg_test.clj"
+                     "(ns a.reg-test (:require [a.reg :as r] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (r/h {:x 1}))))\n")
+        files (dissoc files "src/a/reg.clj")
+        g (analyze files)
+        h-id "clojure:a.reg/h"]
+    (testing "an expression inside a reader conditional branch is not read statically"
+      (is (some #(and (= h-id (:from %)) (= "*" (:to %))) (:edges g))))
+    (let [new (analyze (update files "src/a/core.clj"
+                               #(str/replace % "(inc x)" "(+ 1 x)")))]
+      (is (contains? (selected g new ["src/a/core.clj"])
+                     "test:clojure:a.reg-test")))))
+
+(deftest an-unknown-target-is-not-attached-to-a-schema-definition
+  (let [files (assoc base
+                     "src/a/miss.clj"
+                     "(ns a.miss\n  (:require [malli.core :as m] [a.schema :as s]))\n\n(m/=> missing-fn [:=> [:cat s/Item] :int])\n")
+        base-item (:interface-hash (subject-of (analyze base) "clojure:a.schema/Item"))
+        g (analyze files)
+        item-id "clojure:a.schema/Item"]
+    (testing "the form is not attached to a.schema/Item: its interface does not move"
+      (is (= base-item (:interface-hash (subject-of g item-id)))))
+    (testing "the m/=> form stays in the module body of a.miss"
+      (let [new (analyze (update files "src/a/miss.clj"
+                                 #(str/replace % "[:cat s/Item]" "[:cat s/Item :int]")))]
+        (is (not= (:body-hash (subject-of g "clojure:a.miss"))
+                  (:body-hash (subject-of new "clojure:a.miss"))))))))
+
+(deftest a-plain-definition-with-its-own-schema-keeps-its-other-references
+  (let [files (assoc base
+                     "src/a/both.clj"
+                     "(ns a.both (:require [a.schema :as s]))\n\n(def ^{:malli/schema :any} Pair [:tuple s/Item s/Item])\n\n(defn ^{:malli/schema [:=> [:cat Pair] :int]} p\n  [x]\n  (count x))\n"
+                     "test/a/both_test.clj"
+                     "(ns a.both-test (:require [a.both :as b] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (b/p [1 2]))))\n")
+        old (analyze files)
+        new (analyze (update files "src/a/schema.clj"
+                             #(str/replace % "[:x :int]" "[:x :string]")))
+        p-hash #(:interface-hash (subject-of % "clojure:a.both/p"))]
+    (is (not= (p-hash old) (p-hash new))
+        "a.both/p's interface reaches a.schema/Item through Pair")))
+
+(deftest every-symbol-in-a-schema-is-accounted-for
+  (let [files (assoc base
+                     "src/a/reg.clj"
+                     "(ns a.reg (:require [malli.core :as m] [a.core :as c] [a.schema :as s]))\n\n(m/=> c/f [:=> [:cat my-pred s/Item] :int])\n")
+        g (analyze files)
+        f-id "clojure:a.core/f"]
+    (testing "a bare symbol the analysis does not resolve leaves the schema unreadable"
+      (is (some #(and (= f-id (:from %)) (= "*" (:to %))) (:edges g))))
+    (let [new (analyze (update files "src/a/schema.clj"
+                               #(str/replace % "[:x :int]" "[:x :string]")))]
+      (is (contains? (selected g new ["src/a/schema.clj"])
+                     "test:clojure:a.core-test")))))

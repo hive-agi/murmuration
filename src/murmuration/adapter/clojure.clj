@@ -360,10 +360,12 @@
                              [id (pr-str (vec (distinct
                                                (map #(cut (lines (:filename %)) (texts (:filename %)) %)
                                                     ds))))]))
-        refs-by-id (merge (definition-refs definitions definition-ids usages-by-file)
-                          (update-vals schema-by-id :refs))
+        refs-by-id (merge-with into
+                               (definition-refs definitions definition-ids usages-by-file)
+                               (update-vals schema-by-id :refs))
         closure-of (fn [refs] (closure-texts refs-by-id def-texts refs))
-        schema-spans-by-file (group-by :filename (filter :known? (:forms malli-schemas)))
+        schema-spans-by-file (group-by :filename (filter (every-pred :known? :readable?)
+                                                         (:forms malli-schemas)))
         unresolved-schema-edges (for [id (keys schema-by-id)
                                       :when (:unreadable? (schema-by-id id))]
                                   (edges/unresolved-edge id))]

@@ -2,12 +2,13 @@
   "Read malli function schemas statically, without malli.
 
   A function schema is the :malli/schema metadata of a definition and every
-  top-level (m/=> var schema) call. A schema written as data (a literal, a
-  symbol, a collection of them, a preserved reader conditional) is read
-  statically. A schema built by an expression, or written with syntax this
-  reader cannot resolve (an auto-resolved ::keyword, an unknown tag), is
-  marked unreadable so the Clojure adapter fails open: the definition it
-  names gets an unresolved edge and is moved by every change.
+  top-level (m/=> var schema) call. A schema is read statically only when
+  everything in it is accounted for: literals, collections of them, and
+  symbols that stand at a reference clj-kondo resolved. Anything else (an
+  expression, a reader conditional, an auto-resolved ::keyword, an unknown
+  tag, an unknown symbol) makes it unreadable and the Clojure adapter fails
+  open: the definition it names gets an unresolved edge and is moved by every
+  change, and the form stays in the module text.
 
   References in a schema are resolved by clj-kondo's var-usages at their
   position, so a name brought in by :refer (with or without :rename) or :use
@@ -26,12 +27,12 @@
   (instance? clojure.lang.ReaderConditional x))
 
 (defn- static-schema?
-  "Is this schema value plain data? A literal, symbol, collection of plain
-  data, or a preserved reader conditional is. Any other list is an
-  expression evaluated at run time."
+  "Is this schema value plain data? A literal, a symbol and a collection of
+  plain data are. A list is an expression evaluated at run time, and a reader
+  conditional can hold one, so neither is."
   [x]
   (cond
-    (reader-cond? x) true
+    (reader-cond? x) false
     (seq? x) false
     (map? x) (every? (fn [[k v]] (and (static-schema? k) (static-schema? v))) x)
     (coll? x) (every? static-schema? x)
@@ -109,11 +110,33 @@
     (coll? x) (mapcat symbols-in x)
     :else nil))
 
+(def ^:private delimiters (set " \t\r\n,()[]{}\";`~@^\\"))
+
+(defn- token-at
+  "The symbol as it is written where a reference stands: s/Item, or It for a
+  name brought in by :rename."
+  [line-offsets ^String text m]
+  (let [i (offset line-offsets text [(or (:name-row m) (:row m)) (or (:name-col m) (:col m))])
+        part? #(not (contains? delimiters (.charAt text (int %))))
+        from (loop [a i] (if (and (pos? a) (part? (dec a))) (recur (dec a)) a))
+        to (loop [b i] (if (and (< b (count text)) (part? b)) (recur (inc b)) b))]
+    (str/replace (subs text from to) #"^(?:#?')+" "")))
+
+(defn- resolved? [u]
+  (and (:to u) (not= :clj-kondo/unknown-namespace (:to u))))
+
+(defn- accounted-for?
+  "Does every symbol of this schema stand for a reference clj-kondo resolved?
+  `tokens` are the symbols as written at those references. One that is not
+  among them could mean anything, so the schema is not readable."
+  [tokens schema]
+  (every? #(contains? tokens (str %)) (symbols-in schema)))
+
 (defn- arrow-forms
   "Every malli.core/=> call, read from the span clj-kondo reports. The target
-  is resolved from the first reference clj-kondo places inside the call (a
-  var-usage or a symbol), so a :refer or :rename'd name resolves to the
-  namespace that defines it."
+  is the first reference inside the call, when it is written as the call's
+  first argument, so a :refer or :rename'd name resolves to the namespace that
+  defines it and an unknown target is never taken from the schema."
   [{:keys [var-usages occurrences-by-file texts offsets-by-file aliases-for defs]}]
   (for [u var-usages
         :when (and (= 'malli.core (:to u)) (= '=> (:name u)))]
@@ -125,14 +148,22 @@
                               (= "=>" (some-> (first form) name))
                               (>= (count form) 3)))
           span (span-usages (get occurrences-by-file fname) u)
-          target-usage (first span)
+          token #(token-at (get offsets-by-file fname) text %)
+          ;; a form the reader rejects still names its target in the text
+          written (if call?
+                    (str (second form))
+                    (second (re-find #"^\(\s*\S+\s+([^\s,;()\[\]{}\"]+)" (or form-text ""))))
+          target-usage (when (and (seq span) (= written (token (first span))))
+                         (first span))
+          tokens (into #{} (comp (filter resolved?) (map token)) span)
           target (or (known-target defs target-usage)
                      (when call? (syntactic-target (:from u) (aliases-for fname)
                                                    (second form) defs)))
           schema (when call? (quote-unwrap (nth form 2)))
           auto-kw? (boolean (and form-text (str/includes? form-text "::")))
           readable? (boolean (and call? (some? schema)
-                                  (static-schema? schema) (not auto-kw?)))
+                                  (static-schema? schema) (not auto-kw?)
+                                  (accounted-for? tokens schema)))
           schema-text (when (and call? (some? schema) (not auto-kw?))
                         (pr-str schema))
           refs (into #{}
@@ -151,21 +182,23 @@
        :readable? readable?
        :refs refs})))
 
-(defn- metadata-schemas [var-definitions occurrences-by-file defs]
+(defn- metadata-schemas
+  "Every definition with :malli/schema metadata. A reference belongs to the
+  schema when it is written like one of the schema's symbols."
+  [var-definitions occurrences-by-file texts offsets-by-file defs]
   (for [d var-definitions
         :let [m (:meta d)]
         :when (and (map? m) (contains? m :malli/schema))
         :let [v (quote-unwrap (:malli/schema m))]
         :when (some? v)]
-    (let [names (set (map (fn [s] (str (name s))) (symbols-in v)))
-          refs (into #{}
-                     (for [u (get occurrences-by-file (:filename d))
-                           :when (and (within? d u)
-                                      (contains? names (str (:name u))))
-                           :let [t (known-target defs u)]
-                           :when t]
-                       t))
-          readable? (static-schema? v)]
+    (let [fname (:filename d)
+          names (set (map str (symbols-in v)))
+          token #(token-at (get offsets-by-file fname) (get texts fname "") %)
+          named (filter #(and (within? d %) (resolved? %) (contains? names (token %)))
+                        (get occurrences-by-file fname))
+          refs (into #{} (keep #(known-target defs %)) named)
+          readable? (and (static-schema? v)
+                         (accounted-for? (set (map token named)) v))]
       {:ns (:ns d)
        :name (symbol (str (:name d)))
        :filename (:filename d)
@@ -220,7 +253,8 @@
                                                                text (conj text)))))
                           :unreadable? (or (:unreadable? cur) (boolean unreadable?))
                           :refs (into (:refs cur) refs)}))))
-        metas (->> (metadata-schemas (:var-definitions analysis) occurrences-by-file definitions)
+        metas (->> (metadata-schemas (:var-definitions analysis) occurrences-by-file
+                                     texts offsets-by-file definitions)
                    (filter #(contains? definitions [(:ns %) (:name %)])))
         by-def1 (reduce (fn [acc m]
                           (add acc [(:ns m) (:name m)] (:schema-text m) (:refs m)
