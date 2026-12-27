@@ -104,6 +104,70 @@
           "a change elsewhere moves the unresolved owner and selects its test, not an unrelated one")
       (is (not (contains? (selected g "clojure:a.quiet/quiet-fn") "test:clojure:a.other-test"))))))
 
+(def ^:private quiet-kondo
+  "A project configuration that silences every linter about an unresolved name."
+  ".clj-kondo/config.edn")
+
+(def ^:private quiet-kondo-text
+  "{:linters {:unresolved-symbol {:level :off}\n            :unresolved-var {:level :off}\n            :unresolved-namespace {:level :off}}}\n")
+
+(deftest an-unresolved-name-is-seen-when-the-project-silences-it
+  (testing "project config sets the unresolved linters off; the owner is still uncertain"
+    (let [g (analyze {"src/a/use.clj" "(ns a.use)\n(defn caller [] (made-by-an-unknown-macro))\n(defn missing [] (a.use/no-such-var))\n(defn foreign [] (no.such.ns/thing))\n"
+                      "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                      "test/a/use_test.clj" "(ns a.use-test (:require [a.use :as u] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (u/caller))))\n"
+                      quiet-kondo quiet-kondo-text})]
+      (is (contains? (selected g "clojure:a.other/elsewhere") "test:clojure:a.use-test")
+          "a change elsewhere still moves the unresolved owner"))))
+
+(deftest each-use-of-an-unresolved-name-is-marked
+  (testing "two functions calling the same unknown macro are both uncertain"
+    (let [g (analyze {"src/a/use.clj" "(ns a.use)\n(defn f1 [] (made-by-an-unknown-macro))\n(defn f2 [] (made-by-an-unknown-macro))\n"
+                      "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                      "test/a/one_test.clj" "(ns a.one-test (:require [a.use :as u] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (u/f1))))\n"
+                      "test/a/two_test.clj" "(ns a.two-test (:require [a.use :as u] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (u/f2))))\n"})]
+      (is (= #{"test:clojure:a.one-test" "test:clojure:a.two-test"}
+             (selected g "clojure:a.other/elsewhere"))))))
+
+(deftest a-file-with-several-namespaces-marks-them-all
+  (testing "a top-level unresolved name in a second namespace still marks the first"
+    (let [g (analyze {"src/a/two.clj" "(ns a.one)\n(defn one [] 1)\n\n(ns a.two)\n(defn two [] 2)\n(unknown-toplevel-call)\n"
+                      "src/a/quiet.clj" "(ns a.quiet)\n(defn quiet-fn [] 3)\n"
+                      "test/a/one_test.clj" "(ns a.one-test (:require [a.one :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (o/one))))\n"
+                      "test/a/two_test.clj" "(ns a.two-test (:require [a.two :as t] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (t/two))))\n"
+                      "test/a/quiet_test.clj" "(ns a.quiet-test (:require [a.quiet :as q] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 3 (q/quiet-fn))))\n"})]
+      (is (= #{"test:clojure:a.one-test" "test:clojure:a.two-test" "test:clojure:a.quiet-test"}
+             (selected g "clojure:a.quiet/quiet-fn"))))))
+
+(deftest an-inline-ignore-is-only-an-uncertain-lookup-when-it-hides-one
+  (testing "a bare ignore on the line before a definition marks that definition, not the whole module"
+    (let [g (analyze {"src/a/quiet.clj" "(ns a.quiet)\n#_:clj-kondo/ignore\n(defn quiet-fn [] 4)\n(defn quiet-two [] 5)\n"
+                      "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                      "test/a/quiet_test.clj" "(ns a.quiet-test (:require [a.quiet :as q] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 4 (q/quiet-fn))))\n"
+                      "test/a/quiet_two_test.clj" "(ns a.quiet-two-test (:require [a.quiet :as q] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 5 (q/quiet-two))))\n"
+                      "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"})]
+      (is (= #{"test:clojure:a.other-test" "test:clojure:a.quiet-test"}
+             (selected g "clojure:a.other/elsewhere"))
+          "the change selects its own test and quiet-fn's test (the mark before it), not quiet-two's"))))
+
+(deftest an-ignore-of-another-linter-is-not-an-uncertain-lookup
+  (testing "#_{:clj-kondo/ignore [:deprecated-var]} hides nothing this adapter reads"
+    (let [g (analyze {"src/a/quiet.clj" "(ns a.quiet)\n#_{:clj-kondo/ignore [:deprecated-var]}\n(defn quiet-fn [] 1)\n"
+                      "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                      "test/a/quiet_test.clj" "(ns a.quiet-test (:require [a.quiet :as q] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (q/quiet-fn))))\n"
+                      "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"})]
+      (is (= #{"test:clojure:a.other-test"} (selected g "clojure:a.other/elsewhere"))))))
+
+(deftest a-list-ignore-of-an-unresolved-linter-marks-the-next-definition
+  (testing "#_{:clj-kondo/ignore [:unresolved-symbol]} on the line before a definition marks it"
+    (let [g (analyze {"src/a/use.clj" "(ns a.use)\n#_{:clj-kondo/ignore [:unresolved-symbol]}\n(defn f2 [] (made-by-an-unknown-macro))\n(defn f3 [] 3)\n"
+                      "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                      "test/a/two_test.clj" "(ns a.two-test (:require [a.use :as u] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (u/f2))))\n"
+                      "test/a/three_test.clj" "(ns a.three-test (:require [a.use :as u] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 3 (u/f3))))\n"
+                      "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"})]
+      (is (= #{"test:clojure:a.two-test" "test:clojure:a.other-test"}
+             (selected g "clojure:a.other/elsewhere"))))))
+
 (def outside-lib
   {"lib/api.clj" "(ns lib.api (:require [lib.inner :as i]))\n(defmacro check [x] `(i/work ~x))\n"
    "lib/inner.clj" "(ns lib.inner (:require [a.core :as c]))\n(defn work [x] (c/lonely))\n"

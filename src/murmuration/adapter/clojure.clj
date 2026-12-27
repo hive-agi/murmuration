@@ -198,9 +198,11 @@
         (edges/implements-edges v target)
         [(edges/edge v target :uses)])
 
-      ;; a var of the project that the analysis has no definition for
+      ;; a var of the project that the analysis has no definition for: an
+      ;; unresolved var, possibly silenced by an inline ignore, so uncertain
       (contains? modules (:to u))
-      [(edges/edge v (module-id (:to u)) :uses)]
+      [(edges/edge v (module-id (:to u)) :uses)
+       (edges/unresolved-edge v)]
 
       ;; an unknown name: every definition that has it
       (= :clj-kondo/unknown-namespace (:to u))
@@ -215,6 +217,54 @@
       (and (core? (:to u)) (contains? open-vars (:name u)))
       [(edges/unresolved-edge v)])))
 
+(defn- hides-unresolved?
+  "Does this inline ignore comment hide an unresolved-name linter? A bare
+  #_:clj-kondo/ignore hides every linter; a {:clj-kondo/ignore [...]} hides
+  only the named ones, and [:deprecated-var] or [:unused-binding] hide none of
+  what this adapter reads."
+  [line]
+  (let [map-form (re-find #"#_\{:clj-kondo/ignore\s+\[([^\]]*)\]\}" line)
+        bare (and (not map-form) (re-find #"#_:clj-kondo/ignore(?![\w-])" line))]
+    (cond
+      map-form (boolean (re-find #":unresolved-(?:symbol|var|namespace)" (second map-form)))
+      bare true
+      :else false)))
+
+(defn- ignore-owner
+  "The owner an inline ignore stands for. A definition whose span holds the
+  ignore is the owner; otherwise the next definition after it on a later line,
+  when the ignore stands on the line before a definition; otherwise the module."
+  [owner definitions nses {:keys [filename row col] :as place}]
+  (let [v (owner (assoc place :from (first nses)))
+        modules (set (map module-id nses))]
+    (cond
+      (not (contains? modules v)) v
+      :else
+      (if-let [d (->> definitions
+                      (filter #(= filename (:filename %)))
+                      (filter #(before-eq? (start (assoc place :row row :col col)) (start %)))
+                      (sort-by start)
+                      first)]
+        (definition-id (:ns d) (:name d))
+        (vec modules)))))
+
+(defn- inline-ignore-edges
+  "A project can silence an unresolved name with an inline ignore comment. No
+  config overrides an inline ignore, so an ignore that hides an unresolved-name
+  linter marks its owner uncertain by the comment itself: selecting more is
+  always safe."
+  [owner definitions ns-by-file texts]
+  (for [[filename text] texts
+        :let [nses (get ns-by-file filename)]
+        :when (seq nses)
+        [i line] (map-indexed vector (str/split-lines text))
+        :when (hides-unresolved? line)
+        :let [col (inc (or (str/index-of line "#_") 0))
+              v (ignore-owner owner definitions nses
+                              {:filename filename :row (inc i) :col col})]
+        t (if (coll? v) v [v])]
+    (edges/unresolved-edge t)))
+
 (def ^:private unresolved-finding-types
   "clj-kondo findings that say a name could not be resolved to a definition."
   #{:unresolved-symbol :unresolved-var :unresolved-namespace})
@@ -223,15 +273,19 @@
   "An unresolved reference is an uncertain lookup: it moves its owner on every
   change. clj-kondo reports these findings only for names it could not
   resolve, so local bindings and syntax-quoted gensyms are not among them.
-  A finding whose file has no namespace is already in :unresolved."
+  A file with several namespaces has no single owner outside its definitions,
+  so every namespace of the file is marked."
   [owner ns-by-file findings]
   (for [f findings
         :when (and (contains? unresolved-finding-types (:type f))
                    (:filename f) (:row f) (:col f))
-        :let [from (ns-by-file (:filename f))]
-        :when from]
-    (edges/unresolved-edge
-     (owner {:filename (:filename f) :row (:row f) :col (:col f) :from from}))))
+        :let [nses (get ns-by-file (:filename f))]
+        :when (seq nses)
+        v (let [v (owner (assoc f :from (first nses)))]
+            (if (contains? (set (map module-id nses)) v)
+              (map module-id nses)
+              [v]))]
+    (edges/unresolved-edge v)))
 
 (defn- impl-edges
   "An implementer and what it implements reach each other. A caller of the
@@ -295,7 +349,8 @@
   (let [definitions (filter #(contains? texts (:filename %)) (:var-definitions analysis))
         namespaces (:namespace-definitions analysis)
         modules (set (map :name namespaces))
-        ns-by-file (into {} (map (juxt :filename :name)) namespaces)
+        ns-by-file (update-vals (group-by :filename namespaces)
+                                (fn [ns] (vec (distinct (map :name ns)))))
         by-id (group-by #(definition-id (:ns %) (:name %)) definitions)
         definition-ids (set (keys by-id))
         ids-by-name (update-vals (group-by (comp str :name) definitions)
@@ -332,6 +387,7 @@
         (mapcat #(usage-edges owner definition-ids ids-by-name modules symbols-by-file %)
                 (:var-usages analysis))
         (unresolved-findings-edges owner ns-by-file findings)
+        (inline-ignore-edges owner definitions ns-by-file texts)
         (mapcat #(symbol-edges owner definition-ids modules %) (:symbols analysis))
         (for [[filename forms] (group-by :filename namespaces)
               place (named-modules modules filename (texts filename) forms)
@@ -375,6 +431,34 @@
                        :java-class-usages true
                        :symbols true}}})
 
+(def ^:private unresolved-linters
+  "Linters that report a name the analysis could not resolve. The adapter reads
+  every unresolved reference as an uncertain lookup, so they are forced on
+  whatever the project configuration says; the project's own lint-as and hooks
+  still apply. Per-namespace config and inline ignores still silence them,
+  and the analysis's own :clj-kondo/unknown-namespace usages cover those."
+  [:unresolved-symbol :unresolved-var :unresolved-namespace])
+
+(defn- force-unresolved [linters]
+  (reduce (fn [m k] (assoc m k {:level :warning :exclude [] :report-duplicates true}))
+          linters unresolved-linters))
+
+(defn- kondo-settings
+  "The analysis settings with the project's config-dir merged in. A project
+  that silences the unresolved linters still gets them reported, and every
+  repeated unresolved name is reported, not only the first in a namespace.
+  The project's :lint-as, hooks and :config-in-ns are kept."
+  [root]
+  (let [cfg-dir (io/file root ".clj-kondo")
+        base (if (.isDirectory cfg-dir)
+               (kondo/resolve-config cfg-dir {})
+               (kondo/resolve-config (io/file (str (io/file root ".murmuration-no-config"))) {}))]
+    (-> base
+        (update :linters force-unresolved)
+        (update :config-in-ns (fn [m] (when m (update-vals m (fn [c] (update c :linters force-unresolved))))))
+        (assoc :output (:output kondo-config))
+        (assoc :repro true))))
+
 (defn analyze
   "Analyse the source files under `paths` and `test-paths` of the checkout
   `root`. Returns a graph; file names are relative to `root`, so two checkouts
@@ -389,7 +473,8 @@
         {:keys [analysis findings]} (kondo/run! {:lint files
                                                  :config-dir (str (io/file root ".clj-kondo"))
                                                  :cache false
-                                                 :config kondo-config})
+                                                 :repro true
+                                                 :config (kondo-settings root)})
         rel (fn [f]
               (if (and outside (str/starts-with? f (str outside "/")))
                 (str "outside:" (relative outside f))
