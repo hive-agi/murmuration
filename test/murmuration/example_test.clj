@@ -23,8 +23,8 @@
                                   "-c" "commit.gpgsign=false" args)]
     (when-not (zero? exit) (throw (ex-info err {:args args})))))
 
-(defn- tests-after
-  "The tests planned once `from` is replaced by `to` in the file at `path`."
+(defn- plan-after
+  "The plan once `from` is replaced by `to` in the file at `path`."
   [path from to]
   (let [root (.toFile (Files/createTempDirectory "murmuration-shop" (make-array FileAttribute 0)))
         files (shop-files)]
@@ -36,7 +36,12 @@
     (git! root "commit" "-q" "-m" "shop")
     (is (str/includes? (files path) from) "the edit applies")
     (spit (io/file root path) (str/replace (files path) from to))
-    (set (map :ns (:run (run/plan {:root root :since "HEAD" :classpath []}))))))
+    (run/plan {:root root :since "HEAD" :classpath []})))
+
+(defn- tests-after
+  "The tests planned once `from` is replaced by `to` in the file at `path`."
+  [path from to]
+  (set (map :ns (:run (plan-after path from to)))))
 
 (def all '#{shop.price-test shop.cart-test shop.shipping-test shop.greeting-test})
 
@@ -51,3 +56,13 @@
            ["deps.edn" "0.20.4" "0.20.3" all]]]
     (testing path
       (is (= expected (tests-after path from to))))))
+
+(deftest the-plan-reads-short
+  (let [found (plan-after "src/shop/price.clj" "110" "120")]
+    (testing "the quoted plan of examples/shop, shortened, the ids still in the data"
+      (is (= ["1 changed file, 2 test namespaces to run, 2 skipped"
+              "  shop.cart-test <- a-cart-adds-its-lines <- shop.cart/total <- shop.price/line-total <- shop.price/with-tax"
+              "  shop.price-test <- a-line-with-tax <- shop.price/line-total <- shop.price/with-tax"]
+             (run/lines found))))
+    (testing "the ids in the data keep their language"
+      (is (= "clojure:shop.price/with-tax" (last (:why (first (:run found)))))))))

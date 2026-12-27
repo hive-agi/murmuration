@@ -26,9 +26,9 @@ clojure -Sdeps "$M" -M:test -m murmuration.run --plan   # what would run, and wh
 ```
 
 ```
-1 changed files, 2 test namespaces to run, 2 skipped
-  shop.cart-test   <- clojure:shop.cart-test/a-cart-adds-its-lines <- clojure:shop.cart/total <- clojure:shop.price/line-total <- clojure:shop.price/with-tax
-  shop.price-test   <- clojure:shop.price-test/a-line-with-tax <- clojure:shop.price/line-total <- clojure:shop.price/with-tax
+1 changed file, 2 test namespaces to run, 2 skipped
+  shop.cart-test <- a-cart-adds-its-lines <- shop.cart/total <- shop.price/line-total <- shop.price/with-tax
+  shop.price-test <- a-line-with-tax <- shop.price/line-total <- shop.price/with-tax
 ```
 
 Read a line from right to left: `with-tax` changed, `line-total` calls it,
