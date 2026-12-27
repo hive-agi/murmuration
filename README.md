@@ -234,29 +234,36 @@ The selection works on whole test namespaces.
 
 ## How far to trust it
 
-Not enough yet to replace the full run in CI. It is being measured on three
-libraries. First question: when a test calls a function, is that test selected
-when the function changes?
+Not enough yet to replace the full run in CI. It is measured on three libraries.
+First question: when a test calls a function, is that test selected when the
+function changes?
 
 | Library | Calls from a test into a function | Test not selected | Test namespaces skipped when one function changes |
 |---|---|---|---|
-| hive-weave | 267 | 1 | 82.8% |
-| hive-dsl | 411 | 0 | 60.2% |
-| hive-test | 900 | 0 | 11.4% |
+| hive-weave | 267 | 1 | 48.5% |
+| hive-dsl | 411 | 0 | 42.4% |
+| hive-test | 900 | 0 | 7.6% |
 
 The 1 is open: a function that only a macro defines, so the analysis does not
-report it. An earlier pass missed 9 in hive-test; both causes are fixed. The
-harder check, breaking every function and looking at which tests fail, is still
-under way.
+report it. An earlier version skipped more (82.8%, 60.2% and 11.4%). It also
+missed tests that read the project's own source files, so strings that name a
+path now count as uncertain, and that costs these points.
+
+The harder check: break every function, run all tests, and look at which ones
+fail. This ran on hive-dsl and hive-test. Four pairs in hive-dsl had a failing
+test that was not selected; each of these tests passes when it runs alone, so
+they are tests that disturb each other and not missed dependencies. Ten more
+breaks made by hand gave 38 failing test namespaces, and all 38 were selected.
+hive-weave has not had this check.
 
 Second question: how much would real commits have skipped? Over the last hundred
 or so commits of each library:
 
 | Library | No settings | With `:aside` | Counting source files only |
 |---|---|---|---|
-| hive-weave | 13.4% | 54.9% | 90.8% |
-| hive-dsl | 10.0% | 33.2% | 78.1% |
-| hive-test | 6.3% | 23.3% | 65.6% |
+| hive-weave | 8.0% | 34.0% | 80.8% |
+| hive-dsl | 5.6% | 18.1% | 30.1% |
+| hive-test | 3.6% | 12.4% | 19.7% |
 
 Without settings most commits select everything, because they also touch
 `VERSION` or `deps.edn`. The middle column puts release and editor files aside.
