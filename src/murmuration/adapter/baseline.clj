@@ -115,17 +115,16 @@
   [^File root ^File dir ignored-only?]
   (let [base (.toPath dir)]
     (if ignored-only?
-      (try
-        (let [rel (str (.relativize (.toPath root) base))
-              rel (if (str/blank? rel) "." rel)
-              out (git-out root "ls-files" "-o" "-i" "--exclude-standard" "-z" "--" rel)
-              paths (remove str/blank? (str/split out #"\u0000"))]
-          (sort (for [p paths
-                      :let [f (io/file root p)]
-                      :when (.isFile f)]
-                  [(str (.relativize (.toPath root) (.toPath f)))
-                   (.length f) (.lastModified f)])))
-        (catch Exception _ []))
+      ;; a git failure is thrown: the caller then runs everything
+      (let [rel (str (.relativize (.toPath root) base))
+            rel (if (str/blank? rel) "." rel)
+            out (git-out root "ls-files" "-o" "-i" "--exclude-standard" "-z" "--" rel)
+            paths (remove str/blank? (str/split out #"\u0000"))]
+        (sort (for [p paths
+                    :let [f (io/file root p)]
+                    :when (.isFile f)]
+                [(str (.relativize (.toPath root) (.toPath f)))
+                 (.length f) (.lastModified f)])))
       (sort
        (for [^File f (file-seq dir)
              :let [rel (str (.relativize base (.toPath f)))]
