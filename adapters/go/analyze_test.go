@@ -505,6 +505,37 @@ func TestRuleTypeErrorMakesThePackageUncertain(t *testing.T) {
 	}
 }
 
+func TestRuleBuildTags(t *testing.T) {
+	// a graph belongs to one tag set: a file behind a tag that is not given
+	// does not exist, and with the tag it does
+	base := copyFixture(t)
+	without := mustAnalyze(t, base)
+	if hasSubject(without, "test:go:shop-go/integration.TestIntegrationTotal") {
+		t.Errorf("a test behind the integration tag exists without the tag")
+	}
+	with := mustAnalyze(t, base, "integration")
+	if !hasSubject(with, "test:go:shop-go/integration.TestIntegrationTotal") {
+		t.Errorf("the integration test is missing with the tag")
+	}
+	// a change of the code it calls selects it only in the tag set that has it
+	if hasSubject(without, "go:shop-go/integration") {
+		t.Errorf("the integration package exists without the tag")
+	}
+	if !hasSubject(with, "go:shop-go/integration") {
+		t.Errorf("the integration package is missing with the tag")
+	}
+	// with the tag the package links cart and price, so a change of price
+	// reaches the integration test: without it, the test does not exist
+	got := selectedTests(with, "go:shop-go/price.WithTax")
+	if !got["test:go:shop-go/integration.TestIntegrationTotal"] {
+		t.Errorf("the integration test does not reach price.WithTax: %v", keys(got))
+	}
+	got = selectedTests(without, "go:shop-go/price.WithTax")
+	if got["test:go:shop-go/integration.TestIntegrationTotal"] {
+		t.Errorf("the integration test was selected without its tag")
+	}
+}
+
 func TestGraphHasSubjectsCallsAndTests(t *testing.T) {
 	dir := copyFixture(t)
 	g := mustAnalyze(t, dir)
