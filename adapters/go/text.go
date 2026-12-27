@@ -28,6 +28,11 @@ func (a *analyzer) text(rel string) string {
 	}
 	b, err := os.ReadFile(filepath.Join(a.root, filepath.FromSlash(rel)))
 	if err != nil {
+		// an unreadable .go file ends the run with an error (S8): an empty
+		// text would silently drop the file's subjects and edges
+		if a.textErr == nil {
+			a.textErr = err
+		}
 		return ""
 	}
 	a.texts[rel] = string(b)

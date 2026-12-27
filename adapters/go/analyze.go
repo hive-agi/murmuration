@@ -99,6 +99,7 @@ type analyzer struct {
 	fileSubjects    map[string]bool
 	subjectIDs      map[string]bool
 	bounds          map[string][]string
+	textErr         error
 }
 
 func (a *analyzer) addSubject(s Subject, rel string, from, to int) {
@@ -224,6 +225,11 @@ func analyze(dir string, tags []string) (*Graph, error) {
 	a.uncertainEdges(paths)
 	a.triggerEdges()
 	a.usesEdges(paths)
+	// an unreadable .go file ends the run with an error (S8): never go on with
+	// an empty text
+	if a.textErr != nil {
+		return nil, a.textErr
+	}
 	return a.graph(), nil
 }
 
