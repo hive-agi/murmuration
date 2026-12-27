@@ -137,9 +137,10 @@ func methodInSet(t *types.Named, name string) *types.Func {
 	return nil
 }
 
-// sigMatch compares two signatures by name and text. A generic type or
-// interface gives type parameters no common spelling, so the name alone is
-// compared then.
+// sigMatch compares two signatures by their shape, without parameter or
+// result names: Save(o Order) and Save(order Order) are the same method. A
+// generic type or interface gives type parameters no common spelling, so the
+// name alone is compared then.
 func (a *analyzer) sigMatch(iface *types.Signature, fn *types.Func, gen bool) bool {
 	if gen {
 		return true
@@ -151,15 +152,11 @@ func (a *analyzer) sigMatch(iface *types.Signature, fn *types.Func, gen bool) bo
 	return a.fullSigText(iface) == a.fullSigText(sig)
 }
 
-// fullSigText is a signature written with full package paths, so two type
-// objects of the same package compare equal.
+// fullSigText is a signature written with full package paths and without
+// parameter or result names, so two type objects of the same package compare
+// equal and differently named parameters still match.
 func (a *analyzer) fullSigText(sig *types.Signature) string {
-	return types.TypeString(sig, func(p *types.Package) string {
-		if p == nil {
-			return ""
-		}
-		return p.Path()
-	})
+	return namelessSigText(sig)
 }
 
 // sortNames is a stable order for diagnostics.

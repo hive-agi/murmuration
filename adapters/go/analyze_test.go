@@ -1308,6 +1308,108 @@ func TestRuleCommentsOutOfPackageText(t *testing.T) {
 	}
 }
 
+// TestRuleSignatureComparisonIgnoresNames: signatures are compared without
+// parameter and result names, so Save(o Order) matches Save(order Order),
+// a named result matches an unnamed one, a func-typed parameter compares by
+// its types and not its inner names, and any matches interface{}.
+func TestRuleSignatureComparisonIgnoresNames(t *testing.T) {
+	setup := func(dir string) {
+		write(t, dir, "price/saver.go", `package price
+
+// Order is one order.
+type Order struct{ Cents int }
+
+// Saver saves an order.
+type Saver interface {
+	Save(o Order) error
+}
+
+// Named is an interface whose result is named and whose parameter is a
+// function type with named parameters.
+type Named interface {
+	Apply(f func(x int) (y int), label string) (out error)
+}
+`)
+		write(t, dir, "cart/saver.go", `package cart
+
+import "shop-go/price"
+
+// Store implements price.Saver with different parameter names.
+type Store struct{}
+
+// Save implements price.Saver.
+func (Store) Save(order price.Order) error { return nil }
+
+// NamedStore implements price.Named with other names and an unnamed result.
+type NamedStore struct{}
+
+// Apply implements price.Named.
+func (NamedStore) Apply(f func(a int) int, text string) error { return nil }
+`)
+		write(t, dir, "cart/saver_test.go", `package cart
+
+import (
+	"testing"
+
+	"shop-go/price"
+)
+
+func TestStoreSaver(t *testing.T) {
+	var s price.Saver = Store{}
+	if s.Save(price.Order{Cents: 1}) != nil {
+		t.Fatal("save")
+	}
+	var n price.Named = NamedStore{}
+	if n.Apply(func(v int) int { return v }, "x") != nil {
+		t.Fatal("apply")
+	}
+}
+`)
+	}
+	dir := copyFixture(t)
+	setup(dir)
+	g := mustAnalyze(t, dir)
+	for _, pair := range [][2]string{
+		{"go:shop-go/price.Saver", "go:shop-go/cart.Store"},
+		{"go:shop-go/price.Saver.Save", "go:shop-go/cart.Store.Save"},
+		{"go:shop-go/price.Named", "go:shop-go/cart.NamedStore"},
+		{"go:shop-go/price.Named.Apply", "go:shop-go/cart.NamedStore.Apply"},
+	} {
+		if !hasEdge(g, pair[0], pair[1], "implements") {
+			t.Errorf("missing implements edge %s -> %s", pair[0], pair[1])
+		}
+	}
+}
+
+// TestRuleAnyIsInterfaceEmpty: any and interface{} write the same type, so a
+// method taking any satisfies an interface method taking interface{} and the
+// other way round.
+func TestRuleAnyIsInterfaceEmpty(t *testing.T) {
+	setup := func(dir string) {
+		write(t, dir, "price/logger.go", `package price
+
+// Logger takes a value.
+type Logger interface {
+	Log(v any)
+}
+`)
+		write(t, dir, "cart/logger.go", `package cart
+
+// Sink takes an opaque value.
+type Sink struct{}
+
+// Log implements price.Logger.
+func (Sink) Log(v interface{}) {}
+`)
+	}
+	dir := copyFixture(t)
+	setup(dir)
+	g := mustAnalyze(t, dir)
+	if !hasEdge(g, "go:shop-go/price.Logger", "go:shop-go/cart.Sink", "implements") {
+		t.Errorf("any and interface{} did not compare equal")
+	}
+}
+
 func TestGraphHasSubjectsCallsAndTests(t *testing.T) {
 	dir := copyFixture(t)
 	g := mustAnalyze(t, dir)
