@@ -34,6 +34,17 @@
       {:interface? (and has-i (not= (:old-interface d) (:new-interface d)))
        :body? (and has-b (not= (:old-body d) (:new-body d)))})))
 
+(defn- edge-index
+  "Incoming ordinary edges by :to (an edge to \"*\" is not indexed: it never
+  carries a move onward). Each entry is [from on]."
+  [edges]
+  (reduce (fn [m e]
+            (if (= "*" (:to e))
+              m
+              (update m (:to e) (fnil conj []) [(:from e) (:on e)])))
+          {}
+          edges))
+
 (defn impact
   "The subjects a change can move over the union of the edges of every graph
   given (old graph and new graph). Returns
@@ -44,7 +55,11 @@
   :from V in the always-moved set (the schema admits only V -> \"*\"
   :names-at-run-time; any other edge to \"*\" handed in is still treated the
   same, never dropped). An :affects-all edge \"*\" -> V makes a move of V
-  select the whole domain. An empty change moves nothing."
+  select the whole domain. An empty change moves nothing.
+
+  The edges are indexed once by :to and the move is carried by a frontier:
+  each subject is expanded at most once as a body move and once as an
+  interface move."
   [graphs change]
   (let [graphs (if (map? graphs) [graphs] graphs)
         union (vec (mapcat :edges graphs))
@@ -53,11 +68,7 @@
                 (:affects-all? change) "change marked affects-all"
                 (some edges/affects-all? graphs) "graph marked affects-all"
                 :else nil)
-        by-to (reduce (fn [m e]
-                        (if (= "*" (:to e))
-                          m
-                          (update m (:to e) (fnil conj []) e)))
-                      {} union)
+        by-to (edge-index union)
         always (set (for [e union
                           :when (and (= "*" (:to e))
                                      (not= "*" (:from e)))]
@@ -82,31 +93,59 @@
       {:ids #{} :affects-all? false :reason nil}
 
       :else
-      (let [start {:affected (into (:affected initial) always)
-                   :iface (into (:iface initial) always)}
-            step (fn [{:keys [affected iface]}]
-                   (let [body-adds (for [x affected
-                                         e (by-to x)
-                                         :when (= :body (:on e))]
-                                     [(:from e) (contains? iface x)])
-                         iface-adds (for [x iface
-                                          e (by-to x)]
-                                      [(:from e) true])
-                         all-adds (concat body-adds iface-adds)
-                         new-iface (into iface
-                                         (keep (fn [[id via-iface?]]
-                                                 (when (and via-iface?
-                                                            (not (contains? iface id)))
-                                                   id))
-                                               all-adds))
-                         new-affected (into affected (map first all-adds))]
-                     (when (or (not= new-affected affected)
-                               (not= new-iface iface))
-                       {:affected new-affected :iface new-iface})))
-            final (loop [state start]
-                    (if-let [next (step state)]
-                      (recur next)
-                      state))
+      (let [affected0 (into (:affected initial) always)
+            iface0 (into (:iface initial) always)
+            queue0 (reduce (fn [q id] (conj q [id (if (contains? iface0 id) :iface :body)]))
+                           []
+                           affected0)
+            final (loop [affected affected0
+                         iface iface0
+                         seen-body #{}
+                         seen-iface #{}
+                         queue (vec queue0)]
+                    (if (empty? queue)
+                      {:affected affected :iface iface}
+                      (let [[x level] (peek queue)
+                            queue (pop queue)
+                            incoming (get by-to x)]
+                        (cond
+                          (and (= :iface level) (not (contains? seen-iface x)))
+                          (let [seen-iface (conj seen-iface x)
+                                [affected iface queue]
+                                (reduce (fn [[aff ifc q] [from _on]]
+                                          (let [new-ifc? (not (contains? ifc from))
+                                                new-aff? (not (contains? aff from))
+                                                ifc' (if new-ifc? (conj ifc from) ifc)
+                                                aff' (if new-aff? (conj aff from) aff)
+                                                q' (cond-> q
+                                                     new-ifc? (conj [from :iface])
+                                                     (and new-aff? (not new-ifc?)) (conj [from :body]))]
+                                            [aff' ifc' q']))
+                                        [affected iface queue]
+                                        incoming)]
+                            (recur affected iface seen-body seen-iface queue))
+
+                          (and (= :body level) (not (contains? seen-body x)))
+                          (let [seen-body (conj seen-body x)
+                                x-iface? (contains? iface x)
+                                [affected iface queue]
+                                (reduce (fn [[aff ifc q] [from on]]
+                                          (if (= :body on)
+                                            (let [new-ifc? (and x-iface? (not (contains? ifc from)))
+                                                  new-aff? (not (contains? aff from))
+                                                  ifc' (if new-ifc? (conj ifc from) ifc)
+                                                  aff' (if new-aff? (conj aff from) aff)
+                                                  q' (cond-> q
+                                                       new-ifc? (conj [from :iface])
+                                                       (and new-aff? (not new-ifc?))
+                                                       (conj [from :body]))]
+                                              [aff' ifc' q'])
+                                            [aff ifc q]))
+                                        [affected iface queue]
+                                        incoming)]
+                            (recur affected iface seen-body seen-iface queue))
+
+                          :else (recur affected iface seen-body seen-iface queue)))))
             displaced (:affected final)]
         (if (some displaced triggers)
           {:ids all-ids :affects-all? true :reason "affects-all trigger moved"}
