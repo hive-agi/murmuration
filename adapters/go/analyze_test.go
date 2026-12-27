@@ -1,0 +1,308 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+const fixture = "../../examples/shop-go"
+
+// copyFixture copies the Go shop into a temporary directory and answers its
+// path, so a test may edit it.
+func copyFixture(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	src, err := filepath.Abs(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		dst := filepath.Join(dir, rel)
+		if info.IsDir() {
+			return os.MkdirAll(dst, 0o755)
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(dst, b, 0o644)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// write puts a file into the fixture copy, making its parent directory.
+func write(t *testing.T, dir, rel, content string) {
+	t.Helper()
+	p := filepath.Join(dir, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// edit replaces one occurrence of from by to in a file of the fixture copy.
+func edit(t *testing.T, dir, rel, from, to string) {
+	t.Helper()
+	p := filepath.Join(dir, filepath.FromSlash(rel))
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	if n := countOf(s, from); n != 1 {
+		t.Fatalf("edit %s: %q occurs %d times, want 1", rel, from, n)
+	}
+	if err := os.WriteFile(p, []byte(replaceOnce(s, from, to)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func countOf(s, sub string) int {
+	n := 0
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			n++
+		}
+	}
+	return n
+}
+
+func replaceOnce(s, from, to string) string {
+	for i := 0; i+len(from) <= len(s); i++ {
+		if s[i:i+len(from)] == from {
+			return s[:i] + to + s[i+len(from):]
+		}
+	}
+	return s
+}
+
+func mustAnalyze(t *testing.T, dir string, tags ...string) *Graph {
+	t.Helper()
+	g, err := analyze(dir, tags)
+	if err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+	if len(g.Unresolved) > 0 {
+		t.Logf("unresolved: %v", g.Unresolved)
+	}
+	return g
+}
+
+// movedIDs is what a change of the given subjects moves, over the edges of
+// one graph: the backward closure of murmuration.graph/impact, with the same
+// two fail-open forms.
+func movedIDs(g *Graph, changed map[string]bool) (map[string]bool, bool) {
+	if len(changed) == 0 {
+		return map[string]bool{}, false
+	}
+	if len(g.Unresolved) > 0 {
+		return allTests(g), true
+	}
+	byTo := map[string][]string{}
+	always := map[string]bool{}
+	triggers := map[string]bool{}
+	for _, e := range g.Edges {
+		switch {
+		case e.From == "*" && e.To == "*":
+		case e.To == "*":
+			always[e.From] = true
+		case e.Kind == "affects-all" && e.From == "*":
+			triggers[e.To] = true
+		default:
+			byTo[e.To] = append(byTo[e.To], e.From)
+		}
+	}
+	moved := map[string]bool{}
+	for id := range changed {
+		moved[id] = true
+	}
+	for id := range always {
+		moved[id] = true
+	}
+	for grew := true; grew; {
+		grew = false
+		for _, id := range keys(moved) {
+			for _, from := range byTo[id] {
+				if !moved[from] {
+					moved[from] = true
+					grew = true
+				}
+			}
+		}
+	}
+	for id := range moved {
+		if triggers[id] {
+			return allTests(g), true
+		}
+	}
+	return moved, false
+}
+
+func allTests(g *Graph) map[string]bool {
+	all := map[string]bool{}
+	for _, t := range g.Tests {
+		all[t] = true
+	}
+	return all
+}
+
+func keys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
+// selectedTests answers the test ids a change of the given subjects selects.
+func selectedTests(g *Graph, changed ...string) map[string]bool {
+	set := map[string]bool{}
+	for _, id := range changed {
+		set[id] = true
+	}
+	moved, _ := movedIDs(g, set)
+	out := map[string]bool{}
+	for _, id := range g.Tests {
+		if moved[id] {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+func subjectByID(t *testing.T, g *Graph, id string) Subject {
+	t.Helper()
+	for _, s := range g.Subjects {
+		if s.ID == id {
+			return s
+		}
+	}
+	t.Fatalf("no subject %q", id)
+	return Subject{}
+}
+
+func hasSubject(g *Graph, id string) bool {
+	for _, s := range g.Subjects {
+		if s.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// changedSubjects compares two graphs by subject text.
+func changedSubjects(baseline, after *Graph) []string {
+	before := map[string]Subject{}
+	for _, s := range baseline.Subjects {
+		before[s.ID] = s
+	}
+	var changed []string
+	for _, s := range after.Subjects {
+		b, ok := before[s.ID]
+		if !ok || b.Interface != s.Interface || b.Body != s.Body {
+			changed = append(changed, s.ID)
+		}
+	}
+	return changed
+}
+
+// reachAfterEdit copies the fixture, applies one edit, analyses it beside the
+// baseline and answers which tests the changed subjects select.
+func reachAfterEdit(t *testing.T, rel, from, to string, tags ...string) map[string]bool {
+	t.Helper()
+	base := copyFixture(t)
+	baseline := mustAnalyze(t, base, tags...)
+	edited := copyFixture(t)
+	edit(t, edited, rel, from, to)
+	after := mustAnalyze(t, edited, tags...)
+	changed := changedSubjects(baseline, after)
+	t.Logf("changed subjects: %v", changed)
+	return selectedTests(after, changed...)
+}
+
+func TestGraphHasSubjectsCallsAndTests(t *testing.T) {
+	dir := copyFixture(t)
+	g := mustAnalyze(t, dir)
+
+	if g.FormatVersion != 1 || g.Lang != "go" {
+		t.Fatalf("format_version=%d lang=%q", g.FormatVersion, g.Lang)
+	}
+	for _, id := range []string{
+		"go:shop-go/price",
+		"go:shop-go/price.LineTotal",
+		"go:shop-go/price.WithTax",
+		"go:shop-go/price.Item",
+		"go:shop-go/price.TaxBasisPoints",
+		"go:shop-go/price.TenPercentOff.Off",
+		"go:shop-go/cart.Cart.Total",
+		"go:shop-go/report.Render",
+		"go:shop-go/cmd/shop",
+		"test:go:shop-go/price.TestLineTotal",
+		"test:go:shop-go/cart.TestTotal",
+		"test:go:shop-go/report_test.TestRender",
+	} {
+		if !hasSubject(g, id) {
+			t.Errorf("missing subject %q", id)
+		}
+	}
+
+	s := subjectByID(t, g, "go:shop-go/price.WithTax")
+	if s.Kind != "definition" || s.Module != "shop-go/price" || s.Name != "WithTax" {
+		t.Errorf("subject %+v", s)
+	}
+	if got := s.Interface; got != "func(cents int) int" {
+		t.Errorf("interface text %q", got)
+	}
+	if got := s.Body; got == "" || countOf(got, "TaxBasisPoints") == 0 {
+		t.Errorf("body text %q", got)
+	}
+
+	wantEdge := true
+	for _, e := range g.Edges {
+		if e.From == "go:shop-go/cart.Cart.Total" && e.To == "go:shop-go/price.LineTotal" && e.Kind == "uses" {
+			wantEdge = false
+		}
+	}
+	if wantEdge {
+		t.Errorf("no uses edge cart.Cart.Total -> price.LineTotal")
+	}
+
+	if len(g.Tests) != 9 {
+		t.Errorf("tests: %v", g.Tests)
+	}
+	// WithTax is called by cart.Total, which report.Render calls: the test of
+	// report_test reaches it too. price.TestLineTotal does not.
+	want := map[string]bool{
+		"test:go:shop-go/price.TestWithTax":      true,
+		"test:go:shop-go/cart.TestTotal":         true,
+		"test:go:shop-go/report_test.TestRender": true,
+	}
+	if got := selectedTests(g, "go:shop-go/price.WithTax"); !sameSet(got, want) {
+		t.Errorf("WithTax selects %v, want %v", keys(got), keys(want))
+	}
+}
+
+func sameSet(a, b map[string]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k := range a {
+		if !b[k] {
+			return false
+		}
+	}
+	return true
+}
