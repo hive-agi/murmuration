@@ -172,11 +172,11 @@
 (deftest a-cyclic-schema-reference-terminates
   (let [files (assoc base
                      "src/a/schema.clj"
-                     "(ns a.schema)\n\n(def A [:or B [:int]])\n\n(def B [:or A [:string]])\n"
+                     "(ns a.schema)\n\n(declare B)\n\n(def A [:or B [:int]])\n\n(def B [:or A [:string]])\n"
                      "src/a/core.clj"
-                     "(ns a.core)\n\n(defn f [x] (:x x))\n"
+                     "(ns a.core)\n\n(defn f [x] (:x x))\n\n(defn g [x] (:x x))\n\n(defn u [x] (inc x))\n"
                      "src/a/reg.clj"
-                     "(ns a.reg\n  (:require [malli.core :as m] [a.core :as c] [a.schema :as s]))\n\n(m/=> c/f [:=> [:cat s/A] :int])\n")
+                     "(ns a.reg\n  (:require [malli.core :as m] [a.core :as c] [a.schema :as s]))\n\n(defn h [x] (:x x))\n\n(m/=> c/f [:=> [:cat s/A] :int])\n")
         old (analyze files)
         new (analyze (update files "src/a/schema.clj"
                              #(str/replace % "[:string]" "[:keyword]")))]
