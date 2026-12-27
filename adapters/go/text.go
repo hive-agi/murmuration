@@ -201,16 +201,32 @@ func outside(text string, spans []span) string {
 	return cleanText(b.String())
 }
 
-// cleanText drops blank lines and trailing space, so whitespace around a span
-// does not move the package. Comments are already blanked out of the text by
-// stripComments, which knows a raw string from a comment.
+// bareKeywordLines are the lines a removed declaration leaves behind: the
+// keyword of a type, var or const declaration and the parens of a grouped one
+// stay in the file outside the spans its subjects cover. They hold no
+// declaration and no statement, so they do not move the package.
+var bareKeywordLines = map[string]bool{
+	"type": true, "type (": true,
+	"var": true, "var (": true,
+	"const": true, "const (": true,
+	"(": true, ")": true,
+}
+
+// cleanText drops blank lines, trailing space and the keyword and paren lines a
+// removed declaration leaves behind, so neither whitespace around a span nor
+// adding a declaration to another file moves the package. Comments are already
+// blanked out of the text by stripComments, which knows a raw string from a
+// comment.
 func cleanText(s string) string {
 	lines := strings.Split(s, "\n")
 	out := make([]string, 0, len(lines))
 	for _, line := range lines {
-		if t := strings.TrimRight(line, " \t"); strings.TrimSpace(t) != "" {
-			out = append(out, t)
+		t := strings.TrimRight(line, " \t")
+		trimmed := strings.TrimSpace(t)
+		if trimmed == "" || bareKeywordLines[trimmed] {
+			continue
 		}
+		out = append(out, t)
 	}
 	return strings.Join(out, "\n")
 }

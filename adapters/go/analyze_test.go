@@ -1473,6 +1473,39 @@ func TestHeldPath(t *testing.T) {
 	}
 }
 
+// TestRuleNoBareKeywordsInPackageText: the package text holds no bare type, var
+// or const keywords and no lone parentheses left by removed declarations, so
+// adding or removing a declaration moves only the subjects it names.
+func TestRuleNoBareKeywordsInPackageText(t *testing.T) {
+	base := copyFixture(t)
+	g := mustAnalyze(t, base)
+	for _, id := range []string{"go:shop-go/price", "go:shop-go/cart"} {
+		s := subjectByID(t, g, id)
+		for _, line := range strings.Split(s.Body, "\n") {
+			switch strings.TrimSpace(line) {
+			case "type", "var", "const", "(", ")":
+				t.Errorf("package text of %s holds a bare fragment %q", id, line)
+			}
+		}
+	}
+	// adding a type to a package moves that package's text, and no other
+	setup := func(dir string) {
+		write(t, dir, "price/extra.go", "package price\n\n// Extra is a type with no method.\ntype Extra struct{ N int }\n")
+	}
+	dir := copyFixture(t)
+	setup(dir)
+	g2 := mustAnalyze(t, dir)
+	if !hasSubject(g2, "go:shop-go/price.Extra") {
+		t.Fatalf("the new type is not a subject")
+	}
+	if subjectByID(t, g, "go:shop-go/price").Body == subjectByID(t, g2, "go:shop-go/price").Body {
+		t.Errorf("adding a type did not move the package text at all")
+	}
+	if subjectByID(t, g, "go:shop-go/cart").Body != subjectByID(t, g2, "go:shop-go/cart").Body {
+		t.Errorf("adding a type to price moved the package text of cart")
+	}
+}
+
 func TestGraphHasSubjectsCallsAndTests(t *testing.T) {
 	dir := copyFixture(t)
 	g := mustAnalyze(t, dir)
