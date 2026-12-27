@@ -39,6 +39,28 @@
 (defmethod testable/-run ::plain [leaf _]
   (assoc leaf :kaocha.result/count 1 :kaocha.result/pass 1))
 
+;; ------------------------------------------------------- another plugin drops
+
+(def drop-greeting? (atom false))
+
+(defn- drop-greeting [plan]
+  (if-not @drop-greeting?
+    plan
+    (update plan :kaocha.test-plan/tests
+            (fn [tests]
+              (mapv (fn walk [t]
+                      (if (and (= :kaocha.type/ns (:kaocha.testable/type t))
+                               (some-> (:kaocha.ns/name t) name (str/ends-with? "greeting-test")))
+                        (assoc t :kaocha.testable/skip true)
+                        (if-let [cs (:kaocha.test-plan/tests t)]
+                          (assoc t :kaocha.test-plan/tests (mapv walk cs))
+                          t)))
+                    tests)))))
+
+(defmethod plugin/-register :murmuration.kaocha-test/dropper [_ plugins]
+  (conj plugins {:kaocha.plugin/id :murmuration.kaocha-test/dropper
+                 :kaocha.hooks/post-load drop-greeting}))
+
 ;; ------------------------------------------------------------------ copies
 
 (def shop (io/file "examples/shop"))
@@ -340,6 +362,63 @@
         (is (= before (slurp baseline-file))
             "a run narrowed by ^:focus records nothing"))
       (io/delete-file (io/file root (str "test/" prefix "/focused_test.clj")) true))))
+
+(deftest a-plugin-that-drops-a-namespace-records-nothing
+  (reset! drop-greeting? false)
+  (let [p (shop-copy! :ka2 :extra-plugins [:murmuration.kaocha-test/dropper])
+        root (:root p)
+        baseline-file (baseline/record-file root)
+        prefix (name (:prefix p))]
+    (run-kaocha root)
+    (spit (io/file root (str "test/" prefix "/extra_test.clj"))
+          (str "(ns " prefix ".extra-test (:require [clojure.test :refer [deftest is]]))\n"
+               "(deftest t (is true))\n"))
+    (reset! drop-greeting? true)
+    (edit-green! p)
+    (let [before (slurp baseline-file)
+          {:keys [exit out ran]} (run-kaocha root)]
+      (is (= 0 exit))
+      (is (= #{(keyword (str prefix ".extra-test"))} ran)
+          "another plugin dropped the namespace the plan wanted")
+      (is (re-find #"murmuration: nothing recorded" out))
+      (is (= before (slurp baseline-file))
+          "a namespace of the plan that did not run records nothing"))
+    (reset! drop-greeting? false)
+    (let [{:keys [exit ran]} (run-kaocha root)]
+      (is (= 0 exit))
+      (is (= (ids (:prefix p) '[greeting-test extra-test]) ran))
+      (is (= (baseline/current-tree root) (:tree (baseline/load root)))))))
+
+(deftest another-plugin-set-invalidates-the-record
+  (let [p (shop-copy! :ka3)
+        root (:root p)]
+    (run-kaocha root)
+    (run-kaocha root)
+    (let [{:keys [exit out ran]} (run-kaocha root :cli {:plugin [:murmuration.kaocha-test/dropper]})]
+      (is (= 0 exit))
+      (is (= (ids (:prefix p) '[cart-test greeting-test price-test shipping-test]) ran))
+      (is (re-find #"the recorded baseline no longer applies \(runner\)" out)))))
+
+(deftest a-load-error-anywhere-records-nothing
+  (let [p (shop-copy! :ka4)
+        root (:root p)
+        baseline-file (baseline/record-file root)
+        post-run (var-get #'murmuration.adapter.kaocha/plugin-post-run-hook)]
+    (run-kaocha root)
+    (let [before (slurp baseline-file)
+          decision {:record? true :state (assoc (baseline/state root) :tree "x")}
+          result {:murmuration/decision decision
+                  :kaocha.result/tests
+                  [{:kaocha.testable/type :kaocha.type/clojure.test
+                    :kaocha.result/tests
+                    [{:kaocha.testable/type :kaocha.type/ns
+                      :kaocha.ns/name 'ka4.greeting-test
+                      :kaocha.result/tests
+                      [{:kaocha.testable/type :kaocha.type/var
+                        :kaocha.testable/load-error (ex-info "boom" {})}]}]}]}]
+      (with-out-str (post-run result))
+      (is (= before (slurp baseline-file))
+          "a load error at any depth is not green"))))
 
 (deftest murmuration-failing-runs-everything
   (let [p (shop-copy! :k9)

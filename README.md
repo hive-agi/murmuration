@@ -139,8 +139,8 @@ A project that runs kaocha adds murmuration to the alias that runs it (kaocha
 itself is the project's), and one line to its `tests.edn`:
 
 ```clojure
-;; tests.edn
-{:plugins [:murmuration.adapter.kaocha/plugin]}
+;; tests.edn - keep murmuration's plugin LAST, so it sees what the others changed
+{:plugins [:kaocha.plugin/filter :murmuration.adapter.kaocha/plugin]}
 ```
 
 ```clojure
@@ -164,9 +164,15 @@ so `--focus`, `--skip`, suites, ns-patterns and reporters keep working.
 - Watch mode runs everything and records nothing.
 - Only `clojure.test` namespaces are skipped. Another test type (cucumber,
   cljs) is not known to murmuration and is never skipped.
+- A `:kaocha.filter/focus-meta` key in `tests.edn` or in a suite that matches
+  any test (one namespace you marked, say) means the rest did not run, so
+  nothing is recorded and one line says so. Same when another plugin drops a
+  namespace the plan wanted, or when any testable carries a load error. A
+  `:kaocha.filter/skip` or `:kaocha.filter/focus` standing in `tests.edn` is
+  the project's normal run and is recorded.
 - A profile or `#env` value that changes `:kaocha/tests`, the `:kaocha.filter/*`
-  keys or `:kaocha/bindings` makes the baseline no longer apply, and everything
-  runs.
+  keys, `:kaocha/bindings` or `:kaocha/plugins` makes the baseline no longer
+  apply, and everything runs.
 - When nothing is left kaocha warns and exits 0, and the old record stays.
 
 ### The other way: `murmuration.run`

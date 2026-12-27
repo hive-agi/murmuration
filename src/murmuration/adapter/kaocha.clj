@@ -12,7 +12,12 @@
   post-load marks the namespaces the plan skips as skipped through kaocha's
   own :kaocha.testable/skip, so focus, skip, suites, ns-patterns and reporters
   keep working; nothing else is touched, and another test type is not skipped.
-  post-run records the state computed in pre-load when the run was green.
+  post-run records the state computed in pre-load when the run was green, and
+  records nothing when a :kaocha.filter/focus-meta key of the config or of a
+  suite marks any testable at any depth, when the result does not show a
+  namespace of the decision's :run as run (but a static skip or focus, or a
+  skip-meta mark on that namespace, explains it), or when any testable carries
+  a load error.
 
   MURMURATION=off, CI without MURMURATION=on, watch mode, and tests named on
   the command line (suite ids, --focus, --focus-meta) run everything and record
@@ -86,7 +91,8 @@
                               (select-keys config [:kaocha.filter/skip :kaocha.filter/focus
                                                    :kaocha.filter/skip-meta :kaocha.filter/focus-meta])
                               cli-keys)
-               :bindings (:kaocha/bindings config)})}))
+               :bindings (:kaocha/bindings config)
+               :plugins (:kaocha/plugins config)})}))
 
 (defn- all-line [n why]
   (str "murmuration: all " n " test namespaces, " why))
@@ -179,6 +185,46 @@
   (str "murmuration: nothing recorded, a :kaocha.filter/focus-meta key ("
        (str/join " " keys) ") selected tests and the rest did not run"))
 
+(defn- ns-symbol
+  "The namespace a :kaocha.type/ns testable stands for."
+  [t]
+  (or (:kaocha.ns/name t)
+      (when-let [id (:kaocha.testable/id t)]
+        (symbol (name id)))))
+
+(defn- meta-truthy? [t keys]
+  (let [m (:kaocha.testable/meta t)]
+    (boolean (and (map? m) (some #(get m %) keys)))))
+
+(defn- static-filter?
+  "Is a static :kaocha.filter/skip or :kaocha.filter/focus standing in the
+  config or in a suite? Those are in the digest, so they explain a skip."
+  [result-map]
+  (boolean
+   (some (fn [m] (or (seq (:kaocha.filter/skip m)) (seq (:kaocha.filter/focus m))))
+         (cons result-map (:kaocha.result/tests result-map)))))
+
+(defn- unexplained
+  "The namespaces of the decision's :run that the result does not show as run:
+  missing, or skipped with no :kaocha.filter/skip-meta key truthy in the
+  namespace's own meta. Empty when a static skip or focus stands in the config
+  or in a suite."
+  [result-map decision]
+  (if (static-filter? result-map)
+    []
+    (let [by-sym (into {} (map (juxt ns-symbol identity)) (all-testables result-map))
+          skip-meta (filter-meta-keys result-map :kaocha.filter/skip-meta)]
+      (vec (for [sym (:run decision)
+                 :let [t (get by-sym sym)]
+                 :when (or (nil? t) (:kaocha.testable/skip t))
+                 :when (or (nil? t) (not (meta-truthy? t skip-meta)))]
+             sym)))))
+
+(defn- dropped-line [names]
+  (str "murmuration: nothing recorded, the plan ran "
+       (str/join " " (sort names))
+       " and the result does not show them run"))
+
 (defn- safe [f fallback]
   (try (f) (catch Throwable t
              (println "murmuration:" (selection/one-line t))
@@ -209,10 +255,14 @@
      (fn []
        (let [focus-keys (filter-meta-keys result-map :kaocha.filter/focus-meta)
              hit (when (seq focus-keys)
-                   (filter #(meta-marked? result-map [%]) focus-keys))]
+                   (filter #(meta-marked? result-map [%]) focus-keys))
+             dropped (unexplained result-map (:murmuration/decision result-map))]
          (cond
            (seq hit)
            (println (focused-line (vec hit)))
+
+           (seq dropped)
+           (println (dropped-line dropped))
 
            (green? result-map)
            (selection/record! (root-of result-map) (:murmuration/decision result-map))))
