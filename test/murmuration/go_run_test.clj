@@ -8,7 +8,8 @@
             [murmuration.adapter.baseline :as baseline]
             [murmuration.go-shop :as shop]
             [murmuration.run :as run]
-            [clojure.java.shell :as shell]))
+            [clojure.java.shell :as shell]
+            [clojure.edn :as edn]))
 
 (def ^:private go-version "go version go1.27.5 linux/amd64")
 
@@ -105,6 +106,40 @@
         (is (= before (baseline/load root)))))
     (testing "the next run still selects what could fail"
       (is (= 4 (asked-count (go-run root [] {:new-text @faster-tax})))))))
+
+(deftest a-skipped-test-is-selected-again
+  (let [{:keys [root] :as shop} (shop/copy!)
+        skipping {:go-test (fn [argv] {:exit 0 :out (shop/go-test-json argv :skip ["TestLineTotal"]) :err ""})}
+        again {"shop-go/price" ["TestLineTotal"]}]
+    (is (= 0 (:code (go-run root [] skipping))) "a skip is not a failure")
+    (testing "the record names it"
+      (is (= ["shop-go/price.TestLineTotal"] (:skipped (baseline/load root)))))
+    (testing "the plan selects it with no edit, and says why"
+      (let [r (go-run root ["--plan"] {})]
+        (is (str/includes? (:printed r) "0 changed files, 1 test to run, 8 skipped"))
+        (is (str/includes? (:printed r) "shop-go/price.TestLineTotal (skipped itself in the last green run)")))
+      (let [data (edn/read-string (:printed (go-run root ["--plan" "--format" "edn"] {})))]
+        (is (= [{:package "shop-go/price" :tests ["TestLineTotal"]
+                 :why {"TestLineTotal" "skipped itself in the last green run"}}]
+               (:packages data)))
+        (is (= 8 (:skipped data)))))
+    (testing "it runs for as long as it skips itself"
+      (is (= again (:asked (go-run root [] skipping))))
+      (is (= again (:asked (go-run root [] skipping)))))
+    (testing "an edit elsewhere takes it along"
+      (edit-tax! shop)
+      (is (= ["TestLineTotal" "TestWithTax"]
+             (get-in (go-run root [] (assoc skipping :new-text @faster-tax)) [:asked "shop-go/price"]))))
+    (testing "a skipped test proves nothing about a named revision either"
+      (is (= ["TestLineTotal" "TestWithTax"]
+             (get-in (go-run root ["--since" "HEAD"] {:new-text @faster-tax}) [:asked "shop-go/price"]))))
+    (testing "once it ran, nothing is left"
+      (is (= again (:asked (go-run root [] {}))))
+      (is (= [] (:skipped (baseline/load root))))
+      (is (= {} (:asked (go-run root [] {})))))
+    (testing "a recorded name that is no test any more is dropped"
+      (baseline/save! root (assoc (baseline/load root) :skipped ["shop-go/price.TestGone"]))
+      (is (= [0 {}] ((juxt :code :asked) (go-run root [] {})))))))
 
 (deftest a-green-run-that-cannot-be-recorded-is-still-green
   (let [{:keys [root]} (shop/copy!)

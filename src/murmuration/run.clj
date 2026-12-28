@@ -118,6 +118,8 @@
     :state      optional last-run/state of the project now; computed here when
                 absent and the recorded baseline is one of this adapter
     :everything optional reason, one line, to run the whole domain
+  A test that skipped itself in the last green run proved nothing there, so it
+  is selected again: its entry has a :note that says so, and no :why.
   Returns {:run [{:ns symbol :why [ids] :package p :test t}] :skip [symbols]
   :all? reason-or-nil :because [paths] :changed [paths] :language :tags :key
   :since}."
@@ -181,13 +183,17 @@
             name-of #(when-let [s (get by-id %)] ((:test-name adapter) s))
             parts-of (fn [s]
                        (when (and s (:test-parts adapter)) ((:test-parts adapter) s)))
-            explain (graph/explainer graphs change)]
-        {:run (vec (for [id (sort (:selected value))
+            explain (graph/explainer graphs change)
+            unproven (set (:skipped (last-run/own adapter baseline)))
+            again? #(contains? unproven (str (name-of %)))]
+        {:run (vec (for [id (sort (concat (:selected value) (filter again? (:skipped value))))
                          :let [s (get by-id id)
                                [pkg tname] (parts-of s)]]
                      (cond-> {:ns (name-of id) :why (explain id)}
-                       pkg (assoc :package pkg :test tname))))
-         :skip (mapv name-of (sort (:skipped value)))
+                       pkg (assoc :package pkg :test tname)
+                       (contains? (set (:skipped value)) id)
+                       (assoc :note "skipped itself in the last green run"))))
+         :skip (mapv name-of (sort (remove again? (:skipped value))))
          :all? (cond
                  baseline-reason baseline-reason
                  outside (:reason outside)
@@ -272,7 +278,7 @@
         [(str "everything runs: " all?
               (when (seq because)
                 (str " " (str/join ", " (distinct because)))))])
-      (for [{:keys [ns why]} run
+      (for [{:keys [ns why note]} run
             :let [ns-str (str ns)
                   test-lang (some-> why first lang-of)
                   steps (when-not (or all? (nil? why)) (vec (rest why)))
@@ -282,6 +288,7 @@
                                                     (zero? i) (< (inc i) (count steps)) id))
                                steps)))]]
         (str "  " ns-str
+             (when note (str " (" note ")"))
              (when (seq path) (str " <- " (str/join " <- " path)))))))))
 
 (defn- explain [found]
@@ -339,11 +346,11 @@
   supplied them (:package, :test from the subject itself), else from the
   printed name (test-parts)."
   [{:keys [run skip all? changed language tags since] :as found}]
-  (let [entries (for [{:keys [ns why package test] :as entry} run
+  (let [entries (for [{:keys [ns why note package test]} run
                       :let [[pkg tname] (if package
                                           [package test]
                                           (test-parts ns))]]
-                  {:package pkg :test tname :why why})
+                  {:package pkg :test tname :why why :note note})
         pkgs (->> entries
                   (group-by :package)
                   (sort-by (comp str first)))]
@@ -356,9 +363,10 @@
                       {:package pkg
                        :tests (vec (sort (map :test items)))
                        :why (into {}
-                                  (for [{:keys [test why]} items]
+                                  (for [{:keys [test why note]} items]
                                     [test
                                      (cond
+                                       note note
                                        (seq why) (if (= "*" (last why))
                                                    (str "reads files or runs programs: "
                                                         (str/join " <- " why))
@@ -409,7 +417,8 @@
   {:root :settings :names :plan} and answers true or a map whose :ok? is true
   when every selected test ran and passed. 0 when every selected test passed,
   1 when one failed. A green run of an adapter that remembers its runs is
-  recorded, with the state the project had before the tests ran."
+  recorded, with the state the project had before the tests ran and the names
+  of the tests that skipped themselves (:skipped of the runner's map)."
   [opts root]
   (let [adapter (adapter-for root)
         entries (enumeration-seq (StringTokenizer. (System/getProperty "java.class.path")
@@ -431,7 +440,8 @@
                 true)
             ok? (boolean (if (map? r) (:ok? r) r))]
         (when (and ok? state)
-          (last-run/record! root (assoc state :key (:key found))))
+          (last-run/record! root (assoc state :key (:key found)
+                                         :skipped (vec (:skipped (when (map? r) r))))))
         (if ok? 0 1)))))
 
 (defn -main [& args]
