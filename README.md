@@ -18,8 +18,8 @@ Read a line from right to left: `with-tax` changed, `line-total` calls it,
 `total` calls that, and a test calls `total`. The other two test namespaces
 cannot notice the edit, so they are skipped.
 
-> **0.1.0 is a first version.** Clojure projects can run it every day; keep the
-> full run in CI. For Go it makes the plan, and `go test` runs it.
+> **This is a first version.** Clojure projects can run it every day; keep the
+> full run in CI. The Go side also runs the selected tests, and is younger.
 
 ## Clojure
 
@@ -53,24 +53,28 @@ You need Go, the [Clojure CLI](https://clojure.org/guides/install_clojure) and
 the analyzer, which is built from this repository:
 
 ```bash
-git clone --branch v0.1.0 https://github.com/hive-agi/murmuration.git
+git clone --branch v0.1.1 https://github.com/hive-agi/murmuration.git
 (cd murmuration/adapters/go && go build -o ~/.local/bin/murmuration-go .)
 ```
 
-In your module, with `~/.local/bin` on the `PATH`, ask what your edits reach:
+In your module, with `~/.local/bin` on the `PATH`:
 
 ```bash
-M='{:deps {io.github.hive-agi/murmuration {:mvn/version "0.1.0"}}}'
-clojure -Sdeps "$M" -M -m murmuration.run --plan
+M='{:deps {io.github.hive-agi/murmuration {:mvn/version "0.1.1"}}}'
+clojure -Sdeps "$M" -M -m murmuration.run
 ```
+
+The first run runs everything and remembers the state. After a green run, the
+next one gives `go test` only what your edits can reach. Add `--plan` to see
+that and run nothing:
 
 ```
   shop-go/cart.TestTotal <- shop-go/cart.Cart.Total <- shop-go/price.WithTax
   shop-go/price.TestWithTax <- shop-go/price.WithTax
 ```
 
-It selects single test functions. [The guide](docs/guide.md#go) shows how to
-hand the plan to `go test`, and how to use build tags.
+It selects single test functions. [The guide](docs/guide.md#go) has build tags,
+flags for `go test`, the plan as JSON and the known limits.
 
 ## How it works
 
@@ -95,8 +99,6 @@ not covered.
 
 ## Roadmap
 
-- Go: run the selected tests from murmuration itself, and remember green runs
-  as on the Clojure side
 - Record what a test really reads during a green run, so that tests which read
   files can be skipped too
 - Measurements on more projects, for Go first

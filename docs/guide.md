@@ -130,19 +130,37 @@ editor or a tool writes, such as `.lsp/config.edn`. Put those in `.gitignore`.
 Build the analyzer once and put it on the `PATH`:
 
 ```bash
-git clone --branch v0.1.0 https://github.com/hive-agi/murmuration.git
+git clone --branch v0.1.1 https://github.com/hive-agi/murmuration.git
 (cd murmuration/adapters/go && go build -o ~/.local/bin/murmuration-go .)
 ```
 
 The module needs a git history. From its directory:
 
 ```bash
-M='{:deps {io.github.hive-agi/murmuration {:mvn/version "0.1.0"}}}'
-clojure -Sdeps "$M" -M -m murmuration.run --plan
+M='{:deps {io.github.hive-agi/murmuration {:mvn/version "0.1.1"}}}'
+clojure -Sdeps "$M" -M -m murmuration.run
 ```
 
-0.1.0 makes the plan and does not run it: always give `--plan`. To run the
-plan, take it as JSON:
+This calls `go test` once for each package that has a selected test. The exit
+code is 1 when a test fails, and also when a selected test did not run, for
+example because another test of its package panicked. Such a test is named.
+Running tests needs 0.1.1 or later; 0.1.0 only makes the plan.
+
+- The first run runs everything. A green run is recorded, and the next one
+  starts from it: with no edit it runs nothing.
+- A run that is not green records nothing, so the next one still selects what
+  could fail.
+- A test that calls `t.Skip`, itself or in a subtest, proves nothing. It is
+  selected again until it runs.
+- Other tags, other go flags, another `go version`, another `--key` or another
+  version of murmuration runs everything, and the output names what changed.
+- A run with `--since` is not recorded. `--plan` records nothing; it compares
+  with the last green run, or with `HEAD` when there is none.
+- The record is the file described [above](#clojure),
+  `.git/murmuration/baseline.edn`. It holds one state per module, so switching
+  between two sets of tags runs everything each time.
+
+To run the tests in another way, take the plan as JSON:
 
 ```bash
 clojure -Sdeps "$M" -M -m murmuration.run --plan --format json > plan.json &&
@@ -156,14 +174,17 @@ When everything has to run, the plan lists every test and `all?` says why.
 
 | Option | |
 |---|---|
-| `--since REVISION` | compare with this revision instead of `HEAD`; its tests must have passed |
-| `--tags a,b` | build tags, as for `go test -tags`. Make one plan for each set of tags you test with |
-| `--format edn` or `json` | the plan as one value |
+| `--plan` | say what would run and why, and run nothing |
+| `--since REVISION` | compare with this revision instead of the last green run; its tests must have passed |
+| `--tags a,b` | build tags, as for `go test -tags`. One run or plan for each set of tags you test with |
+| `--key TEXT` | a fact outside the repository, such as the version of a database schema; when it changes, everything runs |
+| `--format edn` or `json` | with `--plan`: the plan as one value |
 
 Settings are optional, in a `murmuration.edn` next to `go.mod`:
 
 ```clojure
 {:tags     ["integration"]
+ :go-flags ["-race"]                      ; passed to go test as they are
  :analyzer ["/path/to/murmuration-go"]   ; when it is not on the PATH
  :aside    ["docs/"]}                    ; files no test depends on
 ```
@@ -175,7 +196,10 @@ Settings are optional, in a `murmuration.edn` next to `go.mod`:
   file runs everything.
 - Not seen: environment variables, databases and other services. Run everything
   when one of them changes.
-- Benchmarks are not selected.
+- Benchmarks are not selected. An example without an `Output` comment is
+  compiled and not run, as `go test` does.
+- The output of a package is printed when its tests are done, not while they
+  run.
 
 ## How it decides
 
