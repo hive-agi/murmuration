@@ -10,7 +10,9 @@
             [murmuration.go-shop :as shop]
             [murmuration.run :as run]
             [clojure.java.shell :as shell]
-            [clojure.edn :as edn]))
+            [clojure.edn :as edn])
+  (:import (java.nio.file Files)
+           (java.nio.file.attribute FileAttribute)))
 
 (def ^:private go-version "go version go1.27.5 linux/amd64")
 
@@ -154,12 +156,50 @@
     (testing "the same text saved again is no change"
       (is (= 0 (:code (go-run root [] (saves (str (files "price/price.go") "// more\n"))))))
       (is (= (baseline/current-tree root) (:tree (baseline/load root)))))
+    (testing "what the tree does not show counts too: the target of a symbolic link"
+      (let [target (io/file (shop/temp-dir "murmuration-go-link") "t")
+            {:keys [root]} (shop/copy!)
+            err (java.io.StringWriter.)]
+        (spit target "one")
+        (Files/createSymbolicLink (.toPath (io/file root "link")) (.toPath target) (make-array FileAttribute 0))
+        (shop/git! root "add" "link")
+        (is (= 0 (:code (binding [*err* err]
+                          (go-run root [] {:go-test (fn [argv]
+                                                      (spit target "another text")
+                                                      {:exit 0 :out (shop/go-test-json argv) :err ""})})))))
+        (is (nil? (baseline/load root)))
+        (is (str/includes? (str err) "not recorded, the baseline links changed"))))
     (testing "record! writes the state it is given, not the tree of now"
       (let [st (baseline/load root)]
         (shop/put-file! root "price/price.go" (files "price/price.go"))
         (last-run/record! root st)
         (is (= (:tree st) (:tree (baseline/load root))))
         (is (not= (:tree st) (baseline/current-tree root)))))))
+
+(deftest a-file-put-aside-may-change-while-the-tests-run
+  (let [writes (fn [root path]
+                 (let [n (atom 0)
+                       err (java.io.StringWriter.)
+                       go #(binding [*err* err]
+                             (go-run root [] {:go-test (fn [argv]
+                                                         (shop/put-file! root path (str (swap! n inc)))
+                                                         {:exit 0 :out (shop/go-test-json argv) :err ""})}))]
+                   [(go) (go) (str err)]))
+        aside (fn [& paths] (shop/copy! {"murmuration.edn" (pr-str {:aside (vec paths)})}))]
+    (doseq [[named path] {"run.log" "run.log" "out/" "out/run.log"}]
+      (testing (str named ": recorded, and the next run takes only what reads files")
+        (let [{:keys [root]} (aside named)
+              [r again err] (writes root path)]
+          (is (= [0 9] [(:code r) (asked-count r)]))
+          (is (= [0 {"shop-go/report" ["TestReceiptComputed"]}] ((juxt :code :asked) again)))
+          (is (= "" err)))))
+    (testing "not for a file that a test reads, or that the build reads"
+      (doseq [path ["report/testdata/receipt.txt" "vendor/x/x.go"]]
+        (let [{:keys [root]} (aside path)
+              [r _ err] (writes root path)]
+          (is (= 0 (:code r)))
+          (is (nil? (baseline/load root)))
+          (is (str/includes? err (str "files changed while it ran: " path))))))))
 
 (deftest an-ignored-file-that-is-gone-runs-everything
   (let [gone-line "everything runs: files that git ignores are gone or changed since the last green run: "

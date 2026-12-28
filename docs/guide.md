@@ -166,7 +166,10 @@ Running tests needs 0.1.1 or later; 0.1.0 only makes the plan.
   `.go` file, or a file that is embedded or read by a literal path, runs the
   tests that reach it when git ignores it. When such an ignored file is gone,
   everything runs and the output names it.
-- When a file changes during the run, the run is not recorded and says so.
+- When a file changes during the run, the run is not recorded and says so. A
+  file that the tests write belongs in `.gitignore`, or in `:aside`. So does
+  what `-cpuprofile`, `-memprofile`, `-trace` and `-o` in `:go-flags` leave
+  behind.
 - A run that is not green records nothing, so the next one still selects what
   could fail.
 - A test that calls `t.Skip`, itself or in a subtest, proves nothing. It is

@@ -90,10 +90,15 @@
                    (:id s)))]
     (fn [path] (contains? ids (str "file:" path)))))
 
-(defn- aside-fn [root since adapter {:keys [aside] :as settings}]
+(defn- set-aside?
+  "Does the project's :aside name `path`, or a directory above it?"
+  [{:keys [aside]} path]
+  (boolean (some #(if (str/ends-with? % "/") (str/starts-with? path %) (= path %)) aside)))
+
+(defn- aside-fn [root since adapter settings]
   (fn [path]
     (boolean
-     (or (some #(if (str/ends-with? % "/") (str/starts-with? path %) (= path %)) aside)
+     (or (set-aside? settings path)
          (try ((:unchanged? adapter) root since settings path)
               (catch Exception _ false))))))
 
@@ -125,7 +130,8 @@
   is selected again: its entry has a :note that says so, and no :why.
   Returns {:run [{:ns symbol :why [ids] :package p :test t}] :skip [symbols]
   :all? reason-or-nil :because [paths] :changed [paths] :moved? :single-tests?
-  :language :tags :key :since :ignored}. :ignored is what the next plan needs to
+  :language :tags :key :since :files :ignored}. :files are those of the graph of
+  now, relative to root. :ignored is what the next plan needs to
   see that an ignored file is gone, which no revision shows. :moved? is false
   when nothing differs from `since`, also not a file that git ignores and the
   graph holds; :single-tests? says that the entries are tests and not test namespaces."
@@ -224,6 +230,7 @@
                                (when (> (count lost) 5) [(str "and " (- (count lost) 5) " more")])
                                (mapcat :unresolved graphs)))
          :ignored ignored-now
+         :files in-graph?
          :changed changed
          :moved? (boolean (or (seq (:deltas change)) (:affects-all? change)))
          :single-tests? (boolean (:test-parts adapter))
@@ -473,7 +480,12 @@
           (last-run/record-same! root adapter settings state
                                  {:key (:key found)
                                   :ignored (:ignored found)
-                                  :skipped (vec (:skipped (when (map? r) r)))}))
+                                  :skipped (vec (:skipped (when (map? r) r)))}
+                                 (fn [path]
+                                   (and (set-aside? settings path)
+                                        (not (contains? (:files found) path))
+                                        (not (when-let [input? (:build-input? adapter)]
+                                               (input? root path)))))))
         (if ok? 0 1)))))
 
 (defn -main [& args]

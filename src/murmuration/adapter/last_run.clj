@@ -172,11 +172,12 @@
   "Record `state`, taken before the analysis, with `more`, when the project is
   still in that state. When it is not, the tests may have run on other files
   than the plan was made for, so nothing is recorded and one line on stderr
-  says why. Only paths below `root` count, as for the plan."
-  [root adapter settings before more]
+  says why. Only paths below `root` count, as for the plan, and not those for
+  which `apart?` is true: no test depends on them."
+  [root adapter settings before more apart?]
   (let [reason (try
                  (let [now (state root adapter settings)
-                       paths (git/changed-paths root (:tree before) (:tree now))]
+                       paths (remove apart? (git/changed-paths root (:tree before) (:tree now)))]
                    (cond
                      (seq paths) (str "files changed while it ran: " (str/join ", " paths))
                      (not= (dissoc before :tree) (dissoc now :tree))
