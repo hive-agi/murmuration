@@ -1,0 +1,212 @@
+(ns murmuration.go-run-test
+  "A Go run and the record it leaves: what is written, when, and what makes a
+  recorded run no longer apply. The shell is stood in, so no go toolchain is
+  needed; real go runs are in murmuration.go-toolchain-test."
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [murmuration.adapter.baseline :as baseline]
+            [murmuration.go-shop :as shop]
+            [murmuration.run :as run]
+            [clojure.java.shell :as shell]))
+
+(def ^:private go-version "go version go1.27.5 linux/amd64")
+
+(def ^:private faster-tax
+  "The graph after an edit of price.WithTax."
+  (delay (shop/edit-subject "go:shop-go/price.WithTax"
+                            "{ return cents + (cents*TaxBasisPoints)/8 }")))
+
+(defn- edit-tax! [{:keys [root files]}]
+  (shop/put-file! root "price/price.go" (str/replace (files "price/price.go") "10000" "8")))
+
+(defn- go-run
+  "murmuration.run with the arguments `args` in `root`, the shell stood in by
+  `stub`: {:code :printed :asked}, `asked` being package -> test names."
+  [root args stub]
+  (let [asked (atom {})
+        code (atom nil)
+        go-test (or (:go-test stub) (fn [argv] {:exit 0 :out (shop/go-test-json argv) :err ""}))
+        printed (with-out-str
+                  (shop/with-stub-shell
+                    (assoc stub :go-test (fn [argv]
+                                           (swap! asked assoc (last argv) (shop/asked-names argv))
+                                           (go-test argv)))
+                    #(reset! code (run/execute (run/options args) root))))]
+    {:code @code :printed printed :asked @asked}))
+
+(defn- asked-count [r] (count (mapcat val (:asked r))))
+
+(deftest a-go-project-runs-without-plan
+  (let [{:keys [root] :as shop} (shop/copy! {"murmuration.edn" (pr-str {:go-flags ["-count=1"]
+                                                                        :tags ["integration"]})})
+        calls (atom [])
+        go-test (fn [argv]
+                  (swap! calls conj argv)
+                  {:exit 0 :out (shop/go-test-json argv) :err ""})]
+    (edit-tax! shop)
+    (testing "--plan runs nothing"
+      (is (= 0 (:code (go-run root ["--plan"] {:new-text @faster-tax :go-test go-test}))))
+      (is (= [] @calls)))
+    (testing "without it, go test runs once per package, with the go flags and the tags"
+      (is (= 0 (:code (go-run root ["--since" "HEAD"] {:new-text @faster-tax :go-test go-test}))))
+      (is (= (for [[pkg pattern] [["shop-go/cart" "^(TestTotal)$"]
+                                  ["shop-go/price" "^(TestWithTax)$"]
+                                  ["shop-go/report" "^(TestReceiptComputed|TestRender)$"]]]
+               ["go" "test" "-json" "-count=1" "-tags" "integration" "-run" pattern pkg])
+             @calls)))))
+
+(deftest a-green-run-is-recorded-and-the-next-one-starts-from-it
+  (let [{:keys [root] :as shop} (shop/copy!)]
+    (testing "with no record every test runs, and the reason says so"
+      (let [r (go-run root [] {})]
+        (is (= 0 (:code r)))
+        (is (= 9 (asked-count r)))
+        (is (str/includes? (:printed r) "everything runs: no green run is recorded yet"))))
+    (testing "the record holds the tree, the tags, the go flags, the go version and the key"
+      (let [st (baseline/load root)]
+        (is (= (baseline/current-tree root) (:tree st)))
+        (is (= {:tags [] :go-flags [] :go-version go-version :key []}
+               (select-keys st [:tags :go-flags :go-version :key])))))
+    (testing "with no edit nothing runs"
+      (let [r (go-run root [] {})]
+        (is (= [0 {}] [(:code r) (:asked r)]))))
+    (edit-tax! shop)
+    (testing "--plan shows what the next run would run, and records nothing"
+      (let [before (baseline/load root)
+            r (go-run root ["--plan"] {:new-text @faster-tax})]
+        (is (= {} (:asked r)))
+        (is (str/includes? (:printed r) "1 changed file, 4 tests to run, 5 skipped"))
+        (is (= before (baseline/load root)))))
+    (testing "an edit runs what it reaches, and is recorded in its turn"
+      (let [r (go-run root [] {:new-text @faster-tax})]
+        (is (= {"shop-go/cart" ["TestTotal"]
+                "shop-go/price" ["TestWithTax"]
+                "shop-go/report" ["TestReceiptComputed" "TestRender"]}
+               (:asked r)))
+        (is (= (baseline/current-tree root) (:tree (baseline/load root))))))))
+
+(deftest a-run-that-is-not-green-records-nothing
+  (let [{:keys [root] :as shop} (shop/copy!)
+        _ (go-run root [] {})
+        before (baseline/load root)]
+    (is (some? before))
+    (edit-tax! shop)
+    (testing "a failing test"
+      (let [r (go-run root [] {:new-text @faster-tax
+                               :go-test (fn [argv]
+                                          {:exit 1 :out (shop/go-test-json argv :action "fail") :err ""})})]
+        (is (= 1 (:code r)))
+        (is (= before (baseline/load root)))))
+    (testing "exit code 0, but a selected test did not run"
+      (let [r (go-run root [] {:new-text @faster-tax
+                               :go-test (fn [_] {:exit 0 :out "" :err ""})})]
+        (is (= 1 (:code r)))
+        (is (= before (baseline/load root)))))
+    (testing "the next run still selects what could fail"
+      (is (= 4 (asked-count (go-run root [] {:new-text @faster-tax})))))))
+
+(deftest a-green-run-that-cannot-be-recorded-is-still-green
+  (let [{:keys [root]} (shop/copy!)
+        err (java.io.StringWriter.)]
+    (with-redefs [baseline/save! (fn [& _] (throw (java.io.IOException. "read-only\nfile system")))]
+      (binding [*err* err]
+        (is (= 0 (:code (go-run root [] {}))))))
+    (is (str/includes? (str err) "the green run could not be recorded: read-only file system"))))
+
+(deftest a-run-against-a-named-revision-is-not-recorded
+  (let [{:keys [root] :as shop} (shop/copy!)]
+    (edit-tax! shop)
+    (is (= 4 (asked-count (go-run root ["--since" "HEAD"] {:new-text @faster-tax})))
+        "murmuration cannot know that the tests passed at that revision")
+    (is (nil? (baseline/load root)))))
+
+(deftest a-difference-in-what-go-test-depends-on-runs-everything
+  (let [recorded (fn [edn]
+                   (let [{:keys [root]} (shop/copy! {"murmuration.edn" (pr-str edn)})]
+                     (go-run root [] {})
+                     root))
+        differs (fn [root change]
+                  (baseline/save! root (merge (baseline/load root) change)))]
+    (testing "the go flags"
+      (let [root (recorded {:go-flags ["-count=1"]})]
+        (is (= {} (:asked (go-run root [] {}))) "the same flags and no edit: nothing runs")
+        (differs root {:go-flags ["-short"]})
+        (let [r (go-run root [] {})]
+          (is (= 9 (asked-count r)))
+          (is (str/includes? (:printed r) "the baseline go flags changed: +go-flag -count=1, -go-flag -short")))
+        (is (= {} (:asked (go-run root [] {}))) "that run was recorded with the flags of now")))
+    (testing "the order of the go flags"
+      (let [root (recorded {:go-flags ["-short" "-race"]})]
+        (differs root {:go-flags ["-race" "-short"]})
+        (is (str/includes? (:printed (go-run root [] {})) "the baseline go flags changed: another order"))))
+    (testing "the go version"
+      (let [root (recorded {})
+            r (go-run root [] {:version "go version go1.28.0 linux/amd64\n"})]
+        (is (= 9 (asked-count r)))
+        (is (str/includes? (:printed r) "the baseline go version changed: "))
+        (is (str/includes? (:printed r) "go1.28.0"))))
+    (testing "the tags"
+      (let [root (recorded {})
+            r (go-run root ["--tags" "integration"] {})]
+        (is (= 9 (asked-count r)))
+        (is (str/includes? (:printed r) "the baseline tags changed: +tag integration"))
+        (is (= {} (:asked (go-run root ["--tags" "integration"] {}))))))
+    (testing "the key"
+      (let [root (recorded {})
+            r (go-run root ["--key" "db=1"] {})]
+        (is (= 9 (asked-count r)))
+        (is (str/includes? (:printed r) "the baseline key changed: +key db=1"))
+        (is (= {} (:asked (go-run root ["--key" "db=1"] {}))))))
+    (testing "what the git tree cannot show: nested repositories and link targets"
+      (let [root (recorded {})]
+        (differs root {:links "other"})
+        (let [r (go-run root [] {})]
+          (is (= 9 (asked-count r)))
+          (is (str/includes? (:printed r) "the baseline links changed")))))))
+
+(deftest a-plan-from-the-library-sees-the-go-flags-and-the-go-version
+  (let [{:keys [root]} (shop/copy!)
+        _ (go-run root [] {})
+        st (baseline/load root)
+        plan #(shop/with-stub-shell {}
+                (fn [] (run/plan {:root root :since (:tree st) :tree (:tree st) :classpath []})))]
+    (is (= [] (:run (plan))))
+    (baseline/save! root (assoc st :go-version "go version go1.20.0 linux/amd64"))
+    (let [found (plan)]
+      (is (= 9 (count (:run found))))
+      (is (some #(str/includes? % "go1.20.0") (:because found))))))
+
+(deftest a-record-of-another-runner-is-not-a-go-record
+  (let [{:keys [root]} (shop/copy!)]
+    (baseline/save! root (baseline/state root))
+    (let [r (go-run root [] {})]
+      (is (= 9 (asked-count r)) "the Clojure tests passed there, the Go tests did not run")
+      (is (str/includes? (:printed r) "no green run is recorded yet")))))
+
+(deftest a-record-of-another-directory-says-nothing-about-this-one
+  (let [top (shop/temp-dir "murmuration-go-two")
+        roots (for [d ["one" "two"]] (io/file top d))]
+    (doseq [root roots
+            [p text] (shop/files-of shop/shop-go)]
+      (shop/put-file! root p text))
+    (shop/git! top "init" "-q")
+    (shop/git! top "add" ".")
+    (shop/git! top "commit" "-q" "-m" "two modules")
+    (is (= 0 (:code (go-run (first roots) [] {}))))
+    (is (str/includes? (:printed (go-run (second roots) ["--plan"] {}))
+                       "0 changed files")
+        "the plan of the second module compares with HEAD")
+    (is (not (str/includes? (:printed (go-run (second roots) ["--plan"] {})) "everything runs")))
+    (is (str/includes? (:printed (go-run (second roots) [] {})) "no green run is recorded yet"))
+    (is (= [{} {}] (mapv #(:asked (go-run % [] {})) roots)) "each has its own record")))
+
+(deftest a-go-version-that-cannot-be-read-is-an-error
+  (let [{:keys [root]} (shop/copy!)
+        state (:state (force (:go run/adapters)))]
+    (with-redefs [clojure.java.shell/sh (fn [& _] {:exit 1 :out "" :err "go: no such tool\nchain"})]
+      (let [e (try (state root {}) nil (catch Exception e e))]
+        (is (= "murmuration: go version failed: go: no such tool chain" (ex-message e)))))
+    (with-redefs [clojure.java.shell/sh (fn [& _] (throw (java.io.IOException. "no go")))]
+      (let [e (try (state root {}) nil (catch Exception e e))]
+        (is (= "murmuration: go version failed: no go" (ex-message e)))))))

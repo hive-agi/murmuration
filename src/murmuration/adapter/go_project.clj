@@ -414,6 +414,20 @@
 
 (defn- unchanged? [_root _since _settings _path] false)
 
+(defn- state
+  "What a go test run depends on beside the files, the tags and the key: the
+  flags passed to it and the output of `go version`, asked in `root` because
+  the go.mod there may name another toolchain. A go version that cannot be
+  read is an exception with one clear line."
+  [root settings]
+  (let [failed #(throw (ex-info (str "murmuration: go version failed: " %) {:root (str root)}))
+        {:keys [exit out err]} (try (shell/sh "go" "version" :dir (str root))
+                                    (catch java.io.IOException e (failed (one-line e))))]
+    (when-not (and (zero? exit) (not (str/blank? out)))
+      (failed (str/trim (str/replace (str err) #"\s+" " "))))
+    {:go-flags (vec (:go-flags settings))
+     :go-version (str/trim out)}))
+
 (defn- package-of [module]
   (if (str/ends-with? module ".test")
     (subs module 0 (- (count module) 5))
@@ -549,7 +563,8 @@
   nested module (a directory below root with its own go.mod). :build-input?
   answers [root path] and is true for a path the Go build reads itself, which
   is never made known by a file subject. :test-parts answers the test subject's
-  package and test name from the subject itself."
+  package and test name from the subject itself. :state is what a green run
+  records beside the tree, the tags and the key, so Go runs are remembered."
   {:language language
    :settings settings
    :dirs dirs
@@ -560,6 +575,7 @@
    :build-input? (fn [root path] (build-input? root path))
    :outside-build? (fn [root] (outside-build? root))
    :unchanged? unchanged?
+   :state state
    :test-name test-name
    :test-parts (fn [s] [(package-of (str (or (:module s) ""))) (str (:name s))])
    :run-tests run-tests})

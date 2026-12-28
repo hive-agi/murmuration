@@ -25,7 +25,7 @@
 (defn- git-dir [root]
   (git-out root "rev-parse" "--absolute-git-dir"))
 
-(defn- project-key
+(defn project-key
   "The project's directory in the repository: \".\" at the top, otherwise its
   path without a trailing slash."
   [root]

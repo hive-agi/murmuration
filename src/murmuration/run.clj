@@ -3,20 +3,25 @@
 
   With murmuration on the classpath of the project's test run (see
   examples/shop):
-    clojure ... -M:test -m murmuration.run    what differs from HEAD
+    clojure ... -M:test -m murmuration.run    what the change reaches
       --since main    what differs from another revision
       --plan          say what would run and why, run nothing
       --format edn|json   with --plan: print the plan as one value, nothing else
       --tags a,b      Go build tags: wins over :tags in murmuration.edn
       --key TEXT      a fact outside the repository; part of the baseline key
 
-  The revision must be one whose tests passed: what is skipped is skipped
-  because it passed there.
+  The change is what differs from HEAD, for Clojure. A Go project remembers its
+  last green run: the change is what differs from that, and with none recorded
+  everything runs (--plan then compares with HEAD).
+
+  A revision named with --since must be one whose tests passed: what is skipped
+  is skipped because it passed there. Such a run is not remembered.
 
   Settings, all optional, in murmuration.edn:
     :language the language adapter, :clojure when absent (:go for a go.mod)
     :aliases  aliases of the test run, [:test] by default
     :tags     Go build tags, none by default
+    :go-flags flags for go test, none by default
     :key      facts outside the repository, [] by default
     :aside    files, and directories ending in \"/\", that no test depends on
               unless its code reads files. Such a test is always selected."
@@ -24,8 +29,8 @@
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [murmuration.adapter.baseline :as baseline]
             [murmuration.adapter.git :as git]
+            [murmuration.adapter.last-run :as last-run]
             [murmuration.edges :as edges]
             [murmuration.graph :as graph])
   (:import (java.nio.file Files)
@@ -98,30 +103,6 @@
 (defn- delete-tree [dir]
   (doseq [f (reverse (file-seq dir))] (io/delete-file f true)))
 
-(defn- read-baseline
-  "The recorded baseline of `root`: {:baseline state-or-nil :error nil} or,
-  when a baseline file is there and cannot be read or does not load, {:baseline
-  nil :error one-line-reason}. A missing file is simply no baseline."
-  [root]
-  (try
-    (let [f (baseline/record-file root)]
-      (cond
-        (not (.isFile f)) {:baseline nil :error nil}
-        :else
-        (do
-          (try
-            (edn/read-string (slurp f))
-            (catch Exception e
-              (throw (ex-info (str "the baseline file " (.getPath f) " cannot be read: " (or (ex-message e) (str e))) {}))))
-          (let [loaded (baseline/load root)]
-            (if (nil? loaded)
-              {:baseline nil
-               :error (str "the baseline file " (.getPath f) " is there but does not load: its tree is no longer in the repository or its entry is not a state")}
-              {:baseline loaded :error nil})))))
-    (catch Exception e
-      {:baseline nil :error (let [s (or (ex-message e) (str e))]
-                              (str/replace s #"\s+" " "))})))
-
 (defn plan
   "What the difference between `since` and the working tree in `root` selects.
     :classpath  entries of the test run; its dependencies that call back into
@@ -134,17 +115,20 @@
     :key        optional vector of facts outside the repository, added to the
                 project's :key; a recorded baseline whose key differs makes
                 the whole domain run
+    :state      optional last-run/state of the project now; computed here when
+                absent and the recorded baseline is one of this adapter
+    :everything optional reason, one line, to run the whole domain
   Returns {:run [{:ns symbol :why [ids] :package p :test t}] :skip [symbols]
   :all? reason-or-nil :because [paths] :changed [paths] :language :tags :key
   :since}."
-  [{:keys [root since classpath tree tags key] :as args}]
+  [{:keys [root since classpath tree tags key state everything] :as args}]
   (let [adapter (or (:adapter args) (adapter-for root))
         edn (read-edn root "murmuration.edn")
         settings0 ((:settings adapter) root edn)
         settings (cond-> settings0
                    (contains? args :tags) (assoc :tags (vec (or tags []))))
         current-key (vec (sort (distinct (map str (concat (:key settings0) key)))))
-        {:keys [baseline error]} (read-baseline root)
+        {:keys [baseline error]} (last-run/recorded root)
         recorded-key (vec (sort (distinct (map str (:key baseline)))))
         key-diff (when (and baseline (not= recorded-key current-key))
                    (vec (sort (concat (map #(str "+key " %) (remove (set recorded-key) current-key))
@@ -155,6 +139,8 @@
         tags-diff (when (and baseline (not= recorded-tags current-tags))
                     (vec (sort (concat (map #(str "+tag " %) (remove recorded-tags current-tags))
                                        (map #(str "-tag " %) (remove current-tags recorded-tags))))))
+        state-diff (when-let [own (last-run/own adapter baseline)]
+                     (last-run/differences own (or state (last-run/state root adapter settings))))
         baseline-reason (when error (str "the baseline cannot be read: " error))
         outside (when-let [ob (:outside-build? adapter)] (ob root))
         dir (temp-dir)]
@@ -188,7 +174,8 @@
                                                 (or (file-subject? p)
                                                     ((aside-fn root since adapter settings) p))))})
             change (cond-> change
-                     (or key-diff tags-diff error outside) (assoc :affects-all? true))
+                     (or key-diff tags-diff state-diff error outside everything)
+                     (assoc :affects-all? true))
             {:keys [value witness]} (graph/select graphs change (edges/test-ids (second graphs)))
             by-id (into {} (map (juxt :id identity)) (:subjects (second graphs)))
             name-of #(when-let [s (get by-id %)] ((:test-name adapter) s))
@@ -204,11 +191,14 @@
          :all? (cond
                  baseline-reason baseline-reason
                  outside (:reason outside)
+                 everything everything
                  tags-diff (str "the baseline tags changed: " (str/join ", " tags-diff))
                  key-diff (str "the baseline key changed: " (str/join ", " key-diff))
+                 state-diff (:reason state-diff)
                  (:affects-all? witness) (:reason witness)
                  :else nil)
-         :because (vec (concat unknown (when outside [(:because outside)]) (or tags-diff []) (or key-diff []) (when error ["baseline.edn"]) (mapcat :unresolved graphs)))
+         :because (vec (concat unknown (when outside [(:because outside)]) (or tags-diff []) (or key-diff [])
+                               (:because state-diff) (when error ["baseline.edn"]) (mapcat :unresolved graphs)))
          :changed changed
          :language (or (:language adapter) :clojure)
          :tags (vec (:tags settings))
@@ -298,10 +288,11 @@
   (doseq [line (lines found)] (println line)))
 
 (defn options
-  "The command-line options as a map. --format edn|json needs --plan: the
-  value is the plan and nothing else, so it never mixes with test output."
+  "The command-line options as a map. :since is there only when --since is
+  given. --format edn|json needs --plan: the value is the plan and nothing
+  else, so it never mixes with test output."
   [args]
-  (let [acc (loop [[a & more] args acc {:since "HEAD"}]
+  (let [acc (loop [[a & more] args acc {}]
               (case a
                 nil acc
                 "--plan" (recur more (assoc acc :plan? true))
@@ -393,34 +384,55 @@
   (let [s (str/replace (or (ex-message t) (str t)) #"\s+" " ")]
     (if (str/starts-with? s "murmuration:") s (str "murmuration: " s))))
 
+(defn- comparison
+  "What a run or a plan compares the working tree with, as arguments of `plan`.
+    --since REVISION   that revision
+    a recorded run     its tree, when the adapter remembers its runs
+    no recorded run    a run takes everything; --plan compares with HEAD
+  :state is there exactly when a green run may be recorded: a run against a
+  named revision is not, since nothing here knows that its tests passed."
+  [{:keys [since plan?]} root adapter settings]
+  (let [remembers? (and (:state adapter) (nil? since))
+        own (when remembers? (last-run/own adapter (:baseline (last-run/recorded root))))
+        state (when (and remembers? (or own (not plan?)))
+                (last-run/state root adapter settings))]
+    (cond
+      own {:since (:tree own) :tree (:tree state) :state state}
+      state {:since (:tree state) :tree (:tree state) :state state
+             :everything "no green run is recorded yet"}
+      :else {:since (or since "HEAD")})))
+
 (defn execute
   "What `-main` does, returning the exit code: make the plan for `opts` in
   directory `root` and print it, then run the selected tests with the
   adapter's :run-tests unless --plan was asked. The runner receives one map
-  {:root :settings :names :plan} and answers true (or a map whose :ok? says
-  whether every selected test passed). 0 when every selected test passed, 1
-  when one failed."
+  {:root :settings :names :plan} and answers true or a map whose :ok? is true
+  when every selected test ran and passed. 0 when every selected test passed,
+  1 when one failed. A green run of an adapter that remembers its runs is
+  recorded, with the state the project had before the tests ran."
   [opts root]
   (let [adapter (adapter-for root)
-        edn (read-edn root "murmuration.edn")
         entries (enumeration-seq (StringTokenizer. (System/getProperty "java.class.path")
                                                    java.io.File/pathSeparator))
-        found (plan (cond-> {:root root :since (:since opts) :classpath entries :adapter adapter}
+        settings (cond-> ((:settings adapter) root (read-edn root "murmuration.edn"))
+                   (contains? opts :tags) (assoc :tags (vec (:tags opts))))
+        {:keys [state] :as compared} (comparison opts root adapter settings)
+        found (plan (cond-> (merge {:root root :classpath entries :adapter adapter} compared)
                       (contains? opts :tags) (assoc :tags (:tags opts))
                       (:key opts) (assoc :key (:key opts))))
-        settings (cond-> ((:settings adapter) root edn)
-                   (contains? opts :tags) (assoc :tags (vec (:tags opts))))
-        plan? (:plan? opts)
-        format (:format opts)
         names (map :ns (:run found))]
-    (if format
-      (print-plan (plan-data found) format)
+    (if (:format opts)
+      (print-plan (plan-data found) (:format opts))
       (explain found))
-    (if (and (seq names) (not plan?))
-      (let [r ((:run-tests adapter) {:root root :settings settings :names names :plan found})
-            ok? (if (map? r) (not (false? (:ok? r))) (boolean r))]
-        (if ok? 0 1))
-      0)))
+    (if (:plan? opts)
+      0
+      (let [r (if (seq names)
+                ((:run-tests adapter) {:root root :settings settings :names names :plan found})
+                true)
+            ok? (boolean (if (map? r) (:ok? r) r))]
+        (when (and ok? state)
+          (last-run/record! root (assoc state :key (:key found))))
+        (if ok? 0 1)))))
 
 (defn -main [& args]
   (try
