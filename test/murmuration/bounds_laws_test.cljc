@@ -9,7 +9,8 @@
             [murmuration.edges :as edges]
             [murmuration.graph :as graph]
             [murmuration.subject :as subject]
-            [clojure.test :refer [deftest is testing]]))
+            [clojure.test :refer [deftest is testing]]
+            [murmuration.impact-walk-test :as impact-walk]))
 
 (def ^:private fixed-ids ["a" "b" "c" "d" "t1-test" "t2-test"])
 (def ^:private id-set (gen/elements fixed-ids))
@@ -199,6 +200,67 @@
                       (= (set (filter bounded-all ts))
                          (selected cuts change ts))))
                   by-bound))))))
+
+(def ^:private gen-any-delta
+  "A delta of every form: body, interface, both, equal texts, no text."
+  (gen/fmap (fn [[id texts]] (assoc texts :id id))
+            (gen/tuple id-set
+                       (gen/elements [{:old-body "a" :new-body "b"}
+                                      {:old-interface "a" :new-interface "b"}
+                                      {:old-body "a" :new-body "b"
+                                       :old-interface "a" :new-interface "b"}
+                                      {:old-body "a" :new-body "b"
+                                       :old-interface "a" :new-interface "a"}
+                                      {:old-body "a" :new-body "a"}
+                                      {}]))))
+
+(def ^:private gen-any-change
+  (gen/fmap (fn [[ds aa?]]
+              (cond-> {:rev 1 :deltas ds}
+                aa? (assoc :affects-all? true)))
+            (gen/tuple (gen/vector gen-any-delta 0 3)
+                       (gen/frequency [[19 (gen/return false)] [1 (gen/return true)]]))))
+
+(def ^:private gen-walked-scenario
+  "gen-scenario, three times in four without its affects-all triggers: with
+  them most changes select everything and no walk is compared."
+  (gen/fmap (fn [[scenario keep?]]
+              (if keep?
+                scenario
+                (update scenario :graphs
+                        (partial mapv (fn [gr]
+                                        (update gr :edges
+                                                (partial filterv #(not= :affects-all (:kind %)))))))))
+            (gen/tuple gen-scenario
+                       (gen/frequency [[3 (gen/return false)] [1 (gen/return true)]]))))
+
+(defn- reference-selected
+  "What the old walk selects: a test with a bound is asked on the graphs cut
+  to that bound, any other test on the whole graphs."
+  [graphs change tests]
+  (let [modules (module-of-graphs graphs)
+        effective (effective-bounds graphs modules)
+        whole (impact-walk/reference-impact graphs change)]
+    (if (:affects-all? whole)
+      (set tests)
+      (set (filter (fn [t]
+                     (contains?
+                      (:ids (if-let [bound (id-bound-fn effective modules t)]
+                              (impact-walk/reference-impact
+                               (mapv #(cut-graph % bound modules) graphs) change)
+                              whole))
+                      t))
+                   tests)))))
+
+(defspec impact-and-select-equal-the-old-walk
+  2000
+  (prop/for-all [{:keys [graphs]} gen-walked-scenario
+                 change gen-any-change]
+    (let [tests (scenario-tests graphs)]
+      (and (= (impact-walk/reference-impact graphs change)
+              (graph/impact graphs change))
+           (= (reference-selected graphs change tests)
+              (selected graphs change tests))))))
 
 (defspec why-agrees-with-select
   300

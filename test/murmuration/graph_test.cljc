@@ -7,7 +7,8 @@
             [clojure.test.check.properties :as prop]
             [murmuration.edges :as edges]
             [murmuration.graph :as graph]
-            [murmuration.subject :as subject]))
+            [murmuration.subject :as subject]
+            [murmuration.impact-walk-test :as impact-walk]))
 
 (defn- s [id kind]
   (subject/make {:id id :kind kind :lang "x" :interface id :body id}))
@@ -310,82 +311,6 @@
             (gen/tuple (gen/vector gen-id 0 4) (gen/vector gen-edge 0 10))))
 (def gen-changed (gen/vector gen-id 1 3))
 
-(defn- reference-impact
-  "The old impact walk, kept here as the reference the frontier walk must equal."
-  [graphs change]
-  (let [graphs (if (map? graphs) [graphs] graphs)
-        union (vec (mapcat :edges graphs))
-        all-ids (set (mapcat #(map :id (:subjects %)) graphs))
-        whole (cond
-                (:affects-all? change) "change marked affects-all"
-                (some edges/affects-all? graphs) "graph marked affects-all"
-                :else nil)
-        by-to (reduce (fn [m e]
-                        (if (= "*" (:to e))
-                          m
-                          (update m (:to e) (fnil conj []) e)))
-                      {} union)
-        always (set (for [e union
-                          :when (and (= "*" (:to e))
-                                     (not= "*" (:from e)))]
-                      (:from e)))
-        triggers (set (for [e union
-                            :when (and (= :affects-all (:kind e))
-                                       (= "*" (:from e)))]
-                        (:to e)))
-        initial (reduce (fn [acc d]
-                          (let [has-i (or (contains? d :old-interface) (contains? d :new-interface))
-                                has-b (or (contains? d :old-body) (contains? d :new-body))
-                                interface? (if-not (or has-i has-b)
-                                             true
-                                             (and has-i (not= (:old-interface d) (:new-interface d))))
-                                body? (if-not (or has-i has-b)
-                                        true
-                                        (and has-b (not= (:old-body d) (:new-body d))))]
-                            (cond-> acc
-                              (or interface? body?)
-                              (-> (update :affected conj (:id d))
-                                  (cond-> interface? (update :iface conj (:id d)))))))
-                        {:affected #{} :iface #{}}
-                        (:deltas change))]
-    (cond
-      whole
-      {:ids all-ids :affects-all? true :reason whole}
-
-      (empty? (:affected initial))
-      {:ids #{} :affects-all? false :reason nil}
-
-      :else
-      (let [start {:affected (into (:affected initial) always)
-                   :iface (into (:iface initial) always)}
-            step (fn [{:keys [affected iface]}]
-                   (let [body-adds (for [x affected
-                                         e (by-to x)
-                                         :when (= :body (:on e))]
-                                     [(:from e) (contains? iface x)])
-                         iface-adds (for [x iface
-                                          e (by-to x)]
-                                      [(:from e) true])
-                         all-adds (concat body-adds iface-adds)
-                         new-iface (into iface
-                                         (keep (fn [[id via-iface?]]
-                                                 (when (and via-iface?
-                                                            (not (contains? iface id)))
-                                                   id))
-                                               all-adds))
-                         new-affected (into affected (map first all-adds))]
-                     (when (or (not= new-affected affected)
-                               (not= new-iface iface))
-                       {:affected new-affected :iface new-iface})))
-            final (loop [state start]
-                    (if-let [next (step state)]
-                      (recur next)
-                      state))
-            displaced (:affected final)]
-        (if (some displaced triggers)
-          {:ids all-ids :affects-all? true :reason "affects-all trigger moved"}
-          {:ids displaced :affects-all? false :reason nil})))))
-
 (def gen-delta
   (gen/one-of [(gen/fmap d-body gen-id) (gen/fmap d-iface gen-id)]))
 
@@ -399,7 +324,7 @@
   40
   (prop/for-all [gr gen-graph
                  change gen-change]
-    (= (reference-impact gr change) (graph/impact gr change))))
+    (= (impact-walk/reference-impact gr change) (graph/impact gr change))))
 
 (defspec selection-is-a-partition
   50
