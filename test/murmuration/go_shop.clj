@@ -104,36 +104,41 @@
                           (json/generate-string {:Action a :Package pkg :Test n})))
          "\n")))
 
+(def go-env
+  "The environment of the real go calls: this one with a GOCACHE of its own,
+  which is deleted when the JVM ends."
+  (delay
+    (let [dir (temp-dir "murmuration-go-build")]
+      (.addShutdownHook (Runtime/getRuntime)
+                        (Thread. #(doseq [f (reverse (file-seq dir))] (io/delete-file f true))))
+      {:dir dir
+       :env (assoc (into {} (System/getenv))
+                   "GOCACHE" (.getAbsolutePath (io/file dir "gocache")))})))
+
+(def ^:private analyzer
+  "The path of the analyzer built from adapters/go, or nil without a go program."
+  (delay
+    (let [{:keys [dir env]} @go-env
+          exe (.getAbsolutePath (io/file dir "murmuration-go"))
+          {:keys [exit out err]}
+          (try
+            (shell/sh "go" "build" "-o" exe "."
+                      :dir (.getAbsolutePath (io/file "adapters/go")) :env env)
+            (catch java.io.IOException e
+              (when-not (str/blank? (System/getenv "CI"))
+                (throw (ex-info (str "go build of the analyzer could not start (a go toolchain is required): "
+                                     (or (ex-message e) (str e)))
+                                {})))))]
+      (cond
+        (nil? exit) nil
+        (zero? exit) exe
+        :else (throw (ex-info (str "go build of the analyzer failed: " err out) {:exit exit}))))))
+
 (defn build-analyzer!
-  "Build adapters/go into a temp binary with a private GOCACHE and return its
-  absolute path, or nil when the go program cannot be started: then the test
-  prints one line \"skipped: no go program\" and passes, unless CI is true,
-  where a missing go stays an error. A go build that starts and fails is an
-  error."
+  "The absolute path of the analyzer, built once from adapters/go, or nil when
+  the go program cannot be started: then the test prints one line \"skipped: no
+  go program\" and passes, unless CI is set, where a missing go stays an error.
+  A go build that starts and fails is an error."
   []
-  (let [dir (temp-dir "murmuration-go-build")
-        exe (io/file dir "murmuration-go")
-        cache (io/file dir "gocache")
-        home (System/getProperty "user.home")
-        env (assoc (into {} (map (fn [[k v]] [(str k) (str v)]) (System/getenv)))
-                   "GOCACHE" (.getAbsolutePath cache)
-                   "HOME" home
-                   "GOPATH" (str home "/go"))
-        result (try
-                 (shell/sh "go" "build" "-o" (.getAbsolutePath exe) "."
-                           :dir (.getAbsolutePath (io/file "adapters/go"))
-                           :env env)
-                 (catch java.io.IOException e
-                   (if (str/blank? (System/getenv "CI"))
-                     {:no-go true}
-                     (throw (ex-info (str "go build of the analyzer could not start (a go toolchain is required): "
-                                          (or (ex-message e) (str e)))
-                                     {})))))]
-    (if (:no-go result)
-      (do (println "skipped: no go program")
-          nil)
-      (let [{:keys [exit out err]} result]
-        (when-not (zero? exit)
-          (throw (ex-info (str "go build of the analyzer failed (a go toolchain is required): " err out)
-                          {:exit exit})))
-        (.getAbsolutePath exe)))))
+  (or @analyzer
+      (println "skipped: no go program")))
