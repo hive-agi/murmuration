@@ -80,7 +80,7 @@
         (when (seq v) v)))))
 
 (defn- pom-version []
-  (when-let [r (io/resource "META-INF/maven/murmuration/murmuration/pom.properties")]
+  (when-let [r (io/resource "META-INF/maven/io.github.hive-agi/murmuration/pom.properties")]
     (with-open [rdr (io/reader r)]
       (some (fn [line]
               (let [[k v] (str/split (str/trim line) #"=" 2)]
