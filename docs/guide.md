@@ -185,7 +185,7 @@ To run the tests in another way, take the plan as JSON:
 clojure -Sdeps "$M" -M -m murmuration.run --plan --format json > plan.json &&
 jq -r '.packages[] | "\(.package) ^(\(.tests | join("|")))$"' plan.json |
 while read -r package tests; do
-  go test "$package" -run "$tests" || exit 1
+  go test -count=1 "$package" -run "$tests" || exit 1
 done
 ```
 
