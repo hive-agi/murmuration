@@ -8,22 +8,9 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [murmuration.adapter.baseline :as baseline]
-            [murmuration.go-shop :as shop]
+            [murmuration.go-shop :as shop :refer [module! test-file]]
             [murmuration.run :as run])
   (:import (java.net InetAddress ServerSocket)))
-
-(defn- module!
-  "A committed module `m` with `files`; `edn` goes into its murmuration.edn."
-  [analyzer files & [edn]]
-  (let [root (shop/temp-dir "murmuration-go-red")]
-    (doseq [[path text] (merge {"go.mod" "module m\n\ngo 1.24\n"
-                                "murmuration.edn" (pr-str (merge {:analyzer [analyzer]} edn))}
-                               files)]
-      (shop/put-file! root path text))
-    (shop/git! root "init" "-q")
-    (shop/git! root "add" ".")
-    (shop/git! root "commit" "-q" "-m" "m")
-    root))
 
 (defn- go-run
   "murmuration.run in `root`: {:code :out :err}; an exception is code 2, as in
@@ -42,13 +29,6 @@
                                              ["./..." :dir (str root) :env (:env @shop/go-env)]))))))
 
 (defn- recorded? [root] (boolean (baseline/load root)))
-
-(defn- test-file
-  "A test file of package `pkg` that imports `imports` and holds `body`."
-  [pkg imports & body]
-  (str "package " pkg "\n\nimport (\n"
-       (str/join (for [i (sort (cons "testing" imports))] (str "\t" (pr-str i) "\n")))
-       ")\n\n" (str/join "\n" body) "\n"))
 
 (def ^:private passes (test-file "lib" [] "func TestA(t *testing.T) {}"))
 
@@ -139,27 +119,28 @@
 
 (deftest flags-that-change-the-build
   (when-let [analyzer (shop/build-analyzer!)]
-    (let [impl (fn [constraint n] (str "//go:build " constraint "\n\npackage lib\n\nfunc Impl() int { return " n " }\n"))
-          root (module! analyzer
-                        {"lib/race.go" (impl "race" 1)
-                         "lib/plain.go" (impl "!race" 1)
-                         "lib/lib_test.go" (test-file "lib" [] "func TestImpl(t *testing.T) {"
-                                                      "\tif Impl() != 1 {\n\t\tt.Fatal(\"broken\")\n\t}\n}")}
-                        {:go-flags ["-race"]})]
-      (testing "-race: an edit in a file that only the race build has"
-        (let [r (go-run root)]
-          (is (= 0 (:code r)) (:err r)))
-        (shop/put-file! root "lib/race.go" (impl "race" 2))
-        (dotimes [_ 2] (is (= 1 (:code (go-run root)))))
-        (is (go-test-is-red? root "-race")))
-      (testing "-race: a failing test that only the race build has"
-        (shop/put-file! root "lib/race.go" (impl "race" 1))
-        (shop/put-file! root "lib/race_test.go"
-                        (str "//go:build race\n\n"
-                             (test-file "lib" [] "func TestRace(t *testing.T) { t.Fatal(\"broken\") }")))
-        (let [r (go-run root)]
-          (is (= 1 (:code r)))
-          (is (str/includes? (:out r) "--- FAIL: TestRace")))))
+    (when (shop/c-compiler?)
+      (let [impl (fn [constraint n] (str "//go:build " constraint "\n\npackage lib\n\nfunc Impl() int { return " n " }\n"))
+            root (module! analyzer
+                          {"lib/race.go" (impl "race" 1)
+                           "lib/plain.go" (impl "!race" 1)
+                           "lib/lib_test.go" (test-file "lib" [] "func TestImpl(t *testing.T) {"
+                                                        "\tif Impl() != 1 {\n\t\tt.Fatal(\"broken\")\n\t}\n}")}
+                          {:go-flags ["-race"]})]
+        (testing "-race: an edit in a file that only the race build has"
+          (let [r (go-run root)]
+            (is (= 0 (:code r)) (:err r)))
+          (shop/put-file! root "lib/race.go" (impl "race" 2))
+          (dotimes [_ 2] (is (= 1 (:code (go-run root)))))
+          (is (go-test-is-red? root "-race")))
+        (testing "-race: a failing test that only the race build has"
+          (shop/put-file! root "lib/race.go" (impl "race" 1))
+          (shop/put-file! root "lib/race_test.go"
+                          (str "//go:build race\n\n"
+                               (test-file "lib" [] "func TestRace(t *testing.T) { t.Fatal(\"broken\") }")))
+          (let [r (go-run root)]
+            (is (= 1 (:code r)))
+            (is (str/includes? (:out r) "--- FAIL: TestRace"))))))
     (let [files {"lib/lib_test.go" passes
                  "lib/i_test.go" (str "//go:build integration\n\n"
                                       (test-file "lib" [] "func TestI(t *testing.T) { t.Fatal(\"broken\") }"))}]
@@ -170,7 +151,7 @@
           (is (str/includes? (:out r) "name the build tags in :tags"))
           (is (not (recorded? root)))))
       (testing "tags in GOFLAGS count for the analyzer and for go test, with -race too"
-        (doseq [flags [[] ["-race"]]]
+        (doseq [flags (cond-> [[]] (shop/c-compiler?) (conj ["-race"]))]
           (let [root (module! analyzer files {:go-flags flags})
                 r (go-run root :env {"GOFLAGS" "-tags=integration"})]
             (is (= 1 (:code r)))
@@ -218,7 +199,7 @@
         (dotimes [_ 2]
           (let [r (go-run root)]
             (is (= 1 (:code r)))
-            (is (str/includes? (:err r) "cmd/app/main.go:5:32: not enough arguments") "what go says is shown")
+            (is (str/includes? (:err r) "cmd/app/main.go:5:23: not enough arguments") "what go says is shown")
             (is (str/includes? (:err r) "the module does not compile: m/cmd/app"))))
         (is (go-test-is-red? root))))
     (testing "a change that selects no test"

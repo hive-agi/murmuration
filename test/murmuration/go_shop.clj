@@ -49,6 +49,26 @@
      (git! root "commit" "-q" "-m" "shop-go")
      {:root root :files files})))
 
+(defn module!
+  "A committed Go module `m` with `files`; `edn` goes into its murmuration.edn."
+  [analyzer files & [edn]]
+  (let [root (temp-dir "murmuration-go-module")]
+    (doseq [[path text] (merge {"go.mod" "module m\n\ngo 1.24\n"
+                                "murmuration.edn" (pr-str (merge {:analyzer [analyzer]} edn))}
+                               files)]
+      (put-file! root path text))
+    (git! root "init" "-q")
+    (git! root "add" ".")
+    (git! root "commit" "-q" "-m" "m")
+    root))
+
+(defn test-file
+  "A Go test file of package `pkg` that imports `imports` and holds `body`."
+  [pkg imports & body]
+  (str "package " pkg "\n\nimport (\n"
+       (str/join (for [i (sort (cons "testing" imports))] (str "\t" (pr-str i) "\n")))
+       ")\n\n" (str/join "\n" body) "\n"))
+
 (defn fixture-map []
   (json/parse-string (slurp fixture) false))
 
@@ -142,6 +162,20 @@
         (nil? exit) nil
         (zero? exit) exe
         :else (throw (ex-info (str "go build of the analyzer failed: " err out) {:exit exit}))))))
+
+(def ^:private cgo?
+  "Does go build with cgo here? It does not when it finds no C compiler."
+  (delay (= "1" (str/trim (:out (shell/sh "go" "env" "CGO_ENABLED" :env (:env @go-env)))))))
+
+(defn c-compiler?
+  "Is there a C compiler for go, as -race needs? Without one the test prints one
+  line \"skipped: no C compiler\" and goes on, unless CI is set: there it is an
+  error, as for a missing go."
+  []
+  (cond
+    @cgo? true
+    (str/blank? (System/getenv "CI")) (println "skipped: no C compiler")
+    :else (throw (ex-info "go finds no C compiler, which the tests with -race need" {}))))
 
 (defn build-analyzer!
   "The absolute path of the analyzer, built once from adapters/go, or nil when

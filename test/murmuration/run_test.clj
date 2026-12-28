@@ -203,7 +203,9 @@
                    (let [code (atom nil)
                          printed (with-out-str (reset! code (run/execute (run/options args) root)))]
                      {:code @code :ran @ran :printed printed})))
-            all '#{a.core-test a.other-test}]
+            all '#{a.core-test a.other-test}
+            ;; one in the test directory is new against HEAD, and a test itself
+            still (if (str/starts-with? path "test/") '#{a.gen} #{})]
         (write! root (assoc files ".gitignore" "gen.*\nnotes.txt\n"))
         (git! root "init" "-q")
         (git! root "add" ".")
@@ -212,7 +214,7 @@
                       "notes.txt" "mine"})
         (is (= 0 (:code (go))))
         (io/delete-file (io/file root "notes.txt"))
-        (is (= #{} (:ran (go))) "a file outside the classpath does not count")
+        (is (= still (:ran (go))) "a file outside the classpath does not count")
         (io/delete-file (io/file root path))
         (reset! red? true)
         (dotimes [_ 2]
