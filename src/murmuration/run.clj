@@ -118,14 +118,18 @@
     :state      optional last-run/state of the project now; computed here when
                 absent and the recorded baseline is one of this adapter
     :everything optional reason, one line, to run the whole domain
+    :ignored    optional, the files git ignored in the last green run of an
+                adapter that does not remember its runs (path -> content hash,
+                last-run/kept-ignored); for one that does, the record has them
   A test that skipped itself in the last green run proved nothing there, so it
   is selected again: its entry has a :note that says so, and no :why.
   Returns {:run [{:ns symbol :why [ids] :package p :test t}] :skip [symbols]
   :all? reason-or-nil :because [paths] :changed [paths] :moved? :single-tests?
-  :language :tags :key :since}. :moved? is false when nothing differs from
-  `since`, also not a file that git ignores and the graph holds;
-  :single-tests? says that the entries are tests and not test namespaces."
-  [{:keys [root since classpath tree tags key state everything] :as args}]
+  :language :tags :key :since :ignored}. :ignored is what the next plan needs to
+  see that an ignored file is gone, which no revision shows. :moved? is false
+  when nothing differs from `since`, also not a file that git ignores and the
+  graph holds; :single-tests? says that the entries are tests and not test namespaces."
+  [{:keys [root since classpath tree tags key state everything ignored] :as args}]
   (let [adapter (or (:adapter args) (adapter-for root))
         edn (read-edn root "murmuration.edn")
         settings0 ((:settings adapter) root edn)
@@ -160,6 +164,13 @@
             changed (if tree
                       (git/changed-paths root since tree)
                       (git/changed-paths root since))
+            in-graph? (set (keep :file (:subjects (second graphs))))
+            ignored-input? (or (:ignored-input? adapter) (constantly false))
+            ignored-now (when (or (:state adapter) (contains? args :ignored))
+                          (last-run/ignored-files
+                           root #(or (in-graph? %) (ignored-input? root settings %))))
+            lost (last-run/lost-files
+                  root (or ignored (:ignored (last-run/own adapter baseline))) in-graph?)
             build-input? (if-let [b (:build-input? adapter)]
                            (fn [p] (or (b old-root p) (b root p)))
                            (constantly false))
@@ -178,7 +189,7 @@
                                                 (or (file-subject? p)
                                                     ((aside-fn root since adapter settings) p))))})
             change (cond-> change
-                     (or key-diff tags-diff state-diff error outside everything)
+                     (or key-diff tags-diff state-diff error outside everything (seq lost))
                      (assoc :affects-all? true))
             {:keys [value witness]} (graph/select graphs change (edges/test-ids (second graphs)))
             by-id (into {} (map (juxt :id identity)) (:subjects (second graphs)))
@@ -204,10 +215,15 @@
                  tags-diff (str "the baseline tags changed: " (str/join ", " tags-diff))
                  key-diff (str "the baseline key changed: " (str/join ", " key-diff))
                  state-diff (:reason state-diff)
+                 (seq lost) "files that git ignores are gone or changed since the last green run:"
                  (:affects-all? witness) (:reason witness)
                  :else nil)
          :because (vec (concat unknown (when outside [(:because outside)]) (or tags-diff []) (or key-diff [])
-                               (:because state-diff) (when error ["baseline.edn"]) (mapcat :unresolved graphs)))
+                               (:because state-diff) (when error ["baseline.edn"])
+                               (take 5 lost)
+                               (when (> (count lost) 5) [(str "and " (- (count lost) 5) " more")])
+                               (mapcat :unresolved graphs)))
+         :ignored ignored-now
          :changed changed
          :moved? (boolean (or (seq (:deltas change)) (:affects-all? change)))
          :single-tests? (boolean (:test-parts adapter))
@@ -425,8 +441,9 @@
   test may not compile; it is not asked when nothing moved since the recorded
   run. 0 when all of that is so, else 1. A green run of an adapter that
   remembers its runs is recorded, with the state the project had before the
-  tests ran, if it still has it, and the names of the tests that skipped
-  themselves (:skipped of the runner's map)."
+  tests ran, if it still has it, the files it needs that git ignores, and the
+  names of the tests that skipped themselves (:skipped of the runner's map). Of
+  a green run of another adapter only the ignored files are kept."
   [opts root]
   (let [adapter (adapter-for root)
         entries (enumeration-seq (StringTokenizer. (System/getProperty "java.class.path")
@@ -436,7 +453,8 @@
         {:keys [state] :as compared} (comparison opts root adapter settings)
         found (plan (cond-> (merge {:root root :classpath entries :adapter adapter} compared)
                       (contains? opts :tags) (assoc :tags (:tags opts))
-                      (:key opts) (assoc :key (:key opts))))
+                      (:key opts) (assoc :key (:key opts))
+                      (nil? (:state adapter)) (assoc :ignored (last-run/kept-ignored root))))
         names (map :ns (:run found))]
     (if (:format opts)
       (print-plan (plan-data found) (:format opts))
@@ -449,9 +467,12 @@
             compile (when (or (nil? state) (:moved? found)) (:compile adapter))
             ok? (boolean (and (if (map? r) (:ok? r) r)
                               (or (nil? compile) (:ok? (compile {:root root :settings settings})))))]
+        (when (and ok? (nil? (:state adapter)))
+          (last-run/keep-ignored! root (:ignored found)))
         (when (and ok? state)
           (last-run/record-same! root adapter settings state
                                  {:key (:key found)
+                                  :ignored (:ignored found)
                                   :skipped (vec (:skipped (when (map? r) r)))}))
         (if ok? 0 1)))))
 

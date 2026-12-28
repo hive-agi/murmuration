@@ -161,6 +161,40 @@
         (is (= (:tree st) (:tree (baseline/load root))))
         (is (not= (:tree st) (baseline/current-tree root)))))))
 
+(deftest an-ignored-file-that-is-gone-runs-everything
+  (let [gone-line "everything runs: files that git ignores are gone or changed since the last green run: "
+        quiet (fn [root args stub] (binding [*err* (java.io.StringWriter.)] (go-run root args stub)))]
+    (doseq [path ["price/gen.go" "price/gen_test.go" "price/gen.s" "vendor/x/x.go"]]
+      (testing path
+        (let [{:keys [root]} (shop/copy! {".gitignore" (str path "\n")})
+              file (io/file root path)]
+          (shop/put-file! root path "one")
+          (is (= 0 (:code (go-run root [] {}))))
+          (is (= [path] (keys (:ignored (baseline/load root)))) "the record holds it")
+          (is (= [0 {}] ((juxt :code :asked) (go-run root [] {}))) "nothing changed")
+          (testing "changed, and the graph of now does not show it"
+            (spit file "two")
+            (is (str/includes? (:printed (go-run root ["--plan"] {})) (str gone-line path "\n"))))
+          (testing "gone, until a run is green"
+            (io/delete-file file)
+            (let [r (quiet root [] {:go-build (constantly {:exit 1 :out "" :err "undefined: G\n"})})]
+              (is (= [1 9] [(:code r) (asked-count r)]))
+              (is (str/includes? (:printed r) (str gone-line path "\n"))))
+            (is (= 9 (asked-count (go-run root [] {}))))
+            (is (= {} (:asked (go-run root [] {}))))))))
+    (testing "many of them are counted, not listed"
+      (let [{:keys [root]} (shop/copy! {".gitignore" "gen*.go\n"})
+            paths (for [i (range 8)] (str "price/gen" i ".go"))]
+        (doseq [p paths] (shop/put-file! root p "package price\n"))
+        (go-run root [] {})
+        (doseq [p paths] (io/delete-file (io/file root p)))
+        (is (str/includes? (:printed (go-run root ["--plan"] {})) "price/gen4.go, and 3 more\n"))))
+    (testing "a file that no build and no test reads does not count"
+      (let [{:keys [root]} (shop/copy! {".gitignore" "*.log\n_old/\n"})]
+        (doseq [p ["run.log" "_old/a.go"]] (shop/put-file! root p "x"))
+        (go-run root [] {})
+        (is (= {} (:ignored (baseline/load root))))))))
+
 (deftest a-skipped-test-is-selected-again
   (let [{:keys [root] :as shop} (shop/copy!)
         skipping {:go-test (fn [argv] {:exit 0 :out (shop/go-test-json argv :skip ["TestLineTotal"]) :err ""})}

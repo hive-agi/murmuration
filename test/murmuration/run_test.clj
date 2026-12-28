@@ -189,6 +189,41 @@
   (testing "a dependency moves everything"
     (is (= 2 (count (:run (plan-after "." {"deps.edn" (str/replace (files "deps.edn") ":paths" ":deps {x/y {:mvn/version \"1\"}} :paths")})))))))
 
+(deftest an-ignored-file-that-is-gone-runs-everything
+  (doseq [path ["src/a/gen.clj" "test/a/gen.clj" "src/a/gen.edn"]]
+    (testing path
+      (let [root (.toFile (Files/createTempDirectory "murmuration-ignored" (make-array FileAttribute 0)))
+            ran (atom nil)
+            red? (atom false)
+            clojure (assoc @(:clojure run/adapters)
+                           :run-tests (fn [{:keys [names]}] (reset! ran (set names)) (not @red?)))
+            go (fn [& args]
+                 (reset! ran #{})
+                 (with-redefs [run/adapters {:clojure (delay clojure)}]
+                   (let [code (atom nil)
+                         printed (with-out-str (reset! code (run/execute (run/options args) root)))]
+                     {:code @code :ran @ran :printed printed})))
+            all '#{a.core-test a.other-test}]
+        (write! root (assoc files ".gitignore" "gen.*\nnotes.txt\n"))
+        (git! root "init" "-q")
+        (git! root "add" ".")
+        (git! root "commit" "-q" "-m" "first")
+        (write! root {path (if (str/ends-with? path ".clj") "(ns a.gen)\n(def x 1)\n" "{}")
+                      "notes.txt" "mine"})
+        (is (= 0 (:code (go))))
+        (io/delete-file (io/file root "notes.txt"))
+        (is (= #{} (:ran (go))) "a file outside the classpath does not count")
+        (io/delete-file (io/file root path))
+        (reset! red? true)
+        (dotimes [_ 2]
+          (let [r (go)]
+            (is (= [1 all] ((juxt :code :ran) r)) "for as long as no run is green")
+            (is (str/includes? (:printed r) (str "since the last green run: " path "\n")))))
+        (is (= #{} (:ran (go "--plan"))))
+        (reset! red? false)
+        (is (= [0 all] ((juxt :code :ran) (go))))
+        (is (= [0 #{}] ((juxt :code :ran) (go))))))))
+
 (deftest a-plan-through-a-fake-adapter-needs-no-clojure
   (let [root (.toFile (Files/createTempDirectory "murmuration-plain" (make-array FileAttribute 0)))
         git! (fn [& args]

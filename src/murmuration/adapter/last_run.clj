@@ -7,6 +7,7 @@
   beside the files. The record is the one of murmuration.adapter.baseline,
   marked with the adapter's :language."
   (:require [clojure.edn :as edn]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [murmuration.adapter.baseline :as baseline]
             [murmuration.adapter.git :as git]))
@@ -80,6 +81,80 @@
                                 (str "the baseline " (str/replace (name k) "-" " ")
                                      " changed: " (str/join ", " texts))))
        :because (vec (mapcat second found))})))
+
+(defn- content-hash
+  "A sha-256 of the bytes of the file at `path` below `root`, or nil when there
+  is no file that can be read."
+  [root path]
+  (let [f (io/file root path)]
+    (when (.isFile f)
+      (try
+        (let [digest (java.security.MessageDigest/getInstance "SHA-256")
+              buffer (byte-array 65536)]
+          (with-open [in (io/input-stream f)]
+            (loop []
+              (let [n (.read in buffer)]
+                (when-not (neg? n)
+                  (.update digest buffer 0 n)
+                  (recur)))))
+          (apply str (map #(format "%02x" (bit-and % 0xff)) (.digest digest))))
+        (catch java.io.IOException _unreadable nil)))))
+
+(defn ignored-files
+  "The files below `root` that git ignores and for which `counts?` is true, as a
+  sorted map of path to content hash. No revision holds them, so a green run
+  has to record them: when one is gone, neither graph shows it."
+  [root counts?]
+  (into (sorted-map)
+        (for [path (str/split (git/git root "ls-files" "--others" "--ignored" "--exclude-standard" "-z")
+                              #"\u0000")
+              :when (and (seq path) (counts? path))
+              :let [content (content-hash root path)]
+              :when content]
+          [path content])))
+
+(defn lost-files
+  "The paths of `was`, what `ignored-files` answered for the last green run, that
+  the graph of now cannot account for: the file is gone, or it changed and
+  `in-graph?` is false for it. A changed file that is in the graph is a
+  difference to the old graph, which never holds it."
+  [root was in-graph?]
+  (vec (for [[path content] (sort was)
+             :let [now (content-hash root path)]
+             :when (or (nil? now)
+                       (and (not= content now) (not (in-graph? path))))]
+         path)))
+
+(defn- ignored-record
+  "Where the ignored files of an adapter that does not remember its runs are
+  kept, one entry per project directory."
+  [root]
+  (io/file (.getParentFile (baseline/record-file root)) "ignored.edn"))
+
+(defn kept-ignored
+  "What `keep-ignored!` wrote for `root` last, or nil."
+  [root]
+  (try
+    (let [f (ignored-record root)
+          found (when (.isFile f) (get (edn/read-string (slurp f)) (baseline/project-key root)))]
+      (when (map? found) found))
+    (catch Exception _ nil)))
+
+(defn keep-ignored!
+  "Keep the ignored files of a green run whose adapter does not remember its
+  runs. A failure is one line on stderr."
+  [root files]
+  (try
+    (when (not= files (or (kept-ignored root) {}))
+      (let [f (ignored-record root)
+            all (try (when (.isFile f) (edn/read-string (slurp f)))
+                     (catch Exception _unreadable nil))]
+        (io/make-parents f)
+        (spit f (pr-str (assoc (if (map? all) all {}) (baseline/project-key root) (into {} files))))))
+    (catch Exception e
+      (binding [*out* *err*]
+        (println "murmuration: the ignored files of this run could not be recorded:"
+                 (str/replace (or (ex-message e) (str e)) #"\s+" " "))))))
 
 (defn record!
   "Record `state` as the last green run in `root`. The tests passed whether or

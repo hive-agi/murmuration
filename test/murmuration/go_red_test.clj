@@ -264,6 +264,42 @@
           (let [r (go-run root)]
             (is (= 0 (:code r)) (:out r))))))))
 
+(deftest an-ignored-file-deleted-after-a-green-run
+  (when-let [analyzer (shop/build-analyzer!)]
+    (doseq [[label gone files]
+            [["a generated file of a package" "lib/gen.go"
+              {"lib/gen.go" "package lib\n\nfunc G() int { return 1 }\n"
+               "lib/lib.go" "package lib\n\nfunc F() int { return G() }\n"
+               "lib/lib_test.go" (test-file "lib" [] "func TestF(t *testing.T) { _ = F() }")}]
+             ["a generated package" "gen/gen.go"
+              {"gen/gen.go" "package gen\n\nfunc G() int { return 1 }\n"
+               "lib/lib_test.go" (test-file "lib" ["m/gen"] "func TestF(t *testing.T) { _ = gen.G() }")}]
+             ["a helper of the tests" "lib/gen_test.go"
+              {"lib/gen_test.go" "package lib\n\nfunc helper() int { return 1 }\n"
+               "lib/lib_test.go" (test-file "lib" [] "func TestF(t *testing.T) { _ = helper() }")}]
+             ["a file that a test reads" "lib/gen.txt"
+              {"lib/gen.txt" "1"
+               "lib/lib_test.go" (test-file "lib" ["os"] "func TestF(t *testing.T) {"
+                                            "\tif _, err := os.ReadFile(\"gen.txt\"); err != nil {\n\t\tt.Fatal(err)\n\t}\n}")}]
+             ["a generated file of a package without tests" "cmd/gen.go"
+              {"cmd/gen.go" "package main\n\nfunc g() {}\n"
+               "cmd/main.go" "package main\n\nfunc main() { g() }\n"
+               "lib/lib_test.go" passes}]
+             ["an embedded file of a package without tests" "cmd/gen.txt"
+              {"cmd/gen.txt" "1"
+               "cmd/main.go" "package main\n\nimport _ \"embed\"\n\n//go:embed gen.txt\nvar text string\n\nfunc main() { println(text) }\n"
+               "lib/lib_test.go" passes}]]]
+      (testing label
+        (let [root (module! analyzer (assoc files ".gitignore" "gen*\n"))
+              r (go-run root)]
+          (is (= 0 (:code r)) (str (:out r) (:err r)))
+          (io/delete-file (io/file root gone))
+          (dotimes [_ 2]
+            (let [r (go-run root)]
+              (is (= 1 (:code r)))
+              (is (str/includes? (:out r) (str "since the last green run: " gone)))))
+          (is (go-test-is-red? root)))))))
+
 (deftest a-branch-switched-during-the-analysis
   (when-let [analyzer (shop/build-analyzer!)]
     (let [dir (shop/temp-dir "murmuration-go-switch")

@@ -45,6 +45,14 @@
 
 (defn- dirs [{:keys [paths test-paths]}] (concat paths test-paths))
 
+(defn- ignored-input?
+  "Is `path`, a file that git ignores, in a directory of the classpath? Source,
+  helper or resource, it counts. When the project's own directory is one, what
+  begins with a dot (the caches of the tools) does not."
+  [_root settings path]
+  (boolean (some #(if (= "." %) (not (str/starts-with? path ".")) (below? path %))
+                 (dirs settings))))
+
 (defn- prepare
   "Export under `dir` the classpath dependencies that call back into the
   project, the ones whose source the graph needs. `classpath` is the classpath
@@ -90,6 +98,7 @@
   "The Clojure project adapter murmuration.run calls."
   {:settings settings
    :dirs dirs
+   :ignored-input? ignored-input?
    :prepare prepare
    :analyze analyze
    :source? source?

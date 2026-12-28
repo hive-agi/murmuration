@@ -122,6 +122,9 @@ Settings are optional, in a `murmuration.edn` next to `deps.edn`:
  :aside   ["VERSION" "doc/"]}    ; files no test depends on, unless its code reads files
 ```
 
+A file on the classpath that git ignores runs everything when it is gone or
+changed since the last green run.
+
 A new file that murmuration does not know runs everything, also one that an
 editor or a tool writes, such as `.lsp/config.edn`. Put those in `.gitignore`.
 
@@ -160,7 +163,9 @@ Running tests needs 0.1.1 or later; 0.1.0 only makes the plan.
 - The first run runs everything. A green run is recorded, and the next one
   starts from it: with no edit it runs nothing. Two cases differ: a `replace`
   or a `go.work` that leads outside the module runs everything each time, and a
-  `.go` file or an embedded file that git ignores runs the tests that reach it.
+  `.go` file, or a file that is embedded or read by a literal path, runs the
+  tests that reach it when git ignores it. When such an ignored file is gone,
+  everything runs and the output names it.
 - When a file changes during the run, the run is not recorded and says so.
 - A run that is not green records nothing, so the next one still selects what
   could fail.

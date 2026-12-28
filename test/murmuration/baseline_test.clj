@@ -194,7 +194,10 @@
           _ (spit ignored "two\n")
           s2 (baseline/state root {:aliases [:test]} [root])]
       (is (not= (:classpath s1) (:classpath s2)))
-      (is (not (baseline/usable? s1 s2))))))
+      (is (not (baseline/usable? s1 s2)))
+      (testing "and one that is deleted"
+        (io/delete-file ignored)
+        (is (not (baseline/usable? s2 (baseline/state root {:aliases [:test]} [root]))))))))
 
 (deftest state-sees-a-nested-repository
   (testing "an edit inside a nested repository changes the record"

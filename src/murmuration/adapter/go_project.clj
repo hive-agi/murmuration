@@ -413,6 +413,23 @@
                                             (subs path i))))
                  (not (in-testdata? path)))))))
 
+(defn- ignored-input?
+  "Can the build of the module in `root` read the file at `path`, which git
+  ignores, as far as its name and place say? A file of the module definition, one
+  below vendor/, a .go file that the graph covers, or a native source beside a
+  .go file; not one below testdata or a name that begins with a dot or an
+  underscore, which go leaves out."
+  [root path]
+  (boolean
+   (or (contains? build-files path)
+       (str/starts-with? path "vendor/")
+       (and (not-any? #(re-find #"^(?:[._]|testdata$)" %) (str/split path #"/"))
+            (or (analysed? root path)
+                (and (some #(str/ends-with? path %) native-exts)
+                     (not (nested-module? root path))
+                     (some #(str/ends-with? % ".go")
+                           (.list (.getParentFile (io/file root path))))))))))
+
 (defn- unchanged? [_root _since _settings _path] false)
 
 (defn- state
@@ -607,7 +624,8 @@
   package and test name from the subject itself. :only-compiled? is true for an
   example without an Output comment. :compile says whether the whole module
   compiles. :state is what a green run records beside the tree, the tags and
-  the key, so Go runs are remembered."
+  the key, so Go runs are remembered. :ignored-input? is true for a file that
+  counts when git ignores it, beside those the graph names."
   {:language language
    :settings settings
    :dirs dirs
@@ -617,6 +635,7 @@
    :analysed? (fn [root path] (analysed? root path))
    :build-input? (fn [root path] (build-input? root path))
    :outside-build? (fn [root] (outside-build? root))
+   :ignored-input? (fn [root _settings path] (ignored-input? root path))
    :unchanged? unchanged?
    :state state
    :test-name test-name
