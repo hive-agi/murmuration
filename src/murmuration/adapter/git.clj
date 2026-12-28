@@ -4,6 +4,7 @@
   (:require [clojure.java.io :as io]
             [clojure.java.shell :as shell]
             [clojure.string :as str]
+            [murmuration.outcome :as outcome]
             [murmuration.subject :as subject]))
 
 (defn- by-id [graph]
@@ -62,10 +63,20 @@
                (seq unknown) (assoc :affects-all? true))
      :unknown unknown}))
 
+(defn- sh
+  "Run a program; one that is not there is an exception that says so."
+  [& command]
+  (try
+    (apply shell/sh command)
+    (catch java.io.IOException e
+      (throw (if-let [cause (outcome/missing-program (ex-message e))]
+               (outcome/error cause)
+               e)))))
+
 (defn git
   "Run git in `root`; its output, or an exception with git's own message."
   [root & args]
-  (let [{:keys [exit out err]} (apply shell/sh "git" "-C" (str root) args)]
+  (let [{:keys [exit out err]} (apply sh "git" "-C" (str root) args)]
     (when-not (zero? exit)
       (throw (ex-info (str "git failed: " (str/trim err)) {:args args :exit exit})))
     out))
@@ -93,7 +104,7 @@
   (.mkdirs (io/file dir))
   (let [tar (str (io/file dir ".export.tar"))]
     (git root "archive" "--format=tar" "-o" tar rev)
-    (let [{:keys [exit err]} (shell/sh "tar" "-xf" tar "-C" (str dir))]
+    (let [{:keys [exit err]} (sh "tar" "-xf" tar "-C" (str dir))]
       (io/delete-file tar true)
       (when-not (zero? exit)
         (throw (ex-info (str "tar failed: " err) {:rev rev}))))

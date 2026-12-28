@@ -296,6 +296,17 @@
       (is (= before (slurp baseline-file))))
     (io/delete-file (io/file root (str "test/" prefix "/broken_test.clj")) true)))
 
+(deftest a-missing-dependency-is-named
+  (let [p (shop-copy! :k10)
+        root (:root p)
+        prefix (name (:prefix p))]
+    (spit (io/file root (str "test/" prefix "/needs_test.clj"))
+          (str "(ns " prefix ".needs-test (:require [no.such-lib :as l] [clojure.test :refer [deftest is]]))\n"))
+    (let [{:keys [exit out]} (run-kaocha root)]
+      (is (= 1 exit) "the exit code is kaocha's own")
+      (is (str/includes? out "murmuration: 1 test namespace not run, a dependency of the project is missing: the namespace no.such-lib is not on the classpath"))
+      (is (nil? (baseline/load root))))))
+
 (deftest another-test-type-is-not-skipped
   (let [p (shop-copy! :k7 :extra-suite? true)
         root (:root p)]

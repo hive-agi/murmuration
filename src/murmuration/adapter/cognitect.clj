@@ -24,7 +24,9 @@
             [clojure.tools.cli :as cli]
             [clojure.tools.namespace.find :as find]
             [cognitect.test-runner :as tr]
-            [murmuration.adapter.selection :as selection]))
+            [murmuration.adapter.load-error :as load-error]
+            [murmuration.adapter.selection :as selection]
+            [murmuration.outcome :as outcome]))
 
 (defn- narrowed?
   "Did an option of the runner narrow what runs? Only a run narrowed by no
@@ -63,7 +65,8 @@
   "Run the runner for arguments `args` in directory `root` with environment
   `env`; the work `-main` does, returning the exit code. `runner` is what runs
   the tests (cognitect.test-runner/test), an argument so a test can stand in
-  for it."
+  for it. The runner loads every namespace before the first test, so a missing
+  dependency means that none ran: 2, not 1."
   ([args env root] (execute args env root tr/test))
   ([args env root runner]
    (let [{:keys [options errors]} (cli/parse-opts args tr/cli-options)]
@@ -88,12 +91,15 @@
                                              :namespace-regex nil))))
                           (runner opts))
                         (catch Throwable t
-                          (println "murmuration: the test run raised:" (selection/one-line t))
-                          {:fail 1}))
+                          (if-let [cause (load-error/cause t)]
+                            (do (run! println (outcome/lines [cause]))
+                                {:outcome :not-run})
+                            (do (println "murmuration: the test run raised:" (load-error/text t))
+                                {:outcome :failed}))))
                failed (+ (or (:fail result) 0) (or (:error result) 0))
-               ok? (zero? failed)]
-           (when ok? (selection/record! root decision))
-           (if ok? 0 1)))))))
+               ended (or (:outcome result) (if (zero? failed) :green :failed))]
+           (when (= :green ended) (selection/record! root decision))
+           (outcome/exit-codes ended)))))))
 
 (defn -main
   "Entry point, with the options of cognitect.test-runner."

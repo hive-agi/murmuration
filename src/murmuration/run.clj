@@ -32,7 +32,8 @@
             [murmuration.adapter.git :as git]
             [murmuration.adapter.last-run :as last-run]
             [murmuration.edges :as edges]
-            [murmuration.graph :as graph])
+            [murmuration.graph :as graph]
+            [murmuration.outcome :as outcome])
   (:import (java.nio.file Files)
            (java.nio.file.attribute FileAttribute)
            (java.util StringTokenizer)))
@@ -416,9 +417,14 @@
     (println (pr-str data)))
   (flush))
 
-(defn- error-line [t]
-  (let [s (str/replace (or (ex-message t) (str t)) #"\s+" " ")]
-    (if (str/starts-with? s "murmuration:") s (str "murmuration: " s))))
+(defn- error-lines
+  "What to print for an exception: the lines of the cause it carries, or its
+  message on one line."
+  [t]
+  (if-let [cause (outcome/cause-in t)]
+    (outcome/lines [cause])
+    (let [s (str/replace (or (ex-message t) (str t)) #"\s+" " ")]
+      [(if (str/starts-with? s "murmuration:") s (str "murmuration: " s))])))
 
 (defn- comparison
   "What a run or a plan compares the working tree with, as arguments of `plan`.
@@ -442,11 +448,12 @@
   "What `-main` does, returning the exit code: make the plan for `opts` in
   directory `root` and print it, then run the selected tests with the
   adapter's :run-tests unless --plan was asked. The runner receives one map
-  {:root :settings :names :plan} and answers true or a map whose :ok? is true
-  when every selected test ran and passed. An adapter with :compile also has to
-  answer {:ok? true} for the whole project, since a package without a selected
-  test may not compile; it is not asked when nothing moved since the recorded
-  run. 0 when all of that is so, else 1. A green run of an adapter that
+  {:root :settings :names :plan} and answers what murmuration.outcome/of reads.
+  An adapter with :compile also has to answer for the whole project, since a
+  package without a selected test may not compile; it is not asked when nothing
+  moved since the recorded run. An adapter with :preflight is asked before the
+  first test for a cause that is sure to stop them. The code is that of the
+  outcome: 0 green, 1 failed, 2 not run. A green run of an adapter that
   remembers its runs is recorded, with the state the project had before the
   tests ran, if it still has it, the files it needs that git ignores, and the
   names of the tests that skipped themselves (:skipped of the runner's map). Of
@@ -468,12 +475,19 @@
       (explain found))
     (if (:plan? opts)
       0
-      (let [r (if (seq names)
-                ((:run-tests adapter) {:root root :settings settings :names names :plan found})
-                true)
-            compile (when (or (nil? state) (:moved? found)) (:compile adapter))
-            ok? (boolean (and (if (map? r) (:ok? r) r)
-                              (or (nil? compile) (:ok? (compile {:root root :settings settings})))))]
+      (let [compile (when (or (nil? state) (:moved? found)) (:compile adapter))
+            seam {:root root :settings settings}
+            stop (when-let [preflight (and (or (seq names) compile) (:preflight adapter))]
+                   (preflight seam))
+            r (cond
+                stop {:outcome :not-run}
+                (seq names) ((:run-tests adapter) (assoc seam :names names :plan found))
+                :else true)
+            tested (outcome/of r)
+            ended (if (and compile (= :green tested)) (outcome/of (compile seam)) tested)
+            ok? (= :green ended)]
+        (when stop
+          (binding [*out* *err*] (run! println (outcome/lines [stop])) (flush)))
         (when (and ok? (nil? (:state adapter)))
           (last-run/keep-ignored! root (:ignored found)))
         (when (and ok? state)
@@ -486,16 +500,22 @@
                                         (not (contains? (:files found) path))
                                         (not (when-let [input? (:build-input? adapter)]
                                                (input? root path)))))))
-        (if ok? 0 1)))))
+        (outcome/exit-codes ended)))))
 
-(defn -main [& args]
+(defn exit-code
+  "`execute` for the command line `args` in `root`; an exception is printed on
+  stderr, and its code is 2: murmuration could not do its work."
+  [args root]
   (try
-    (let [code (execute (options args) ".")]
-      (shutdown-agents)
-      (System/exit code))
+    (execute (options args) root)
     (catch Throwable t
       (binding [*out* *err*]
-        (println (error-line t)))
-      (flush)
-      (shutdown-agents)
-      (System/exit 2))))
+        (run! println (error-lines t))
+        (flush))
+      2)))
+
+(defn -main [& args]
+  (let [code (exit-code args ".")]
+    (flush)
+    (shutdown-agents)
+    (System/exit code)))

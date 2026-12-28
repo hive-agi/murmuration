@@ -3,7 +3,9 @@
   the analyzer would see another build, which build tags they set, and whether
   the whole module compiles."
   (:require [clojure.java.shell :as shell]
-            [clojure.string :as str]))
+            [clojure.string :as str]
+            [murmuration.adapter.go-cause :as go-cause]
+            [murmuration.outcome :as outcome]))
 
 (defn one-line
   "The message of an exception on one line."
@@ -55,6 +57,14 @@
   (when-let [{:keys [words]} (last (filter #(= nm (:name %)) (parse flags)))]
     (not (re-find #"=(0|f|F|false|FALSE|False)$" (first words)))))
 
+(defn without-cgo
+  "The cause when go is sure to refuse a flag of :go-flags for want of cgo, or
+  nil. Asks go once, and only when -race, -msan or -asan is set."
+  [{:keys [root settings]}]
+  (go-cause/without-cgo root (for [nm ["race" "msan" "asan"]
+                                   :when (on? (:go-flags settings) nm)]
+                               (str "-" nm))))
+
 (defn- environment-tags
   "The build tags of GOFLAGS, from the environment or `go env -w`."
   [root]
@@ -91,25 +101,29 @@
 
 (defn compile-module
   "Does every package of the module in `root` compile, those without a selected
-  test too? {:ok? bool}. go list -export compiles them with the tags and the
-  build flags of go test and writes no file. It links nothing, as go test links
-  no main package: a plugin without a func main, or a library that is missing
-  only for the program, is no error here. When it fails its errors are printed,
-  and one line names the packages."
+  test too? {:ok? bool :outcome keyword}: :failed when one does not, :not-run
+  when go says that something it needs is missing. go list -export compiles them
+  with the tags and the build flags of go test and writes no file. It links
+  nothing, as go test links no main package: a plugin without a func main, or a
+  library that is missing only for the program, is no error here. When it fails
+  its errors are printed, and one line names the packages."
   [{:keys [root settings]}]
   (let [argv (concat ["go" "list" "-buildvcs=false" "-export"] (tag-args (:tags settings))
                      (build-args (:go-flags settings)) ["-f" "{{\"\"}}" "./..."])
         {:keys [exit out err]} (try (apply shell/sh (concat argv [:dir (str root)]))
                                     (catch java.io.IOException e
                                       {:exit 1 :err (str (one-line e) "\n")}))
-        ok? (= 0 exit)]
+        ok? (= 0 exit)
+        ;; what goes to stdout is an empty line for each package
+        text (str (when-not (str/blank? out) out) err)
+        causes (when-not ok? (go-cause/causes root text))]
     (when-not ok?
-      ;; what goes to stdout is an empty line for each package
-      (let [text (str (when-not (str/blank? out) out) err)
-            packages (distinct (map second (re-seq #"(?m)^# ([^\s\[]+)" text)))]
+      (let [packages (distinct (map second (re-seq #"(?m)^# ([^\s\[]+)" text)))]
         (binding [*out* *err*]
           (print text)
-          (println (str "murmuration: the module does not compile"
-                        (when (seq packages) (str ": " (str/join ", " packages)))))
+          (if (seq causes)
+            (run! println (outcome/lines (map #(assoc % :what "the module could not be compiled") causes)))
+            (println (str "murmuration: the module does not compile"
+                          (when (seq packages) (str ": " (str/join ", " packages))))))
           (flush))))
-    {:ok? ok?}))
+    {:ok? ok? :outcome (cond ok? :green (seq causes) :not-run :else :failed)}))
