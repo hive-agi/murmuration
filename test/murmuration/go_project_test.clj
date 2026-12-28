@@ -297,6 +297,74 @@
       (is (false? (:ok? result)))
       (is (= ["shop-go/cart.TestTotal"] (mapv str (:missing result)))))))
 
+(deftest a-subtest-does-not-stand-for-its-test
+  (testing "a subtest that passed does not say that its test finished"
+    (let [{:keys [result]}
+          (run-with-outputs [(symbol nil "shop-go/cart.TestTotal")]
+                            {"shop-go/cart" {:exit 0
+                                             :out (json-lines
+                                                   {:Action "run" :Package "shop-go/cart" :Test "TestTotal"}
+                                                   {:Action "pass" :Package "shop-go/cart" :Test "TestTotal/one"})
+                                             :err ""}})]
+      (is (false? (:ok? result)))
+      (is (= ["shop-go/cart.TestTotal"] (:missing result)))))
+  (testing "a subtest that was skipped proves nothing either, so its test counts as skipped"
+    (let [{:keys [result]}
+          (run-with-outputs [(symbol nil "shop-go/cart.TestTotal")]
+                            {"shop-go/cart" {:exit 0
+                                             :out (json-lines
+                                                   {:Action "skip" :Package "shop-go/cart" :Test "TestTotal/one"}
+                                                   {:Action "pass" :Package "shop-go/cart" :Test "TestTotal"})
+                                             :err ""}})]
+      (is (true? (:ok? result)))
+      (is (= ["shop-go/cart.TestTotal"] (:skipped result))))))
+
+(deftest an-example-that-go-only-compiles-is-not-a-missing-test
+  (let [run (fn [listed]
+              (let [lists (atom [])
+                    result (atom nil)]
+                (with-redefs [shell/sh (fn [& args]
+                                         (let [argv (vec (take-while #(not (keyword? %)) args))]
+                                           (if (some #{"-list"} argv)
+                                             (do (swap! lists conj argv) listed)
+                                             {:exit 0 :err ""
+                                              :out (apply json-lines (ran-events "shop-go/price" ["TestWithTax"]))})))]
+                  (with-out-str
+                    (reset! result
+                            ((:run-tests go/adapter)
+                             {:root "/repo" :settings {:go-flags ["-short"] :tags ["a"]} :plan {}
+                              :names (map #(symbol nil (str "shop-go/price." %))
+                                          ["TestWithTax" "ExampleWithTax"])}))))
+                [@result @lists]))]
+    (testing "go test lists no example without an Output comment: it is compiled, never run"
+      (let [[result lists] (run {:exit 0 :out "ExampleWithTax_other\nok  \tshop-go/price\t0.002s\n" :err ""})]
+        (is (true? (:ok? result)))
+        (is (= [] (:missing result)))
+        (is (= [["go" "test" "-short" "-tags" "a" "-list" "^(ExampleWithTax)$" "shop-go/price"]] lists))))
+    (testing "an example that go lists and that did not run is missing"
+      (let [[result] (run {:exit 0 :out "ExampleWithTax\nok  \tshop-go/price\t0.002s\n" :err ""})]
+        (is (false? (:ok? result)))
+        (is (= ["shop-go/price.ExampleWithTax"] (:missing result)))))
+    (testing "when go cannot list, the example stays missing"
+      (let [[result] (run {:exit 1 :out "" :err "build failed"})]
+        (is (= ["shop-go/price.ExampleWithTax"] (:missing result)))))))
+
+(deftest the-output-of-go-test-reads-as-go-test-prints-it
+  (let [{:keys [printed]}
+        (run-with-outputs [(symbol nil "shop-go/cart.TestTotal")]
+                          {"shop-go/cart" {:exit 1
+                                           :out (str "not json\n"
+                                                     (json-lines
+                                                      {:Action "run" :Package "shop-go/cart" :Test "TestTotal"}
+                                                      {:Action "output" :Package "shop-go/cart" :Test "TestTotal"
+                                                       :Output "    cart_test.go:12: got \"1\"\n"}
+                                                      {:Action "build-output" :ImportPath "shop-go/cart"
+                                                       :Output "cart.go:3: undefined: x\n"}
+                                                      {:Action "fail" :Package "shop-go/cart" :Test "TestTotal"}))
+                                           :err ""}})]
+    (is (= "not json\n    cart_test.go:12: got \"1\"\ncart.go:3: undefined: x\n" printed)
+        "the text of the events, and a line that is no event as it is")))
+
 (deftest a-go-path-whose-canonical-file-lies-outside-root-is-unknown
   (let [outside (.toFile (java.nio.file.Files/createTempDirectory
                           "murmuration-go-outside" (make-array java.nio.file.attribute.FileAttribute 0)))
