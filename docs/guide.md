@@ -119,8 +119,31 @@ Settings are optional, in a `murmuration.edn` next to `deps.edn`:
 
 ```clojure
 {:aliases [:test]                ; aliases of the test run; this is the default
- :aside   ["VERSION" "doc/"]}    ; files no test depends on, unless its code reads files
+ :aside   ["VERSION" "doc/"]     ; files no test depends on, unless its code reads files
+ :kondo-exports false}           ; do not use the clj-kondo configs of dependencies
 ```
+
+**clj-kondo configs of dependencies.** Many libraries ship a clj-kondo config
+that says what their macros define. murmuration reads these configs from the
+classpath of the test run, jars and directories, for both states it compares.
+You need no `--copy-configs`, and nothing is written into your project.
+
+- Your own `.clj-kondo` wins, its `imports` included: when it says anything
+  about a macro, the exports are not asked about that macro.
+- Only `:lint-as` and hooks are used. Linter levels, exclusions and ignores in
+  an export are dropped, so an export cannot hide an unknown name.
+- **Hooks are code.** clj-kondo runs them in its interpreter, as it does after
+  `--copy-configs`. `:kondo-exports false` in `murmuration.edn` turns all
+  exported configs off; the hooks in your own `.clj-kondo` still run.
+- A config that cannot be read, or a hook that fails, is one line on the error
+  output. The names stay unknown, so their tests run on every change.
+- When an export outside the project changes, in a jar or in a `:local/root`
+  directory, the recorded baseline no longer applies and everything runs.
+  `murmuration.run --since` compares with a git revision and has no such
+  record: it does not see that change.
+- When your project exports a config itself, a change in its `config.edn` runs
+  everything. A change in a hook beside it does not: both states are read with
+  the hook as it is now.
 
 A new file that murmuration does not know runs everything, also one that an
 editor or a tool writes, such as `.lsp/config.edn`. Put those in `.gitignore`.

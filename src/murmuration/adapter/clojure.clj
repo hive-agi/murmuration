@@ -33,7 +33,8 @@
             [clojure.string :as str]
             [murmuration.edges :as edges]
             [murmuration.subject :as subject]
-            [murmuration.adapter.malli :as malli])
+            [murmuration.adapter.malli :as malli]
+            [murmuration.adapter.kondo-exports :as exports])
   (:import (java.nio.file Files)
            (java.nio.file.attribute FileAttribute)
            (java.util StringTokenizer)))
@@ -508,6 +509,10 @@
         unresolved-schema-edges
         (for [d definitions]
           (edges/edge (definition-id (:ns d) (:name d)) (module-id (:ns d)) :requires))
+        ;; a macro that only an exported config explains may do more on loading
+        ;; than define a name, such as register it: who loads the module has it
+        (for [d definitions :when (:exported? d)]
+          (edges/edge (module-id (:ns d)) (definition-id (:ns d) (:name d)) :uses))
         (for [u (:namespace-usages analysis)
               :when (and (contains? modules (:to u)) (not= (:from u) (:to u)))]
           (edges/edge (module-id (:from u)) (module-id (:to u)) :requires))
@@ -702,6 +707,39 @@
                            dirs)))))
          (catch Exception _ false))))))
 
+(defn- lint
+  "clj-kondo's reading of `files`. With `exports` (see
+  murmuration.adapter.kondo-exports) and a macro in the files that they explain,
+  the files are read a second time with them, and the two readings are made
+  one. What an exported hook prints is dropped; a hook that fails is one line to
+  `say`, and the names stay unresolved."
+  [root files exports say]
+  (let [settings (kondo-settings root)
+        read-with (fn [config]
+                    (kondo/run! {:lint files
+                                 :config-dir (str (io/file root ".clj-kondo"))
+                                 :cache false
+                                 :repro true
+                                 :config config}))
+        plain (read-with settings)
+        exports (some-> exports (exports/under settings))
+        failed #(say (str "murmuration: an exported clj-kondo hook failed, its names stay unknown: " %))]
+    (if-not (and exports (exports/uses? exports settings plain))
+      plain
+      (let [with (try
+                   (let [nowhere (java.io.Writer/nullWriter)]
+                     (binding [*out* nowhere *err* nowhere]
+                       (read-with (-> (exports/add settings exports)
+                                      (assoc-in [:output :analysis :locals] true)))))
+                   ;; a hook is foreign code: one without end overflows the stack
+                   (catch Exception e (failed (or (ex-message e) (class e))))
+                   (catch StackOverflowError e (failed (class e)))
+                   (catch AssertionError e (failed (or (ex-message e) (class e)))))]
+        (if-not with
+          plain
+          (do (run! failed (exports/failures plain with))
+              (exports/explain plain with)))))))
+
 (defn analyze
   "Analyse the source files under `paths` and `test-paths` of the checkout
   `root`. Returns a graph; file names are relative to `root`, so two checkouts
@@ -715,8 +753,12 @@
   hide a name it cannot resolve, by config, ns metadata, a call's config, a
   reader conditional or an inline ignore, and every name clj-kondo reports comes
   to the graph as a finding of its owner. Hashes and texts come from the
-  original files, and the copy is deleted afterwards, also on an exception."
-  [{:keys [root paths test-paths outside]}]
+  original files, and the copy is deleted afterwards, also on an exception.
+
+  `exports` are the clj-kondo configs the dependencies export (see
+  murmuration.adapter.kondo-exports), nil for none; `say` prints a line about
+  one that fails."
+  [{:keys [root paths test-paths outside exports say]}]
   (let [root (.getCanonicalFile (io/file root))
         outside (some-> outside io/file .getCanonicalFile)
         files (concat (source-files root (concat paths test-paths))
@@ -729,12 +771,7 @@
         dir (.toFile (Files/createTempDirectory "murmuration-kondo" (make-array FileAttribute 0)))]
     (try
       (let [[lint-files copies] (copy-files dir root outside files texts)
-            {:keys [analysis findings]}
-            (kondo/run! {:lint lint-files
-                         :config-dir (str (io/file root ".clj-kondo"))
-                         :cache false
-                         :repro true
-                         :config (kondo-settings root)})
+            {:keys [analysis findings]} (lint root lint-files exports (or say println))
             orig (fn [f] (get copies f f))
             rename #(cond-> % (:filename %) (update :filename (comp rel orig)))]
         (->graph {:analysis (update-vals analysis #(map rename %))
