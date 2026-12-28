@@ -157,7 +157,8 @@ This calls `go test` for each package that has a selected test, always with
   It links no program and writes no file.
 
 It is 2 when no plan can be made, for example because of a syntax error or a
-package with tests that does not load.
+package with tests that does not load, and when the tests could not run because
+something is [missing](#when-the-tests-cannot-run).
 Running tests needs 0.1.1 or later; 0.1.0 only makes the plan.
 
 - The first run runs everything. A green run is recorded, and the next one
@@ -233,6 +234,25 @@ Settings are optional, in a `murmuration.edn` next to `go.mod`:
 
 1. The analyzer reads the project at both revisions. Each becomes a graph of
    definitions and tests, with an edge from each to what it depends on.
+2. `git diff` says which files changed, and the two graphs say which definitions.
+3. The selection is every test that can reach a changed definition in the old
+   graph or the new one, so a deleted call still counts.
+
+What static reading cannot settle selects more tests, not fewer:
+
+| Case | What happens |
+|---|---|
+| a multimethod or protocol call | any implementation may answer, so all count |
+| code that finds names at run time | its tests run on every change |
+| a dependency that calls back into the project | its source is read too |
+| a changed file nothing explains | all tests run |
+
+A string that names a path of the project (such as `"src"`) is an uncertain
+lookup too, so its test is always selected. A library that reads the project's
+files by a default path that the project never names is not seen.
+
+The selection works on whole test namespaces.
+ an edge from each to what it depends on.
 2. `git diff` says which files changed, and the two graphs say which definitions.
 3. The selection is every test that can reach a changed definition in the old
    graph or the new one, so a deleted call still counts.
