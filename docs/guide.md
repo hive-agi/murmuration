@@ -237,29 +237,40 @@ Settings are optional, in a `murmuration.edn` next to `go.mod`:
 - The output of a package is printed when its tests are done, not while they
   run.
 
+## When the tests cannot run
+
+From 0.1.2 on. In 0.1.1 a selected Go test that could not start is named and the
+exit code is 1, whatever the reason.
+
+| Outcome | Exit code | |
+|---|---|---|
+| green | 0 | every selected test ran and passed |
+| failed | 1 | a test failed, or the project does not compile or load |
+| not run: a program is missing | 2 | `go`, `git`, the analyzer, or the C compiler that `-race` and cgo need |
+| not run: a program does not fit | 2 | an analyzer of another version, or a `go` older than `go.mod` asks for |
+| not run: a dependency is missing | 2 | a Go module that cannot be fetched, or a namespace or class that is not on the classpath |
+
+- A run that ends as not run is never recorded. It says what is missing and what
+  to do, and quotes the line of the tool.
+- When other tests failed, both are said and the code is 1.
+- A package or namespace of the project itself that is not there, after a rename
+  for example, is no missing dependency: failed. In Clojure a namespace counts as
+  the project's own when it shares its first segment with one of the project, or
+  the first two behind `com`, `org`, `net`, `io` and `clojure`.
+- A message that murmuration does not know is not guessed: failed, with the lines
+  of the tool.
+- When a Go module is missing for a tested package, the packages without tests
+  are not compiled in that run, so an error in one of them shows in the next.
+
+`murmuration.run` and `murmuration.adapter.cognitect` end with these codes. When
+`cognitect` cannot make a plan, because `git` is missing for example, it runs
+everything instead. kaocha names a missing dependency too and keeps its own exit
+code, 1.
+
 ## How it decides
 
 1. The analyzer reads the project at both revisions. Each becomes a graph of
    definitions and tests, with an edge from each to what it depends on.
-2. `git diff` says which files changed, and the two graphs say which definitions.
-3. The selection is every test that can reach a changed definition in the old
-   graph or the new one, so a deleted call still counts.
-
-What static reading cannot settle selects more tests, not fewer:
-
-| Case | What happens |
-|---|---|
-| a multimethod or protocol call | any implementation may answer, so all count |
-| code that finds names at run time | its tests run on every change |
-| a dependency that calls back into the project | its source is read too |
-| a changed file nothing explains | all tests run |
-
-A string that names a path of the project (such as `"src"`) is an uncertain
-lookup too, so its test is always selected. A library that reads the project's
-files by a default path that the project never names is not seen.
-
-The selection works on whole test namespaces.
- an edge from each to what it depends on.
 2. `git diff` says which files changed, and the two graphs say which definitions.
 3. The selection is every test that can reach a changed definition in the old
    graph or the new one, so a deleted call still counts.
