@@ -87,33 +87,36 @@
         (is (go-test-is-red? root))))))
 
 (defn- answering
-  "Run `f` while a service on `port` answers every connection with `text`."
-  [port text f]
-  (with-open [server (ServerSocket. port 50 (InetAddress/getByName "127.0.0.1"))]
+  "Call `f` with the port of a service that answers every connection with
+  `text`. The service takes a free port itself and holds it until `f` is done."
+  [text f]
+  (with-open [server (ServerSocket. 0 50 (InetAddress/getByName "127.0.0.1"))]
     (doto (Thread. #(try (while true
                            (with-open [c (.accept server)]
                              (.write (.getOutputStream c) (.getBytes ^String text))))
                          (catch java.io.IOException _ nil)))
       (.setDaemon true)
       (.start))
-    (f)))
+    (f (.getLocalPort server))))
 
 (deftest a-service-outside-the-repository
   (when-let [analyzer (shop/build-analyzer!)]
-    (let [port (with-open [s (ServerSocket. 0)] (.getLocalPort s))
-          root (module! analyzer
+    (let [root (module! analyzer
                         {"db/db_test.go"
-                         (test-file "db" ["io" "net"]
+                         (test-file "db" ["io" "net" "os"]
                                     "func TestSchema(t *testing.T) {"
-                                    (str "\tc, err := net.Dial(\"tcp\", \"127.0.0.1:" port "\")")
-                                    "\tif err != nil {\n\t\tt.Skip(\"no service\")\n\t}"
+                                    "\tport := os.Getenv(\"SERVICE_PORT\")"
+                                    "\tif port == \"\" {\n\t\tt.Skip(\"no service\")\n\t}"
+                                    "\tc, err := net.Dial(\"tcp\", \"127.0.0.1:\"+port)"
+                                    "\tif err != nil {\n\t\tt.Fatal(err)\n\t}"
                                     "\tif b, _ := io.ReadAll(c); string(b) != \"v1\" {"
                                     "\t\tt.Fatalf(\"schema %q\", b)\n\t}\n}")})
-          code #(:code (apply go-run root %&))]
-      (is (= 0 (code)) "the service is away, the test skips")
-      (is (= 1 (answering port "v2" code)) "the service is back with a wrong answer")
-      (is (= 0 (answering port "v1" #(code :args ["--key" "schema=1"]))))
-      (is (= 1 (answering port "v2" #(code :args ["--key" "schema=2"]))) "another key runs the test"))))
+          code (fn [text & args]
+                 (answering text #(:code (go-run root :args args :env {"SERVICE_PORT" (str %)}))))]
+      (is (= 0 (:code (go-run root :env {"SERVICE_PORT" ""}))) "the service is away, the test skips")
+      (is (= 1 (code "v2")) "the service is back with a wrong answer")
+      (is (= 0 (code "v1" "--key" "schema=1")))
+      (is (= 1 (code "v2" "--key" "schema=2")) "another key runs the test"))))
 
 (deftest the-package-asked-for-is-tested
   (when-let [analyzer (shop/build-analyzer!)]
