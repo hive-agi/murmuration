@@ -12,7 +12,7 @@ The lines a project adds to `deps.edn`:
 {:aliases {:test {:extra-paths ["test"]
                   :extra-deps {io.github.cognitect-labs/test-runner
                                {:git/tag "v0.5.1" :git/sha "dfb30dd"}
-                               io.github.hive-agi/murmuration {:mvn/version "0.1.0"}}
+                               io.github.hive-agi/murmuration {:mvn/version "0.1.1"}}
                   :main-opts ["-m" "murmuration.adapter.cognitect"]}}}
 ```
 
@@ -68,7 +68,7 @@ itself is the project's), and one line to its `tests.edn`:
 ```clojure
 ;; deps.edn
 {:aliases {:test {:extra-deps {lambdaisland/kaocha {:mvn/version "1.91.1392"}
-                               io.github.hive-agi/murmuration {:mvn/version "0.1.0"}}
+                               io.github.hive-agi/murmuration {:mvn/version "0.1.1"}}
                   :main-opts ["-m" "kaocha.runner"]}}}
 ```
 
@@ -103,7 +103,7 @@ The project needs a `deps.edn`, a git history and `clojure.test` tests. From its
 directory:
 
 ```bash
-M='{:deps {io.github.hive-agi/murmuration {:mvn/version "0.1.0"}}}'
+M='{:deps {io.github.hive-agi/murmuration {:mvn/version "0.1.1"}}}'
 clojure -Sdeps "$M" -M:test -m murmuration.run
 ```
 

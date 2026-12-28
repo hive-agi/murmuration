@@ -30,7 +30,7 @@ Put murmuration in front of the test runner in your `:test` alias:
  {:test {:extra-paths ["test"]
          :extra-deps {io.github.cognitect-labs/test-runner
                       {:git/tag "v0.5.1" :git/sha "dfb30dd"}
-                      io.github.hive-agi/murmuration {:mvn/version "0.1.0"}}
+                      io.github.hive-agi/murmuration {:mvn/version "0.1.1"}}
          :main-opts ["-m" "murmuration.adapter.cognitect"]}}}
 ```
 
