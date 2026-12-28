@@ -202,7 +202,7 @@
           (is (str/includes? err (str "files changed while it ran: " path))))))))
 
 (deftest an-ignored-file-that-is-gone-runs-everything
-  (let [gone-line "everything runs: files that git ignores are gone or changed since the last green run: "
+  (let [gone-line "everything runs: files that git ignores are new, changed or gone since the last green run: "
         quiet (fn [root args stub] (binding [*err* (java.io.StringWriter.)] (go-run root args stub)))]
     (doseq [path ["price/gen.go" "price/gen_test.go" "price/gen.s" "vendor/x/x.go"]]
       (testing path
@@ -229,6 +229,20 @@
         (go-run root [] {})
         (doseq [p paths] (io/delete-file (io/file root p)))
         (is (str/includes? (:printed (go-run root ["--plan"] {})) "price/gen4.go, and 3 more\n"))))
+    (testing "one that is new, unless :aside names it and the build does not read it"
+      (doseq [[path aside counts?] [["price/gen.s" [] true]
+                                    ["vendor/x/x.go" ["vendor/"] true]
+                                    ["node_modules/x/x.go" [] true]
+                                    ["node_modules/x/x.go" ["node_modules/"] false]]]
+        (testing (str path " " aside)
+          (let [{:keys [root]} (shop/copy! {".gitignore" (str path "\n")
+                                            "murmuration.edn" (pr-str {:aside aside})})]
+            (go-run root [] {})
+            (shop/put-file! root path "one")
+            (let [r (go-run root [] {})]
+              (is (= [0 (if counts? 9 0)] [(:code r) (asked-count r)]))
+              (is (= counts? (str/includes? (:printed r) (str gone-line path "\n")))))
+            (is (= {} (:asked (go-run root [] {}))))))))
     (testing "a file that no build and no test reads does not count"
       (let [{:keys [root]} (shop/copy! {".gitignore" "*.log\n_old/\n"})]
         (doseq [p ["run.log" "_old/a.go"]] (shop/put-file! root p "x"))

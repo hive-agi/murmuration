@@ -226,6 +226,59 @@
         (is (= [0 all] ((juxt :code :ran) (go))))
         (is (= [0 #{}] ((juxt :code :ran) (go))))))))
 
+(deftest an-ignored-file-that-is-new-runs-everything
+  (let [root (.toFile (Files/createTempDirectory "murmuration-new-ignored" (make-array FileAttribute 0)))
+        path "src/app/local.edn"
+        ran (atom nil)
+        red? (atom false)
+        clojure (assoc @(:clojure run/adapters)
+                       :run-tests (fn [{:keys [names]}] (reset! ran (set names)) (not @red?)))
+        go (fn []
+             (reset! ran #{})
+             (with-redefs [run/adapters {:clojure (delay clojure)}]
+               (let [code (atom nil)
+                     printed (with-out-str (reset! code (run/execute {} root)))]
+                 {:code @code :ran @ran :printed printed})))
+        nothing [0 #{}]
+        all '#{a.core-test a.other-test}
+        everything-and-named (fn []
+                               (reset! red? true)
+                               (dotimes [_ 2]
+                                 (let [r (go)]
+                                   (is (= [1 all] ((juxt :code :ran) r)))
+                                   (is (str/includes? (:printed r) (str "since the last green run: " path "\n")))))
+                               (reset! red? false))
+        result (juxt :code :ran)]
+    (write! root (assoc files
+                        ".gitignore" "local.edn\nlogs/\ngen.clj\n"
+                        "murmuration.edn" "{:aside [\"VERSION\" \"src/logs/\"]}"))
+    (git! root "init" "-q")
+    (git! root "add" ".")
+    (git! root "commit" "-q" "-m" "first")
+    (testing "it appears after a green run without it"
+      (is (= nothing (result (go))))
+      (write! root {path "{:bad 1}"})
+      (everything-and-named))
+    (testing "it was deleted, a run was green, and it is made again with other content"
+      (write! root {path "{:good 1}"})
+      (is (= [0 all] (result (go))))
+      (is (= nothing (result (go))))
+      (io/delete-file (io/file root path))
+      (is (= [0 all] (result (go))))
+      (write! root {path "{:bad 2}"})
+      (everything-and-named)
+      (is (= [0 all] (result (go)))))
+    (testing "a new source file is in the graph: only what reaches it runs"
+      (write! root {"src/a/gen.clj" "(ns a.gen)\n(def x 1)\n"})
+      (is (= nothing (result (go)))))
+    (testing "a file in a directory of :aside does not count: new, changed, gone"
+      (write! root {"src/logs/run.log" "one"})
+      (is (= nothing (result (go))))
+      (write! root {"src/logs/run.log" "two"})
+      (is (= nothing (result (go))))
+      (io/delete-file (io/file root "src/logs/run.log"))
+      (is (= nothing (result (go)))))))
+
 (deftest a-plan-through-a-fake-adapter-needs-no-clojure
   (let [root (.toFile (Files/createTempDirectory "murmuration-plain" (make-array FileAttribute 0)))
         git! (fn [& args]

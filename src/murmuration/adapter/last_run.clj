@@ -114,16 +114,22 @@
           [path content])))
 
 (defn lost-files
-  "The paths of `was`, what `ignored-files` answered for the last green run, that
-  the graph of now cannot account for: the file is gone, or it changed and
-  `in-graph?` is false for it. A changed file that is in the graph is a
-  difference to the old graph, which never holds it."
-  [root was in-graph?]
-  (vec (for [[path content] (sort was)
-             :let [now (content-hash root path)]
-             :when (or (nil? now)
-                       (and (not= content now) (not (in-graph? path))))]
-         path)))
+  "The paths on which `was`, what `ignored-files` answered for the last green
+  run, and `now`, what it answers now, differ and that the graph of now cannot
+  account for: the file is gone, or it is new or changed and `in-graph?` is
+  false for it. One that is in the graph is a difference to the old graph, which
+  never holds it. Without a list of the last green run, `was` nil, none."
+  [root was now in-graph?]
+  (when was
+    (vec (sort (concat
+                (for [[path content] was
+                      :let [found (content-hash root path)]
+                      :when (or (nil? found)
+                                (and (not= content found) (not (in-graph? path))))]
+                  path)
+                (for [path (keys now)
+                      :when (not (or (contains? was path) (in-graph? path)))]
+                  path))))))
 
 (defn- ignored-record
   "Where the ignored files of an adapter that does not remember its runs are
@@ -142,10 +148,11 @@
 
 (defn keep-ignored!
   "Keep the ignored files of a green run whose adapter does not remember its
-  runs. A failure is one line on stderr."
+  runs, also when there are none: a later one is new then. A failure is one line
+  on stderr."
   [root files]
   (try
-    (when (not= files (or (kept-ignored root) {}))
+    (when (not= files (kept-ignored root))
       (let [f (ignored-record root)
             all (try (when (.isFile f) (edn/read-string (slurp f)))
                      (catch Exception _unreadable nil))]
