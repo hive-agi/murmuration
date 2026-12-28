@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -64,8 +65,14 @@ func doesNotCompile(e packages.Error) bool {
 }
 
 func hasTestFiles(dir string) bool {
-	files, _ := filepath.Glob(filepath.Join(dir, "*_test.go"))
-	return len(files) > 0
+	// not filepath.Glob: the directory itself may have a bracket in its name
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), "_test.go") {
+			return true
+		}
+	}
+	return false
 }
 
 // errorText is one line: the directory of the package, the position and the

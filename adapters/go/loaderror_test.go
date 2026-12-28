@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -80,6 +81,22 @@ func TestAPackageWithTestsThatDoesNotLoadIsAnError(t *testing.T) {
 			}
 			if strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), "\n") {
 				t.Errorf("error %q: want one line with paths relative to the module", err)
+			}
+		})
+	}
+}
+
+// A bracket in the name of the directory is no pattern.
+func TestALoadErrorBelowADirectoryWithABracket(t *testing.T) {
+	for name, c := range brokenModules {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "br[1]")
+			write(t, dir, "go.mod", "module m\n\ngo 1.24\n")
+			for rel, text := range c.files {
+				write(t, dir, rel, text)
+			}
+			if _, err := analyze(dir, nil); err == nil {
+				t.Error("no error")
 			}
 		})
 	}
