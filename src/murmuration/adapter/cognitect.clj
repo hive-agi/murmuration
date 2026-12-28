@@ -25,8 +25,10 @@
             [clojure.tools.namespace.find :as find]
             [cognitect.test-runner :as tr]
             [murmuration.adapter.load-error :as load-error]
+            [murmuration.adapter.project-names :as project-names]
             [murmuration.adapter.selection :as selection]
-            [murmuration.outcome :as outcome]))
+            [murmuration.outcome :as outcome]
+            [murmuration.run :as run]))
 
 (defn- narrowed?
   "Did an option of the runner narrow what runs? Only a run narrowed by no
@@ -61,6 +63,13 @@
                      found)
              (filter #(re-matches #".*-test$" (name %)) found)))))))
 
+(defn- own-namespace?
+  "A predicate: is a namespace of this name the project's own? Asked only when a
+  namespace did not load."
+  [options root]
+  (let [{:keys [paths test-paths]} (try (run/settings root) (catch Exception _unreadable nil))]
+    (project-names/own-namespace? root (concat paths test-paths (or (:dir options) ["test"])) [])))
+
 (defn execute
   "Run the runner for arguments `args` in directory `root` with environment
   `env`; the work `-main` does, returning the exit code. `runner` is what runs
@@ -91,7 +100,7 @@
                                              :namespace-regex nil))))
                           (runner opts))
                         (catch Throwable t
-                          (if-let [cause (load-error/cause t)]
+                          (if-let [cause (load-error/cause t (own-namespace? options root))]
                             (do (run! println (outcome/lines [cause]))
                                 {:outcome :not-run})
                             (do (println "murmuration: the test run raised:" (load-error/text t))

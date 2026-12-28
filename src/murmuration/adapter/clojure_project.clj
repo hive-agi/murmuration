@@ -21,6 +21,7 @@
             [murmuration.adapter.clojure :as clj]
             [murmuration.adapter.git :as git]
             [murmuration.adapter.load-error :as load-error]
+            [murmuration.adapter.project-names :as project-names]
             [murmuration.outcome :as outcome]))
 
 (defn- file-edn
@@ -89,27 +90,41 @@
 
 (defn- test-name [subject] (symbol (:module subject)))
 
+(defn own-namespace?
+  "A predicate: is a namespace of this name the project's own, by the source and
+  test directories of `settings` in `root` and the test namespaces `names`?"
+  [root settings names]
+  (project-names/own-namespace? root (when root (dirs settings)) names))
+
 (defn- run-tests
   "Require the test namespaces `names` of the seam map {:root :settings :names
-  :plan} and run those that load with clojure.test: {:outcome keyword}. One that
-  does not load is :failed, or :not-run when a dependency is missing."
-  [{:keys [names]}]
-  (let [errors (into {} (for [n names
-                              :let [error (try (require n) nil (catch Throwable t t))]
-                              :when error]
-                          [n error]))
-        loaded (remove errors names)
-        passed? (or (empty? loaded) (test/successful? (apply test/run-tests loaded)))
-        causes (keep load-error/cause (vals errors))
-        broken (remove (comp load-error/cause val) errors)
-        what (when (seq loaded)
+  :plan}, say which did not load and why, and run the others with clojure.test:
+  {:outcome keyword}. One that does not load is :failed, or :not-run when a
+  dependency is missing. A test run that throws is :failed."
+  [{:keys [root settings names]}]
+  (let [own? (own-namespace? root settings names)
+        errors (load-error/load-all names)
+        loaded (remove (set (map first errors)) names)
+        causes (keep #(load-error/cause (second %) own?) errors)
+        broken (remove #(load-error/cause (second %) own?) errors)
+        what (when (< (count causes) (count names))
                (str (count causes) " of " (count names) " selected test namespaces not run"))]
     (binding [*out* *err*]
-      (doseq [[n error] broken]
-        (println (str "murmuration: " n " does not load: " (load-error/text error))))
+      (doseq [said (distinct (map (comp load-error/text second) broken))
+              :let [[[n] & more] (filter #(= said (load-error/text (second %))) broken)]]
+        (println (str "murmuration: " n " does not load: " said
+                      (when more
+                        (str " (" (count more) " more test namespace" (when (next more) "s")
+                             " with the same error)")))))
       (run! println (outcome/lines (map #(cond-> % what (assoc :what what)) causes)))
       (flush))
-    {:outcome (cond (or (not passed?) (seq broken)) :failed (seq causes) :not-run :else :green)}))
+    (let [passed? (try (or (empty? loaded) (test/successful? (apply test/run-tests loaded)))
+                       (catch Throwable t
+                         (binding [*out* *err*]
+                           (println "murmuration: the test run raised:" (load-error/text t))
+                           (flush))
+                         false))]
+      {:outcome (cond (or (not passed?) (seq broken)) :failed (seq causes) :not-run :else :green)})))
 
 (def adapter
   "The Clojure project adapter murmuration.run calls."

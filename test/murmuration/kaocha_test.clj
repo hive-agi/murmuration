@@ -296,6 +296,16 @@
       (is (= before (slurp baseline-file))))
     (io/delete-file (io/file root (str "test/" prefix "/broken_test.clj")) true)))
 
+(deftest a-namespace-of-the-project-that-is-gone-is-no-missing-dependency
+  (let [p (shop-copy! :k11)
+        root (:root p)
+        prefix (name (:prefix p))]
+    (spit (io/file root (str "test/" prefix "/needs_test.clj"))
+          (str "(ns " prefix ".needs-test (:require [" prefix ".renamed :as r]))\n"))
+    (let [{:keys [exit out]} (run-kaocha root)]
+      (is (= 1 exit))
+      (is (not (str/includes? out "a dependency of the project is missing"))))))
+
 (deftest a-missing-dependency-is-named
   (let [p (shop-copy! :k10)
         root (:root p)

@@ -32,6 +32,7 @@
             [kaocha.result :as result]
             [kaocha.testable :as testable]
             [murmuration.adapter.load-error :as load-error]
+            [murmuration.adapter.project-names :as project-names]
             [murmuration.adapter.selection :as selection]
             [murmuration.outcome :as outcome]))
 
@@ -187,7 +188,11 @@
   "What to say when test namespaces did not load because a dependency is missing.
   kaocha counts each as an error, and its exit code stays its own."
   [result-map]
-  (let [causes (keep #(some-> (:kaocha.testable/load-error %) load-error/cause)
+  (let [own? (project-names/own-namespace?
+              (root-of result-map)
+              (mapcat #(concat (:kaocha/source-paths %) (:kaocha/test-paths %)) (:kaocha.result/tests result-map))
+              [])
+        causes (keep #(some-> (:kaocha.testable/load-error %) (load-error/cause own?))
                      (all-testables result-map))
         n (count causes)]
     (outcome/lines (map #(assoc % :what (str n " test " (if (= 1 n) "namespace" "namespaces") " not run"))
