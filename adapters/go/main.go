@@ -11,6 +11,7 @@ import (
 func main() {
 	dir := flag.String("dir", ".", "module root to analyse")
 	tags := flag.String("tags", "", "comma-separated build tags")
+	old := flag.Bool("old", false, "dir is an exported old revision, without the files git ignores: go on when a package does not load")
 	flag.Parse()
 	var list []string
 	for _, t := range strings.Split(*tags, ",") {
@@ -18,7 +19,7 @@ func main() {
 			list = append(list, t)
 		}
 	}
-	g, err := analyze(*dir, list)
+	g, err := analyzeRevision(*dir, list, *old)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "murmuration-go:", err)
 		os.Exit(1)
