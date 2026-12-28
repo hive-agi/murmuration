@@ -269,6 +269,22 @@
       (is (= #{"test:clojure:a.use-test"} (selected g "clojure:a.use/f"))
           "the hook's expansion defines f, which its test reaches"))))
 
+(deftest a-definition-that-does-not-say-what-defined-it
+  (testing "clj-kondo gives no :defined-by for a macro linted as def-catch-all"
+    (let [files {"src/a/mac.clj" "(ns a.mac)\n(defmacro defthing [n v] `(def ~n ~v))\n"
+                 "src/a/use.clj" "(ns a.use (:require [a.mac :as m]))\n(m/defthing thing 1)\n(defn f [] thing)\n"
+                 "src/a/other.clj" "(ns a.other)\n(defn elsewhere [] 2)\n"
+                 "test/a/use_test.clj" "(ns a.use-test (:require [a.use :as u] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 1 (u/f))))\n"
+                 "test/a/other_test.clj" "(ns a.other-test (:require [a.other :as o] [clojure.test :refer [deftest is]]))\n(deftest t (is (= 2 (o/elsewhere))))\n"
+                 ".clj-kondo/config.edn" "{:lint-as {a.mac/defthing clj-kondo.lint-as/def-catch-all}}"}
+          g (analyze files)]
+      (is (= :definition (:kind (some #(when (= "clojure:a.use/thing" (:id %)) %) (:subjects g)))))
+      (is (= #{"test:clojure:a.use-test"} (selected g "clojure:a.use/thing")))
+      (is (= #{"test:clojure:a.other-test"} (selected g "clojure:a.other/elsewhere")))
+      (is (= #{"test:clojure:a.use-test"}
+             (edit files (update files "src/a/use.clj" #(.replace ^String % "thing 1" "thing 2"))
+                   ["src/a/use.clj"]))))))
+
 (deftest the-temporary-copy-is-deleted-also-on-an-exception
   (let [kondo-tmp #(set (for [^java.io.File f (or (.listFiles (io/file "/tmp")) [])
                               :when (.startsWith (.getName f) "murmuration-kondo")]

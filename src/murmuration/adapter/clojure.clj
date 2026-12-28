@@ -430,7 +430,9 @@
     (subject/make
      {:id id :lang lang :module (str (:ns d)) :name (str (:name d)) :file (:filename d)
       :kind (if (or (:protocol-name d)
-                    (contains? #{"defprotocol" "defmulti"} (name (:defined-by d))))
+                    ;; clj-kondo leaves :defined-by out for a macro linted as
+                    ;; clj-kondo.lint-as/def-catch-all
+                    (contains? #{"defprotocol" "defmulti"} (some-> (:defined-by d) name)))
               :dispatch
               :definition)
       :interface (definition-interface ds s refs)
