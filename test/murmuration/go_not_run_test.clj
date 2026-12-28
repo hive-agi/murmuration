@@ -170,6 +170,10 @@
         (let [root (module! analyzer (assoc needs-x "lib/lib_test.go" passes "vendor/modules.txt" "# example.invalid/y v1.0.0\n"))]
           (not-run root (go-run root off)
                    (str missing "vendor does not hold what go.mod requires") "go mod vendor" "inconsistent vendoring")))
+      (testing "vendor without the package"
+        (let [root (module! analyzer (assoc needs-x "lib/lib_test.go" uses-x "vendor/modules.txt" "# example.invalid/x v1.0.0\n## explicit\n"))]
+          (not-run root (go-run root off)
+                   (str missing "vendor does not hold the package example.invalid/x") "run go mod vendor" "cannot find module providing package example.invalid/x")))
       (testing "only a package without tests needs it: the tests ran, the run is not green"
         (let [root (module! analyzer (assoc needs-x "lib/lib_test.go" passes
                                             "cmd/main.go" "package main\n\nimport \"example.invalid/x\"\n\nfunc main() { x.F() }\n"))
@@ -189,14 +193,29 @@
           (is (str/includes? (:err r) (str "murmuration: 1 of 2 selected tests not run, " missing)))
           (is (nil? (baseline/load root))))))))
 
+(def ^:private two
+  "A module of the project beside m, whose package old was renamed to new."
+  {"two/go.mod" "module corp.example/two\n\ngo 1.24\n"
+   "two/new/new.go" "package new\n\nfunc F() {}\n"})
+
+(def ^:private uses-two
+  (test-file "lib" ["corp.example/two/old"] "func TestA(t *testing.T) { old.F() }"))
+
 (deftest a-project-that-does-not-compile-is-red
   (when-let [analyzer (shop/build-analyzer!)]
-    (doseq [[label text said]
+    (doseq [[label text said files env]
             [["a type error" (test-file "lib" [] "func TestA(t *testing.T) { var x int = \"s\"; _ = x }") "lib/lib_test.go:7:"]
-             ["a package of the module that is not there" (test-file "lib" ["m/gone"] "func TestA(t *testing.T) { gone.F() }") "m/gone"]]]
+             ["a package of the module that is not there" (test-file "lib" ["m/gone"] "func TestA(t *testing.T) { gone.F() }") "m/gone"]
+             ["the same with -mod=mod" (test-file "lib" ["m/gone"] "func TestA(t *testing.T) { gone.F() }") "m/gone" {} {"GOFLAGS" "-mod=mod"}]
+             ["a type error whose text holds a message of go"
+              (test-file "lib" [] "func hint() int { return \"go: -race requires cgo\" }\n" "func TestA(t *testing.T) { hint() }") "-race requires cgo"]
+             ["a package of a sibling module in go.work" uses-two "corp.example/two/old"
+              (assoc two "go.work" "go 1.24\n\nuse (\n\t.\n\t./two\n)\n")]
+             ["a package of a module that a local replace names" uses-two "corp.example/two/old"
+              (assoc two "go.mod" "module m\n\ngo 1.24\n\nrequire corp.example/two v0.0.0\n\nreplace corp.example/two => ./two\n")]]]
       (testing label
-        (let [root (module! analyzer {"lib/lib_test.go" text})
-              r (go-run root {"GOPROXY" "off"})
+        (let [root (module! analyzer (merge {"lib/lib_test.go" text} files))
+              r (go-run root (merge {"GOPROXY" "off"} env))
               [sentence & more] (own-words (:err r))]
           (is (= 1 (:code r)) (:err r))
           (is (= "murmuration: go test did not run the selected test: m/lib.TestA" sentence))

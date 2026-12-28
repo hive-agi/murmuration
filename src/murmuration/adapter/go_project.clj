@@ -22,6 +22,7 @@
             [malli.core :as m]
             [murmuration.adapter.go-build :as build :refer [one-line]]
             [murmuration.adapter.go-cause :as go-cause]
+            [murmuration.adapter.go-modules :as go-modules]
             [murmuration.edges :as edges]
             [murmuration.outcome :as outcome]
             [murmuration.subject :as subject]))
@@ -220,103 +221,6 @@
              (.isFile (io/file d "go.mod")) true
              :else (recur (.getParentFile d)))))))))
 
-(defn- strip-comment
-  "Drop a // comment from `line`, outside double quotes."
-  [line]
-  (let [sb (StringBuilder.)]
-    (loop [i 0 in-q false]
-      (when (< i (count line))
-        (let [c (.charAt ^String line i)]
-          (if in-q
-            (do (.append sb c)
-                (if (= c \") (recur (inc i) false) (recur (inc i) true)))
-            (cond
-              (and (= c \/) (< (inc i) (count line)) (= \/ (.charAt ^String line (inc i)))) nil
-              (= c \") (do (.append sb c) (recur (inc i) true))
-              :else (do (.append sb c) (recur (inc i) false)))))))
-    (.toString sb)))
-
-(defn- tokens
-  "Whitespace-separated tokens of `s`; a double-quoted token stays one token
-  with its quotes removed."
-  [s]
-  (let [m (re-matcher #"\"([^\"]*)\"|(\S+)" s)]
-    (loop [acc []]
-      (if (.find m)
-        (recur (conj acc (if (.group m 1) (.group m 1) (.group m 2))))
-        acc))))
-
-(defn- lines-of
-  "The non-blank lines of `file` with comments dropped, or nil when absent."
-  [^java.io.File file]
-  (when (and file (.isFile file))
-    (->> (str/split-lines (slurp file))
-         (map strip-comment)
-         (remove str/blank?)
-         vec)))
-
-(defn- replace-targets
-  "The target tokens after => of every replace line of a go.mod or go.work
-  whose target has no version after it (a local directory). Handles the
-  single-line and the grouped `replace ( ... )` form, bare or quoted."
-  [lines]
-  (loop [ls lines in-block? false acc []]
-    (if-let [line (first ls)]
-      (let [ts (vec (tokens line))]
-        (cond
-          in-block?
-          (if (= ")" (first ts))
-            (recur (rest ls) false acc)
-            (let [i (.indexOf ts "=>")]
-              (recur (rest ls) true
-                     (if (and (>= i 0) (= (inc i) (dec (count ts))))
-                       (conj acc (nth ts (inc i)))
-                       acc))))
-
-          (or (= "replace" (first ts)) (= "replace(" (first ts)))
-          (let [r (if (= "replace(" (first ts)) (cons "(" (rest ts)) (rest ts))]
-            (if (= "(" (first r))
-              (recur (rest ls) true acc)
-              (let [rv (vec r)
-                    i (.indexOf rv "=>")]
-                (recur (rest ls) false
-                       (if (and (>= i 0) (= (inc i) (dec (count rv))))
-                         (conj acc (nth rv (inc i)))
-                         acc)))))
-
-          :else (recur (rest ls) in-block? acc)))
-      acc)))
-
-(defn- use-dirs
-  "The directory tokens of every use directive of a go.work file, single or
-  grouped."
-  [lines]
-  (loop [ls lines in-block? false acc []]
-    (if-let [line (first ls)]
-      (let [ts (vec (tokens line))]
-        (cond
-          in-block?
-          (if (= ")" (first ts))
-            (recur (rest ls) false acc)
-            (recur (rest ls) true (into acc ts)))
-
-          (or (= "use" (first ts)) (= "use(" (first ts)))
-          (let [r (if (= "use(" (first ts)) (cons "(" (rest ts)) (rest ts))]
-            (if (= "(" (first r))
-              (recur (rest ls) true acc)
-              (recur (rest ls) false (into acc r))))
-
-          :else (recur (rest ls) in-block? acc)))
-      acc)))
-
-(defn- local-path?
-  "A replace or use target that names a local directory: rooted or dot-prefixed."
-  [t]
-  (boolean
-   (and (string? t)
-        (or (str/starts-with? t ".") (str/starts-with? t "/") (str/starts-with? t "\\")
-            (re-find #"^[A-Za-z]:[\\/]" t)))))
-
 (defn- under-root? [root-c abs]
   (let [sep java.io.File/separator]
     (or (= abs root-c) (str/starts-with? abs (str root-c sep)))))
@@ -326,8 +230,8 @@
   else nil."
   [root-c base targets]
   (some (fn [t]
-          (when (local-path? t)
-            (let [abs (.getCanonicalPath (io/file (io/file base) t))]
+          (when (go-modules/local-path? t)
+            (let [abs (.getCanonicalPath (go-modules/resolved base t))]
               (when-not (under-root? root-c abs) t))))
         targets))
 
@@ -338,22 +242,7 @@
   bare one."
   [root root-c]
   (let [f (io/file root "go.mod")]
-    (outside-target root-c root (replace-targets (lines-of f)))))
-
-(defn- go-work-file
-  "The go.work file that applies to `root`, or nil. GOWORK=off means none;
-  GOWORK=<path> names one; otherwise the go command walks up from `root`
-  itself to the file system root and the first go.work found applies."
-  [root env]
-  (let [g (some-> (get env "GOWORK") str str/trim)]
-    (cond
-      (= g "off") nil
-      (str/blank? g) (loop [^java.io.File d (.getCanonicalFile (io/file root))]
-                       (when d
-                         (let [f (io/file d "go.work")]
-                           (if (.isFile f) f (recur (.getParentFile d))))))
-      :else (let [f (io/file g)]
-              (when (.isFile f) f)))))
+    (outside-target root-c root (go-modules/replace-targets (go-modules/lines-of f)))))
 
 (defn outside-build?
   "Why this module's build reaches outside `root`, as {:reason string :because
@@ -375,12 +264,12 @@
         :because "go.mod"}
 
        :else
-       (when-let [wf (go-work-file root env)]
+       (when-let [wf (go-modules/go-work-file root env)]
          (let [wf-c (.getCanonicalPath wf)
                base (.getCanonicalFile (.getParentFile wf))
                base-c (.getCanonicalPath base)
-               ls (lines-of wf)
-               out (outside-target root-c base (concat (use-dirs ls) (replace-targets ls)))]
+               ls (go-modules/lines-of wf)
+               out (outside-target root-c base (concat (go-modules/use-dirs ls) (go-modules/replace-targets ls)))]
            (cond
              out
              {:reason (str "the go.work file " wf-c " names a directory outside the module root: " out)
@@ -669,8 +558,9 @@
                              (some #(or (:red? %) (not (zero? (:exit %)))) others)))
         hidden (filter #(and (:red? %) (zero? (:exit %))) others)
         total (count (distinct names))
-        what (when (< (count left-out) total)
-               (str (count left-out) " of " total " selected tests not run"))
+        what (cond
+               (empty? left-out) "an example could not be compiled"
+               (< (count left-out) total) (str (count left-out) " of " total " selected tests not run"))
         errors (cond-> []
                  (seq missing)
                  (into (cons (str "murmuration: go test did not run the selected test"

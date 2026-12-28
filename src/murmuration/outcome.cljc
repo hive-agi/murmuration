@@ -67,7 +67,7 @@
   else nil. `todo` is what to do, `label` what to call the program."
   ([text] (missing-program text nil nil))
   ([text label todo]
-   (when-let [[line program] (re-find #"Cannot run program \"([^\"]+)\".*\berror[=:] ?2\b.*" (str text))]
+   (when-let [[line program] (re-find #"^Cannot run program \"([^\"]+)\".*\berror[=:] ?2\b.*" (str text))]
      {:category :program-missing
       :missing (or label program)
       :todo (or todo (str "install " program " and put it on the PATH"))

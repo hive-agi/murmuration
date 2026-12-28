@@ -5,6 +5,7 @@
   (:require [clojure.java.io :as io]
             [clojure.java.shell :as shell]
             [clojure.string :as str]
+            [murmuration.adapter.go-modules :as go-modules]
             [murmuration.outcome :as outcome]))
 
 (defn- environment
@@ -75,14 +76,10 @@
                  second)))))
 
 (defn- own-package?
-  "Does the import path `path` belong to the module in `root` itself? Then it is
-  no dependency."
+  "Does the import path `path` belong to a module of the project itself? Then it
+  is no dependency."
   [root path]
-  (let [f (io/file root "go.mod")
-        module (when (.isFile f)
-                 (second (re-find #"(?m)^\s*module\s+\"?([^\s\"]+)" (slurp f))))]
-    (boolean (and module path
-                  (or (= path module) (str/starts-with? path (str module "/")))))))
+  (go-modules/own-package? root {"GOWORK" (environment "GOWORK")} path))
 
 (def ^:private fetch
   "run go mod download where the module can be reached (see GOPROXY), or keep it in vendor with go mod vendor")
@@ -90,63 +87,100 @@
 (defn- dependency [missing todo]
   {:category :dependency-missing :missing missing :todo todo})
 
+(defn- no-program [program]
+  {:category :program-missing
+   :missing program
+   :todo (str "install " program " and put it on the PATH")})
+
 (defn- newer-go [asked by]
   {:category :program-unfit
    :missing (str "go is older than the " asked " that " by " asks for")
    :todo (str "install " asked " or later, or let go fetch it with GOTOOLCHAIN=auto and a GOPROXY that has it")})
 
-(def ^:private rules
-  "[pattern, function of the root, the line and the groups to a cause or nil]."
-  [[#"cgo: C compiler \"([^\"]+)\" not found"
+(defn- missing-package
+  "The cause when no module holds the package `path`."
+  [root path]
+  (cond
+    (own-package? root path) ::own
+
+    (not (go-modules/vendored? root))
+    (dependency (str "no module of go.mod has the package " path) (str "run go get " path))
+
+    :else
+    (dependency (str "vendor does not hold the package " path)
+                (if (go-modules/required? root path)
+                  "run go mod vendor"
+                  (str "run go get " path " and go mod vendor")))))
+
+(def ^:private go-rules
+  "What go says of itself, never behind a position in the source: [pattern,
+  function of the root, the line and the groups to a cause]. The patterns are
+  matched after a leading \"go: \"."
+  [[#"^cgo: C compiler \"([^\"]+)\" not found"
     (fn [_ _ cc] {:category :program-missing
                   :missing (str "the C compiler " cc ", which cgo needs")
                   :todo "install a C compiler, or name the one you have in CC"})]
-   [#"go: (-race|-msan|-asan) requires cgo"
+   [#"^(-race|-msan|-asan) requires cgo"
     (fn [root line flag] (no-cgo (cgo-settings root) flag line))]
-   [#"exec: \"([^\"]+)\": executable file not found in "
-    (fn [_ _ program] {:category :program-missing
-                       :missing program
-                       :todo (str "install " program " and put it on the PATH")})]
-   [#"(\S+) requires go >= (\S+) \(running go "
-    (fn [_ _ by version] (newer-go (str "go " version) by))]
-   [#"go: download go(\d\S*) for \S+: "
+   [#"^(?:go command required, not found: )?exec: \"([^\"]+)\": executable file not found in "
+    (fn [_ _ program] (no-program program))]
+   [#"^download go(\d\S*) for \S+: "
     (fn [_ _ version] (newer-go (str "go " version) "go.mod"))]
-   [#"inconsistent vendoring in "
-    (fn [_ _] (dependency "vendor does not hold what go.mod requires" "run go mod vendor"))]
-   [#"replacement directory (\S+) does not exist"
+   [#"^inconsistent vendoring in "
+    (fn [_ _] (dependency "vendor does not hold what go.mod requires" "run go mod vendor"))]])
+
+(def ^:private module-rules
+  "What go says of a module, by itself or right behind the position of an import:
+  as in `go-rules`, matched after a leading \"go: \" or position. The cause is
+  ::own for a package of the project itself."
+  [[#"^[^\s\"]+@\S+: [^\"]*exec: \"([^\"]+)\": executable file not found in "
+    (fn [_ _ program] (no-program program))]
+   [#"^(?:module )?([^\s\"]+) requires go >= (\S+) \(running go "
+    (fn [_ _ by version] (newer-go (str "go " version) by))]
+   [#"^[^\s\"]+@\S+: replacement directory (\S+) does not exist"
     (fn [_ _ dir] (dependency (str "the directory " dir " of a replace in go.mod")
                               "put the directory there, or change the replace"))]
-   [#"missing go\.sum entry for .*?(?:package |go\.mod file)([^\s;]*)"
+   [#"^(?:[^\s\"]+@\S+: )?missing go\.sum entry (?:for|needed) .*?(?:package |go\.mod file)([^\s;]*)"
     (fn [root line path] (dependency (str "go.sum has no entry for "
                                           (or (not-empty path) (import-at root line) "a module of go.mod"))
                                      "run go mod tidy"))]
-   [#"(?:no required module provides|cannot find module providing) package ([^\s;:]+)"
-    (fn [root _ path] (when-not (own-package? root path)
-                        (dependency (str "no module of go.mod has the package " path)
-                                    (str "run go get " path))))]
-   [#"module lookup disabled by GOPROXY=off"
-    (fn [root line] (dependency (str "the module of " (or (import-at root line) "a package in go.mod")) fetch))]
-   [#"(\S+@v\S+): (?:Get \"|reading https?:)"
+   [#"^(?:no required module provides|cannot find module providing) package ([^\s;:]+)"
+    (fn [root _ path] (missing-package root path))]
+   [#"^(?:[^\s\"]+@\S+: )?module lookup disabled by GOPROXY=off"
+    (fn [root line]
+      (let [path (import-at root line)]
+        (if (own-package? root path)
+          ::own
+          (dependency (str "the module of " (or path "a package in go.mod")) fetch))))]
+   [#"^([^\s\"]+@v\S+): (?:Get \"|reading https?:)"
     (fn [_ _ module] (dependency (str "the module " module) fetch))]
-   [#"unrecognized import path \"([^\"]+)\": https fetch"
+   [#"^(?:[^\s\"]+@\S+: )?unrecognized import path \"([^\"]+)\": https fetch"
     (fn [_ _ path] (dependency (str "the module of " path) fetch))]])
 
-(defn- cause-of-line [root line]
-  (some (fn [[pattern make]]
-          (when-let [found (re-find pattern line)]
-            (when-let [cause (apply make root line (when (vector? found) (rest found)))]
-              ;; the analyzer hands on what go said behind a text of its own
-              (assoc cause :said (str/replace line #"^murmuration-go: err: .*?stderr: (?=\S)" "")))))
-        rules))
+(def ^:private analyzer-words
+  "What the analyzer puts before what go said."
+  #"^murmuration-go: (?:err: .*?stderr: (?=\S)|err: |cannot load the package in .*?: )?")
+
+(defn- cause-of-line
+  "The cause that `line`, without the words of the analyzer, names: nil when it
+  names none, or ::own."
+  [root line]
+  (let [placed? (re-find position line)
+        message (str/replace line (if placed? position #"^go: ") "")]
+    (some (fn [[pattern make]]
+            (when-let [found (re-find pattern message)]
+              (let [cause (apply make root line (when (vector? found) (rest found)))]
+                (cond-> cause (map? cause) (assoc :said line)))))
+          (if placed? module-rules (concat go-rules module-rules)))))
 
 (defn causes
   "The causes that `text`, what the go command or the analyzer printed in
   `root`, names; empty when it holds none, or when it also holds an error in the
   source: then the project does not compile, whatever else is missing."
   [root text]
-  (let [found (for [line (str/split-lines (str text))
+  (let [found (for [line (map #(str/replace % analyzer-words "") (str/split-lines (str text)))
                     :when (not (str/blank? line))]
                 [line (or (cause-of-line root line) (outcome/missing-program line))])]
-    (if (some (fn [[line cause]] (and (nil? cause) (re-find position line))) found)
+    (if (some (fn [[line cause]] (or (= ::own cause) (and (nil? cause) (re-find position line)))) found)
       []
       (vec (distinct (keep second found))))))
