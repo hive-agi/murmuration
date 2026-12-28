@@ -171,16 +171,18 @@
             changed (if tree
                       (git/changed-paths root since tree)
                       (git/changed-paths root since))
+            build-input? (if-let [b (:build-input? adapter)]
+                           (fn [p] (or (b old-root p) (b root p)))
+                           (constantly false))
             in-graph? (set (keep :file (:subjects (second graphs))))
             ignored-input? (or (:ignored-input? adapter) (constantly false))
             ignored-now (when (or (:state adapter) (contains? args :ignored))
                           (last-run/ignored-files
-                           root #(or (in-graph? %) (ignored-input? root settings %))))
+                           root #(or (in-graph? %)
+                                     (and (ignored-input? root settings %)
+                                          (or (build-input? %) (not (set-aside? settings %)))))))
             lost (last-run/lost-files
-                  root (or ignored (:ignored (last-run/own adapter baseline))) in-graph?)
-            build-input? (if-let [b (:build-input? adapter)]
-                           (fn [p] (or (b old-root p) (b root p)))
-                           (constantly false))
+                  root (or ignored (:ignored (last-run/own adapter baseline))) ignored-now in-graph?)
             analysed? (if-let [a (:analysed? adapter)]
                         (fn [p] (and (not (build-input? p))
                                      (a old-root p) (a root p)))
@@ -222,7 +224,7 @@
                  tags-diff (str "the baseline tags changed: " (str/join ", " tags-diff))
                  key-diff (str "the baseline key changed: " (str/join ", " key-diff))
                  state-diff (:reason state-diff)
-                 (seq lost) "files that git ignores are gone or changed since the last green run:"
+                 (seq lost) "files that git ignores are new, changed or gone since the last green run:"
                  (:affects-all? witness) (:reason witness)
                  :else nil)
          :because (vec (concat unknown (when outside [(:because outside)]) (or tags-diff []) (or key-diff [])
