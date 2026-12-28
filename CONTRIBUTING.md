@@ -43,6 +43,7 @@ By contributing you agree that your work is published under the
 | `murmuration.run` | the command line |
 | `murmuration.adapter.clojure`, `.malli`, `.classpath` | a Clojure project into a graph, with clj-kondo |
 | `murmuration.adapter.go-project` | a Go project into a graph, from the analyzer's JSON, and the `go test` calls |
+| `murmuration.adapter.go-build` | the build that the go flags ask for: its tags, and whether the module compiles |
 | `murmuration.adapter.last-run` | what differs from the last green run, for an adapter that remembers its runs |
 | `adapters/go` | the Go analyzer, a Go program |
 | `murmuration.adapter.git`, `.baseline` | a diff into a change, and the state of the last green run |

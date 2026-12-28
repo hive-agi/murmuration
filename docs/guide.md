@@ -134,6 +134,8 @@ git clone --branch v0.1.1 https://github.com/hive-agi/murmuration.git
 (cd murmuration/adapters/go && go build -o ~/.local/bin/murmuration-go .)
 ```
 
+Build it again when you take another version of murmuration.
+
 The module needs a git history. From its directory:
 
 ```bash
@@ -141,13 +143,25 @@ M='{:deps {io.github.hive-agi/murmuration {:mvn/version "0.1.1"}}}'
 clojure -Sdeps "$M" -M -m murmuration.run
 ```
 
-This calls `go test` once for each package that has a selected test. The exit
-code is 1 when a test fails, and also when a selected test did not run, for
-example because another test of its package panicked. Such a test is named.
+This calls `go test` for each package that has a selected test, always with
+`-count=1`, so a cached result never stands for a run. The exit code is 1
+
+- when a test fails, also when a `TestMain` hides that from `go test`,
+- when a selected test did not run, for example because another test of its
+  package panicked. Such a test is named,
+- when a package of the module does not compile, also one without tests:
+  `go build ./...` runs after the tests unless nothing changed. It writes no
+  file.
+
+It is 2 when no plan can be made, for example because of a syntax error or a
+package with tests that does not load.
 Running tests needs 0.1.1 or later; 0.1.0 only makes the plan.
 
 - The first run runs everything. A green run is recorded, and the next one
-  starts from it: with no edit it runs nothing.
+  starts from it: with no edit it runs nothing. Two cases differ: a `replace`
+  or a `go.work` that leads outside the module runs everything each time, and a
+  `.go` file or an embedded file that git ignores runs the tests that reach it.
+- When a file changes during the run, the run is not recorded and says so.
 - A run that is not green records nothing, so the next one still selects what
   could fail.
 - A test that calls `t.Skip`, itself or in a subtest, proves nothing. It is
@@ -184,11 +198,15 @@ Settings are optional, in a `murmuration.edn` next to `go.mod`:
 
 ```clojure
 {:tags     ["integration"]
- :go-flags ["-race"]                      ; passed to go test as they are
+ :go-flags ["-race"]                      ; flags for go test, see below
  :analyzer ["/path/to/murmuration-go"]   ; when it is not on the PATH
  :aside    ["docs/"]}                    ; files no test depends on
 ```
 
+- `:go-flags` go to `go test` as they are, after the package. Refused are
+  `-tags` (use `:tags`), `-mod`, `-modfile` and `-compiler` (set them in
+  `GOFLAGS`), `-overlay`, and `-coverprofile`, which each package would
+  overwrite.
 - A test that reads a file by a literal path depends on that file. A computed
   path, a started program or a changed working directory makes the test run on
   every change.
@@ -196,6 +214,8 @@ Settings are optional, in a `murmuration.edn` next to `go.mod`:
   file runs everything.
 - Not seen: environment variables, databases and other services. Run everything
   when one of them changes.
+- `go test` also runs a part of `go vet`. A vet error in a package without a
+  selected test is not seen; run `go vet ./...` for that.
 - Benchmarks are not selected. An example without an `Output` comment is
   compiled and not run, as `go test` does.
 - The output of a package is printed when its tests are done, not while they
