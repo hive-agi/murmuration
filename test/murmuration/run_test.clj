@@ -249,6 +249,27 @@
       (is (= '[test/b_test] skip))
       (is (= ["src/a.txt"] changed)))))
 
+(deftest a-run-without-a-selected-test-still-compiles-the-project
+  (let [root (.toFile (Files/createTempDirectory "murmuration-compile" (make-array FileAttribute 0)))
+        asked (atom 0)
+        run-with (fn [ok?]
+                   (with-redefs [run/adapters {:plain (delay (assoc (plain-adapter {})
+                                                                    :run-tests (fn [_] (throw (ex-info "no test to run" {})))
+                                                                    :compile (fn [_] (swap! asked inc) {:ok? ok?})))}]
+                     (let [code (atom nil)]
+                       [(with-out-str (reset! code (run/execute {} root))) @code])))]
+    (write! root {"murmuration.edn" "{:language :plain}"
+                  "src/a.txt" "alpha"
+                  "src/b.txt" "bravo"
+                  "test/a_test.txt" "reads src/a"})
+    (git! root "init" "-q")
+    (git! root "add" ".")
+    (git! root "commit" "-q" "-m" "first")
+    (write! root {"src/b.txt" "bravo two"})
+    (is (= ["1 changed file, 0 test namespaces to run, 1 skipped\n" 1] (run-with false)))
+    (is (= 0 (second (run-with true))))
+    (is (= 2 @asked))))
+
 (defn- exception-of [f]
   (try (f) nil (catch clojure.lang.ExceptionInfo e e)))
 

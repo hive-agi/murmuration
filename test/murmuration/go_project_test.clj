@@ -363,6 +363,9 @@
     (testing "with -count=2 a pass does not cover a failure"
       (is (false? (:ok? (fails {:Action "fail" :Package "shop-go/cart" :Test "TestTotal"}
                                {:Action "pass" :Package "shop-go/cart" :Test "TestTotal"})))))
+    (testing "a fail event of another package"
+      (is (false? (:ok? (fails {:Action "pass" :Package "shop-go/cart" :Test "TestTotal"}
+                               {:Action "fail" :Package "shop-go/price"})))))
     (testing "a failed package without a failed test"
       (is (false? (:ok? (fails {:Action "pass" :Package "shop-go/cart" :Test "TestTotal"}
                                {:Action "fail" :Package "shop-go/cart"})))))))
