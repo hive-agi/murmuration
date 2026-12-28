@@ -122,8 +122,10 @@ Settings are optional, in a `murmuration.edn` next to `deps.edn`:
  :aside   ["VERSION" "doc/"]}    ; files no test depends on, unless its code reads files
 ```
 
-A file on the classpath that git ignores runs everything when it is gone or
-changed since the last green run.
+When a file on the classpath that git ignores is new, changed or gone since the
+last green run, everything runs and the output names it. Two cases differ: a
+source file, as long as it is there, runs the tests that reach it, and any other
+file that `:aside` names does not count.
 
 A new file that murmuration does not know runs everything, also one that an
 editor or a tool writes, such as `.lsp/config.edn`. Put those in `.gitignore`.
@@ -163,9 +165,9 @@ Running tests needs 0.1.1 or later; 0.1.0 only makes the plan.
 - The first run runs everything. A green run is recorded, and the next one
   starts from it: with no edit it runs nothing. Two cases differ: a `replace`
   or a `go.work` that leads outside the module runs everything each time, and a
-  `.go` file, or a file that is embedded or read by a literal path, runs the
-  tests that reach it when git ignores it. When such an ignored file is gone,
-  everything runs and the output names it.
+  `.go` file, or a file that is embedded or read by a literal path in a test
+  file, runs the tests that reach it when git ignores it. When such an ignored
+  file is gone, everything runs and the output names it.
 - When a file changes during the run, the run is not recorded and says so. A
   file that the tests write belongs in `.gitignore`, or in `:aside`. So does
   what `-cpuprofile`, `-memprofile`, `-trace` and `-o` in `:go-flags` leave
@@ -215,13 +217,18 @@ Settings are optional, in a `murmuration.edn` next to `go.mod`:
   `-tags` (use `:tags`), `-mod`, `-modfile` and `-compiler` (set them in
   `GOFLAGS`), `-overlay`, and `-coverprofile`, which each package would
   overwrite.
-- A test that reads a file by a literal path depends on that file. A computed
-  path, a started program or a changed working directory makes the test run on
-  every change.
+- `:aside` does not hide a file that a test reads by a literal path, that is
+  embedded, or that the build reads.
+- A test file that reads a file by a literal path depends on that file. A
+  computed path, a file read by code outside the test files, a started program
+  or a changed working directory makes the test run on every change of a file
+  that git does not ignore.
 - A change in `go.mod`, `go.sum`, `vendor`, a nested module or an assembly or C
   file runs everything.
-- Not seen: environment variables, databases and other services. Run everything
-  when one of them changes.
+- Not seen: environment variables, databases and other services, and a file that
+  git ignores when it is read by a computed path or by code outside the test
+  files. Run everything when one of them changes, for example with another
+  `--key`.
 - `go test` also runs a part of `go vet`. A vet error in a package without a
   selected test is not seen; run `go vet ./...` for that.
 - Benchmarks are not selected. An example without an `Output` comment is
