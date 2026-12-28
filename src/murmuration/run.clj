@@ -397,8 +397,9 @@
   "What `-main` does, returning the exit code: make the plan for `opts` in
   directory `root` and print it, then run the selected tests with the
   adapter's :run-tests unless --plan was asked. The runner receives one map
-  {:root :settings :names :plan}. 0 when every selected test passed, 1 when
-  one failed."
+  {:root :settings :names :plan} and answers true (or a map whose :ok? says
+  whether every selected test passed). 0 when every selected test passed, 1
+  when one failed."
   [opts root]
   (let [adapter (adapter-for root)
         edn (read-edn root "murmuration.edn")
@@ -416,8 +417,9 @@
       (print-plan (plan-data found) format)
       (explain found))
     (if (and (seq names) (not plan?))
-      (if ((:run-tests adapter) {:root root :settings settings :names names :plan found})
-        0 1)
+      (let [r ((:run-tests adapter) {:root root :settings settings :names names :plan found})
+            ok? (if (map? r) (not (false? (:ok? r))) (boolean r))]
+        (if ok? 0 1))
       0)))
 
 (defn -main [& args]

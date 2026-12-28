@@ -429,6 +429,7 @@
         nm (str (or (:name s) (:module s)))]
     (symbol nil (if (seq pkg) (str pkg "." nm) nm))))
 
+
 (defn- split-test-name
   "A test name symbol as [package test-name]. A Go test name is a printed
   symbol \"<import path>.<TestName>\": the last dot splits it."
@@ -451,32 +452,96 @@
   (when (seq err)
     (binding [*out* *err*] (print err) (flush))))
 
+(defn- top-level-name
+  "The name of a top-level test from a -json Test field: a subtest
+  \"TestA/sub\" belongs to TestA."
+  [t]
+  (when (string? t)
+    (let [i (str/index-of t "/")]
+      (if i (subs t 0 i) t))))
+
+(defn- json-events
+  "The JSON objects go test -json printed, one per non-blank line; a line that
+  is not JSON is skipped."
+  [text]
+  (keep (fn [line]
+          (let [line (str/trim line)]
+            (when (seq line)
+              (try (json/parse-string line true) (catch Exception _ nil)))))
+        (str/split-lines (or text ""))))
+
+(defn outcome
+  "What go test -json reported for one package: {:ran #{top-level names}
+  :skipped #{names}} from its events. A test \"ran\" when its top-level name
+  carries a pass, fail or skip event; a test that only reported run did not
+  finish (a panic ended the binary, or the test was dropped). The JSON keys
+  keep their Go names (:Action, :Test)."
+  [events]
+  (reduce (fn [acc {:keys [Action Test]}]
+            (let [n (top-level-name Test)]
+              (cond
+                (or (nil? n) (nil? Action)) acc
+                (contains? #{"pass" "fail" "skip"} Action)
+                (cond-> (update acc :ran conj n)
+                  (= "skip" Action) (update :skipped conj n))
+                :else acc)))
+          {:ran #{} :skipped #{}}
+          events))
+
 (defn run-tests
   "Run the selected test functions `names` (symbols \"<import path>.<Test>\")
-  with go test, one call per package: go test <go-flags> -tags <tags>
-  -run '^(TestA|TestB)$' <package> in `root`. A package with no selected test
-  is not called at all; nothing is called with an empty -run pattern. The
-  output is passed through. True when every call exited zero."
+  with go test -json, one call per package: go test -json <go-flags>
+  -tags <tags> -run '^(TestA|TestB)$' <package> in `root`. A package with no
+  selected test is not called at all; nothing is called with an empty -run
+  pattern. The output is passed through.
+
+  After each call the top-level names go test reports as run (pass, fail or
+  skip) are compared with the names asked for: a selected test that did not
+  run is an error naming it. Returns {:ok? bool :missing [symbol]
+  :skipped [symbol] :error string-or-nil}."
   [{:keys [root settings names]}]
   (let [by-pkg (->> names
                     (map split-test-name)
                     (group-by first)
                     (sort-by (comp str key)))]
     (if (empty? by-pkg)
-      true
-      (every? (fn [[pkg pairs]]
-                (let [argv (into ["go" "test"]
-                                 (concat (:go-flags settings)
-                                         ["-tags" (str/join "," (:tags settings))
-                                          "-run" (run-pattern (map second pairs))
-                                          pkg]))
-                      r (try
-                          (apply shell/sh (concat argv [:dir (str root)]))
-                          (catch Exception e
-                            {:exit 1 :out "" :err (str "murmuration: go test could not be run: " (one-line e))}))]
-                  (pass-through r)
-                  (zero? (:exit r))))
-              by-pkg))))
+      {:ok? true :missing [] :skipped [] :error nil}
+      (let [results
+            (vec
+             (for [[pkg pairs] by-pkg
+                   :let [asked (map second pairs)
+                         argv (into ["go" "test" "-json"]
+                                    (concat (:go-flags settings)
+                                            ["-tags" (str/join "," (:tags settings))
+                                             "-run" (run-pattern asked)
+                                             pkg]))
+                         r (try
+                             (apply shell/sh (concat argv [:dir (str root)]))
+                             (catch Exception e
+                               {:exit 1 :out "" :err (str "murmuration: go test could not be run: " (one-line e))}))
+                         _ (pass-through r)
+                         {:keys [ran skipped]} (outcome (json-events (:out r)))
+                         missing (vec (sort (remove ran asked)))]]
+               {:exit (:exit r) :pkg pkg :asked asked :missing missing :skipped skipped}))]
+        (let [missing (vec (sort (mapcat (fn [r]
+                                           (for [m (:missing r)]
+                                             (str (:pkg r) "." m)))
+                                         results)))
+              skipped (vec (sort (distinct (mapcat (fn [r]
+                                                    (for [s (:skipped r)]
+                                                      (str (:pkg r) "." s)))
+                                                  results))))
+              failed-way (some #(when-not (zero? (:exit %)) true) results)
+              ok? (and (not failed-way) (empty? missing))
+              error (when (seq missing)
+                      (str "murmuration: go test did not run the selected test"
+                           (when (> (count missing) 1) "s")
+                           ": " (str/join ", " missing)))]
+          (when error
+            (binding [*out* *err*]
+              (println error)
+              (flush)))
+          {:ok? ok? :missing missing :skipped skipped :error error})))))
 
 (def adapter
   "The Go project adapter murmuration.run calls. :analysed? is a path the
