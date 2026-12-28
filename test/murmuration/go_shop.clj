@@ -67,8 +67,8 @@
 (defn with-stub-shell
   "Run `f` with the shell stood in: git and tar reach the real shell, `go
   version` answers `:version`, a go test call answers `:go-test` (a function
-  of argv returning {:exit :out :err}), a go build call `:go-build` (the same,
-  a build that passes unless given), and any other call is the analyzer,
+  of argv returning {:exit :out :err}), a go list call, which compiles the
+  module, `:go-build` (the same, one that passes unless given), and any other call is the analyzer,
   which answers `:new-text` (the fixture unless given) on the working tree and
   the recorded fixture on the old checkout (`-dir` under a `/old` directory)."
   [{:keys [new-text version go-test go-build]} f]
@@ -82,7 +82,7 @@
                                (= ["go" "version"] (take 2 args)) {:exit 0 :out version :err ""}
                                (= ["go" "test"] (take 2 args))
                                (go-test (vec (take-while #(not (keyword? %)) args)))
-                               (= ["go" "build"] (take 2 args))
+                               (= ["go" "list"] (take 2 args))
                                ((or go-build (constantly {:exit 0 :out "" :err ""}))
                                 (vec (take-while #(not (keyword? %)) args)))
                                :else

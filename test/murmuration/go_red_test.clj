@@ -215,6 +215,7 @@
         (dotimes [_ 2]
           (let [r (go-run root)]
             (is (= 1 (:code r)))
+            (is (str/includes? (:err r) "cmd/app/main.go:5:32: not enough arguments") "what go says is shown")
             (is (str/includes? (:err r) "the module does not compile: m/cmd/app"))))
         (is (go-test-is-red? root))))
     (testing "a change that selects no test"
@@ -234,6 +235,33 @@
             before (set (.list root))]
         (is (= 0 (:code (go-run root))))
         (is (= before (set (.list root))))))))
+
+(deftest the-module-is-compiled-and-not-linked
+  (when-let [analyzer (shop/build-analyzer!)]
+    (doseq [[label files] {"without a test" {}
+                           "with a test" {"plug/p_test.go" (test-file "main" [] "func TestP(t *testing.T) { _ = V }")}}]
+      (testing (str "a package main without func main, " label)
+        (let [root (module! analyzer (merge {"plug/p.go" "package main\n\nvar V = 1\n"
+                                             "lib/lib_test.go" passes}
+                                            files))
+              r (go-run root)]
+          (is (not (go-test-is-red? root)))
+          (is (= 0 (:code r)) (:err r))
+          (is (recorded? root)))))
+    (doseq [[label text said]
+            [["a type error" "package main\n\nfunc main() { var x int = \"s\"; _ = x }\n" "cmd/main.go:3:27: "]
+             ["a missing import" "package main\n\nimport _ \"m/gone\"\n\nfunc main() {}\n" "cmd/main.go:3:8: "]
+             ["an embed without a file"
+              "package main\n\nimport _ \"embed\"\n\n//go:embed gone.txt\nvar text string\n\nfunc main() { _ = text }\n"
+              "pattern gone.txt: no matching files found"]]]
+      (testing (str label " in a package without tests")
+        (let [root (module! analyzer {"cmd/main.go" text "lib/lib_test.go" passes})
+              r (go-run root)]
+          (is (= 1 (:code r)))
+          (is (str/includes? (:err r) said) (:err r))
+          (is (str/includes? (:err r) "murmuration: the module does not compile"))
+          (is (not (recorded? root)))
+          (is (go-test-is-red? root)))))))
 
 (deftest a-package-that-does-not-load
   (when-let [analyzer (shop/build-analyzer!)]

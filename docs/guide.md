@@ -153,8 +153,8 @@ This calls `go test` for each package that has a selected test, always with
 - when a selected test did not run, for example because another test of its
   package panicked. Such a test is named,
 - when a package of the module does not compile, also one without tests:
-  `go build ./...` runs after the tests unless nothing changed. It writes no
-  file.
+  `go list -export ./...` compiles them after the tests unless nothing changed.
+  It links no program and writes no file.
 
 It is 2 when no plan can be made, for example because of a syntax error or a
 package with tests that does not load.

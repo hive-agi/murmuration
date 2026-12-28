@@ -1,5 +1,6 @@
 (ns murmuration.go-build-test
-  "The command lines of go build and of a long go test, with the shell stood in."
+  "The command lines that compile the module and of a long go test, with the
+  shell stood in."
   (:require [clojure.java.shell :as shell]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -21,15 +22,13 @@
              (compile {:tags ["a" "b"]
                        :go-flags ["-short" "-race" "-ldflags" "-s -w" "-gcflags=all=-N" "-run=X" "-args" "-asan"]}
                       {:exit 0 :out "" :err "go: downloading x\n"})))
-      (is (= [["go" "build" "-buildvcs=false" "-tags" "a,b" "-race" "-ldflags" "-s -w" "-gcflags=all=-N"
-               "-o" "/dev/null" "./..." :dir "/repo"]]
+      (is (= [["go" "list" "-buildvcs=false" "-export" "-tags" "a,b" "-race" "-ldflags" "-s -w" "-gcflags=all=-N"
+               "-f" "{{\"\"}}" "./..." :dir "/repo"]]
              @calls)))
-    (testing "a package that does not compile is named"
-      (let [[result err] (compile {:tags [] :go-flags []}
-                                  {:exit 1 :out "" :err "# m/cmd/app\ncmd/app/main.go:3:15: declared and not used: x\n"})]
-        (is (false? (:ok? result)))
-        (is (str/includes? err "cmd/app/main.go:3:15"))
-        (is (str/includes? err "murmuration: the module does not compile: m/cmd/app\n"))))
+    (testing "a package that does not compile is named, after what go says"
+      (let [said "# m/cmd/app\ncmd/app/main.go:3:15: declared and not used: x\n"]
+        (is (= [{:ok? false} (str said "murmuration: the module does not compile: m/cmd/app\n")]
+               (compile {:tags [] :go-flags []} {:exit 1 :out "\n\n" :err said})))))
     (testing "go that cannot be started is no green build"
       (is (false? (:ok? (first (compile {:tags [] :go-flags []} (java.io.IOException. "no go")))))))))
 

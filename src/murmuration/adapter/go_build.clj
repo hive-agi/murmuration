@@ -89,22 +89,23 @@
 
 (def windows? (str/starts-with? (System/getProperty "os.name") "Windows"))
 
-(def ^:private null-file (if windows? "NUL" "/dev/null"))
-
 (defn compile-module
   "Does every package of the module in `root` compile, those without a selected
-  test too? {:ok? bool}. go build runs with the tags and the build flags of go
-  test and writes no file. When it fails its errors are printed, and one line
-  names the packages."
+  test too? {:ok? bool}. go list -export compiles them with the tags and the
+  build flags of go test and writes no file. It links nothing, as go test links
+  no main package: a plugin without a func main, or a library that is missing
+  only for the program, is no error here. When it fails its errors are printed,
+  and one line names the packages."
   [{:keys [root settings]}]
-  (let [argv (concat ["go" "build" "-buildvcs=false"] (tag-args (:tags settings))
-                     (build-args (:go-flags settings)) ["-o" null-file "./..."])
+  (let [argv (concat ["go" "list" "-buildvcs=false" "-export"] (tag-args (:tags settings))
+                     (build-args (:go-flags settings)) ["-f" "{{\"\"}}" "./..."])
         {:keys [exit out err]} (try (apply shell/sh (concat argv [:dir (str root)]))
                                     (catch java.io.IOException e
                                       {:exit 1 :err (str (one-line e) "\n")}))
         ok? (= 0 exit)]
     (when-not ok?
-      (let [text (str out err)
+      ;; what goes to stdout is an empty line for each package
+      (let [text (str (when-not (str/blank? out) out) err)
             packages (distinct (map second (re-seq #"(?m)^# ([^\s\[]+)" text)))]
         (binding [*out* *err*]
           (print text)

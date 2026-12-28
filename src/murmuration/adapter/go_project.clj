@@ -14,7 +14,7 @@
     :unchanged? no Go file is unchanged when its text changed: false
     :test-name  the test function as a symbol: package.TestName
     :run-tests  go test per package, -run anchored on the selected names
-    :compile    go build of the whole module (murmuration.adapter.go-build)"
+    :compile    compiles the whole module (murmuration.adapter.go-build)"
   (:require [cheshire.core :as json]
             [clojure.java.io :as io]
             [clojure.java.shell :as shell]
