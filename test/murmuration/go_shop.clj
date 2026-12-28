@@ -67,10 +67,11 @@
 (defn with-stub-shell
   "Run `f` with the shell stood in: git and tar reach the real shell, `go
   version` answers `:version`, a go test call answers `:go-test` (a function
-  of argv returning {:exit :out :err}), and any other call is the analyzer,
+  of argv returning {:exit :out :err}), a go build call `:go-build` (the same,
+  a build that passes unless given), and any other call is the analyzer,
   which answers `:new-text` (the fixture unless given) on the working tree and
   the recorded fixture on the old checkout (`-dir` under a `/old` directory)."
-  [{:keys [new-text version go-test]} f]
+  [{:keys [new-text version go-test go-build]} f]
   (let [real shell/sh
         old-text (slurp fixture)
         new-text (or new-text old-text)
@@ -81,12 +82,20 @@
                                (= ["go" "version"] (take 2 args)) {:exit 0 :out version :err ""}
                                (= ["go" "test"] (take 2 args))
                                (go-test (vec (take-while #(not (keyword? %)) args)))
+                               (= ["go" "build"] (take 2 args))
+                               ((or go-build (constantly {:exit 0 :out "" :err ""}))
+                                (vec (take-while #(not (keyword? %)) args)))
                                :else
                                (let [dir (str (second (drop-while #(not= "-dir" %) args)))]
                                  {:exit 0
                                   :out (if (str/includes? dir "/old") old-text new-text)
                                   :err ""})))]
       (f))))
+
+(defn asked-package
+  "The package of a go test call: what follows the -run pattern."
+  [argv]
+  (nth (drop-while #(not= "-run" %) argv) 2))
 
 (defn asked-names
   "The test names in the -run pattern of a go test call."
@@ -98,7 +107,7 @@
   "What go test -json prints for the call `argv`: every name asked for reports
   run, then `action` (\"pass\" unless given), or skip for a name in `skip`."
   [argv & {:keys [skip action] :or {action "pass"}}]
-  (let [pkg (last argv)]
+  (let [pkg (asked-package argv)]
     (str (str/join "\n" (for [n (asked-names argv)
                               a ["run" (if (contains? (set skip) n) "skip" action)]]
                           (json/generate-string {:Action a :Package pkg :Test n})))

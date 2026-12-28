@@ -8,7 +8,8 @@
   marked with the adapter's :language."
   (:require [clojure.edn :as edn]
             [clojure.string :as str]
-            [murmuration.adapter.baseline :as baseline]))
+            [murmuration.adapter.baseline :as baseline]
+            [murmuration.adapter.git :as git]))
 
 (defn recorded
   "The recorded baseline of `root`: {:baseline state-or-nil :error nil} or,
@@ -91,3 +92,24 @@
       (binding [*out* *err*]
         (println "murmuration: the green run could not be recorded:"
                  (str/replace (or (ex-message e) (str e)) #"\s+" " "))))))
+
+(defn record-same!
+  "Record `state`, taken before the analysis, with `more`, when the project is
+  still in that state. When it is not, the tests may have run on other files
+  than the plan was made for, so nothing is recorded and one line on stderr
+  says why. Only paths below `root` count, as for the plan."
+  [root adapter settings before more]
+  (let [reason (try
+                 (let [now (state root adapter settings)
+                       paths (git/changed-paths root (:tree before) (:tree now))]
+                   (cond
+                     (seq paths) (str "files changed while it ran: " (str/join ", " paths))
+                     (not= (dissoc before :tree) (dissoc now :tree))
+                     (:reason (differences before now))))
+                 (catch Exception e
+                   (str "the state after it cannot be read: "
+                        (str/replace (or (ex-message e) (str e)) #"\s+" " "))))]
+    (if reason
+      (binding [*out* *err*]
+        (println (str "murmuration: this run is not recorded, " reason)))
+      (record! root (merge before more)))))

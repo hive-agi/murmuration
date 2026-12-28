@@ -13,22 +13,18 @@
     :source?    a .go file outside vendor
     :unchanged? no Go file is unchanged when its text changed: false
     :test-name  the test function as a symbol: package.TestName
-    :run-tests  go test per package, -run anchored on the selected names"
+    :run-tests  go test per package, -run anchored on the selected names
+    :compile    go build of the whole module (murmuration.adapter.go-build)"
   (:require [cheshire.core :as json]
             [clojure.java.io :as io]
             [clojure.java.shell :as shell]
             [clojure.string :as str]
             [malli.core :as m]
-            [murmuration.adapter.git :as git]
+            [murmuration.adapter.go-build :as build :refer [one-line]]
             [murmuration.edges :as edges]
             [murmuration.subject :as subject]))
 
 (def language :go)
-
-(defn- one-line [t]
-  (-> (or (ex-message t) (str t))
-      (str/replace #"\s+" " ")
-      str/trim))
 
 (defn- setting-vector
   "A vector of strings from an EDN value: keywords become their name, nil is
@@ -43,15 +39,15 @@
 (defn- settings
   "Where the source and the tests of the Go module in `root` are. `edn` is
   the content of murmuration.edn, or nil when there is none. :go-flags are
-  passed to go test unchanged. :packages is not a setting: the plan decides
-  the packages." 
+  passed to go test unchanged; one that cannot be used is an exception with one
+  line. :packages is not a setting: the plan decides the packages."
   [_root edn]
   {:tags (setting-vector (:tags edn))
    :analyzer (let [a (setting-vector (:analyzer edn))]
                (if (seq a) a ["murmuration-go"]))
    :aside (or (:aside edn) [])
    :key (vec (distinct (map str (or (:key edn) []))))
-   :go-flags (setting-vector (:go-flags edn))})
+   :go-flags (build/check-flags (setting-vector (:go-flags edn)))})
 
 (defn- dirs [_settings] ["."])
 
@@ -103,15 +99,16 @@
     (throw (ex-info "murmuration: the Go analyzer printed no graph: a graph needs format_version, subjects and edges"
                     {:keys (when (map? data) (sort (keys data)))})))
   (let [subjects (mapv (fn [s]
-                         (subject/make
-                          {:id (:id s)
-                           :kind (subject-kind (:kind s))
-                           :lang (str (or (:lang s) "go"))
-                           :module (:module s)
-                           :name (:name s)
-                           :file (:file s)
-                           :interface (or (:interface s) "")
-                           :body (or (:body s) "")}))
+                         (cond-> (subject/make
+                                  {:id (:id s)
+                                   :kind (subject-kind (:kind s))
+                                   :lang (str (or (:lang s) "go"))
+                                   :module (:module s)
+                                   :name (:name s)
+                                   :file (:file s)
+                                   :interface (or (:interface s) "")
+                                   :body (or (:body s) "")})
+                           (:compiled_only s) (assoc :compiled-only? true)))
                        (:subjects data))
         ids (map :id subjects)
         dups (->> (frequencies ids) (filter #(> (val %) 1)) (map key) sort)
@@ -141,10 +138,14 @@
 (defn- analyze
   "Run the analyzer program with -dir and -tags and read its JSON into a
   graph. A program that is missing, exits non-zero or prints no valid graph is
-  an exception with one clear line: never an empty graph."
-  [{:keys [root settings]}]
+  an exception with one clear line: never an empty graph. `old?` says that
+  `root` is an exported revision, where a package may not load because the
+  files git ignores are not there."
+  [{:keys [root settings old?]}]
   (let [analyzer (vec (:analyzer settings))
-        cmd (into analyzer ["-dir" (str root) "-tags" (str/join "," (:tags settings))])
+        cmd (cond-> (into analyzer ["-dir" (str root)
+                                    "-tags" (str/join "," (build/analyzer-tags root settings))])
+              old? (conj "-old"))
         result (try
                  (apply shell/sh cmd)
                  (catch Exception e
@@ -491,81 +492,111 @@
   (keep event-of (str/split-lines (or text ""))))
 
 (defn outcome
-  "What go test -json reported for one package: {:ran #{top-level names}
-  :skipped #{names}} from its events. A test \"ran\" when it carries a pass,
-  fail or skip event of its own; a test that only reported run did not finish
-  (a panic ended the binary, or the test was dropped), whatever its subtests
-  say. A test counts as skipped when it or one of its subtests was. The JSON
-  keys keep their Go names (:Action, :Test)."
-  [events]
-  (reduce (fn [acc {:keys [Action Test]}]
-            (let [n (top-level-name Test)]
+  "What go test -json reported for the package `pkg`: {:ran #{top-level names}
+  :skipped #{names} :failed #{names} :red? bool} from its events. A test \"ran\"
+  when it carries a pass, fail or skip event of its own; a test that only
+  reported run did not finish (a panic ended the binary, or the test was
+  dropped), whatever its subtests say. A test counts as skipped or failed when
+  it or one of its subtests did. The events of another package name no test
+  here, but any fail event makes the call red. The JSON keys keep their Go
+  names (:Action, :Package, :Test)."
+  [pkg events]
+  (reduce (fn [acc {:keys [Action Package Test]}]
+            (let [n (when (= pkg Package) (top-level-name Test))]
               (cond-> acc
+                (= "fail" Action) (assoc :red? true)
                 (and n (= n Test) (contains? #{"pass" "fail" "skip"} Action)) (update :ran conj n)
-                (and n (= "skip" Action)) (update :skipped conj n))))
-          {:ran #{} :skipped #{}}
+                (and n (= "skip" Action)) (update :skipped conj n)
+                (and n (= "fail" Action)) (update :failed conj n))))
+          {:ran #{} :skipped #{} :failed #{} :red? false}
           events))
 
 (defn- go-test
-  "One go test call in `root` for `tests` of the package `pkg`; `how` is -run or
-  -list, `before` the flags ahead of the project's own."
-  [{:keys [root settings]} before how tests pkg]
-  (let [argv (concat ["go" "test"] before (:go-flags settings)
-                     ["-tags" (str/join "," (:tags settings)) how (run-pattern tests) pkg])]
+  "One go test call in `root` for `tests` of the package `pkg`. -count=1 keeps go
+  from answering with an older result: a test is selected because something
+  changed that go may not see. The package stands before the project's flags,
+  since go test ends its package list at the first flag it does not know."
+  [{:keys [root settings]} tests pkg]
+  (let [argv (concat ["go" "test" "-json" "-count=1"] (build/tag-args (:tags settings))
+                     ["-run" (run-pattern tests) pkg] (:go-flags settings))]
     (try
       (apply shell/sh (concat argv [:dir (str root)]))
       (catch Exception e
         {:exit 1 :out "" :err (str "murmuration: go test could not be run: " (one-line e) "\n")}))))
 
-(defn- only-compiled
-  "Those of `tests` that go test compiles and never runs: examples without an
-  Output comment, which it does not list. None when it cannot list."
-  [seam tests pkg]
-  (when-let [examples (seq (filter #(str/starts-with? % "Example") tests))]
-    (let [{:keys [exit out]} (go-test seam [] "-list" examples pkg)]
-      (when (zero? exit)
-        (set (remove (set (str/split-lines (str out))) examples))))))
+(def ^:private pattern-bytes
+  "The longest list of names for one -run pattern: Linux takes 128 KiB in one
+  argument, Windows 32 KiB in a whole command line."
+  (if build/windows? 24000 100000))
 
-(defn- run-package
-  "Run `tests` of the package `pkg` and compare them with what go test reports
-  as run: {:exit n :missing [names] :skipped [names]}, the names with their
-  package."
+(defn- in-calls
+  "`tests`, each once, in groups whose names fit into one -run pattern."
+  [tests]
+  (loop [[t & more] (sort (distinct tests)) size 0 group [] groups []]
+    (if (nil? t)
+      (cond-> groups (seq group) (conj group))
+      (let [n (inc (count (.getBytes ^String t "UTF-8")))]
+        (if (and (seq group) (> (+ size n) pattern-bytes))
+          (recur more n [t] (conj groups group))
+          (recur more (+ size n) (conj group t) groups))))))
+
+(defn- run-call
+  "Run `tests` of the package `pkg` in one call and compare them with what go
+  test reports as run: {:exit n :red? bool :pkg pkg :missing [names] :skipped
+  [names] :failed [names]}, the names with their package."
   [seam pkg tests]
-  (let [result (go-test seam ["-json"] "-run" tests pkg)
+  (let [result (go-test seam tests pkg)
         _ (pass-through result)
-        {:keys [ran skipped]} (outcome (json-events (:out result)))
-        missing (remove ran tests)
-        missing (remove (or (only-compiled seam missing pkg) #{}) missing)
-        full #(str pkg "." %)]
-    {:exit (:exit result) :missing (map full missing) :skipped (map full skipped)}))
+        {:keys [ran skipped failed red?]} (outcome pkg (json-events (:out result)))
+        full (partial map #(str pkg "." %))]
+    {:exit (:exit result) :red? red? :pkg pkg
+     :missing (full (remove ran tests)) :skipped (full skipped) :failed (full failed)}))
+
+(defn- only-compiled
+  "The names of the plan that go test compiles and never runs: examples without
+  an Output comment. A name that the package and its external test package both
+  have is one only when that holds for both."
+  [plan]
+  (set (for [[nm entries] (group-by (comp str :ns) (:run plan))
+             :when (every? :only-compiled? entries)]
+         nm)))
 
 (defn run-tests
   "Run the selected test functions `names` (symbols \"<import path>.<Test>\")
-  with go test -json, one call per package: go test -json <go-flags>
-  -tags <tags> -run '^(TestA|TestB)$' <package> in `root`. A package with no
-  selected test is not called at all; nothing is called with an empty -run
-  pattern. What go test says is printed as it reads without -json.
+  with go test -json, one call per package: go test -json -count=1 -tags <tags>
+  -run '^(TestA|TestB)$' <package> <go-flags> in `root`, more than one when the
+  names do not fit into one pattern. A package with no selected test is not
+  called at all; nothing is called with an empty -run pattern. What go test
+  says is printed as it reads without -json.
 
   A selected test that go test does not report as run (pass, fail or skip) is
-  an error naming it, except an example without an Output comment, which go
-  test only compiles. Returns {:ok? bool :missing [name] :skipped [name]
-  :error string-or-nil}."
-  [{:keys [names] :as seam}]
-  (let [results (vec (for [[pkg pairs] (sort-by key (group-by first (map split-test-name names)))]
-                       (run-package seam pkg (map second pairs))))
-        missing (vec (sort (mapcat :missing results)))
-        error (when (seq missing)
-                (str "murmuration: go test did not run the selected test"
-                     (when (> (count missing) 1) "s")
-                     ": " (str/join ", " missing)))]
-    (when error
-      (binding [*out* *err*]
-        (println error)
-        (flush)))
-    {:ok? (and (every? (comp zero? :exit) results) (empty? missing))
+  an error naming it, except one that the plan marks :only-compiled?. A test or
+  a package that go test reports as failed makes the run fail, also when a
+  TestMain left with exit code 0. Returns {:ok? bool :missing [name] :skipped
+  [name] :failed [name] :error string-or-nil}."
+  [{:keys [names plan] :as seam}]
+  (let [results (vec (for [[pkg pairs] (sort-by key (group-by first (map split-test-name names)))
+                           tests (in-calls (map second pairs))]
+                       (run-call seam pkg tests)))
+        all (fn [k rs] (vec (sort (distinct (mapcat k rs)))))
+        missing (vec (remove (only-compiled plan) (all :missing results)))
+        hidden (filter #(and (:red? %) (zero? (:exit %))) results)
+        errors (cond-> []
+                 (seq missing)
+                 (conj (str "murmuration: go test did not run the selected test"
+                            (when (> (count missing) 1) "s")
+                            ": " (str/join ", " missing)))
+                 (seq hidden)
+                 (conj (str "murmuration: failed, although go test left with exit code 0: "
+                            (str/join ", " (mapcat #(or (seq (sort (:failed %))) [(:pkg %)]) hidden)))))]
+    (binding [*out* *err*]
+      (run! println errors)
+      (flush))
+    {:ok? (and (every? #(and (zero? (:exit %)) (not (:red? %))) results) (empty? missing))
      :missing missing
-     :skipped (vec (sort (mapcat :skipped results)))
-     :error error}))
+     :skipped (all :skipped results)
+     :failed (all :failed results)
+     :error (when (seq errors) (str/join "\n" errors))}))
 
 (def adapter
   "The Go project adapter murmuration.run calls. :analysed? is a path the
@@ -573,8 +604,10 @@
   nested module (a directory below root with its own go.mod). :build-input?
   answers [root path] and is true for a path the Go build reads itself, which
   is never made known by a file subject. :test-parts answers the test subject's
-  package and test name from the subject itself. :state is what a green run
-  records beside the tree, the tags and the key, so Go runs are remembered."
+  package and test name from the subject itself. :only-compiled? is true for an
+  example without an Output comment. :compile says whether the whole module
+  compiles. :state is what a green run records beside the tree, the tags and
+  the key, so Go runs are remembered."
   {:language language
    :settings settings
    :dirs dirs
@@ -588,4 +621,6 @@
    :state state
    :test-name test-name
    :test-parts (fn [s] [(package-of (str (or (:module s) ""))) (str (:name s))])
+   :only-compiled? (comp boolean :compiled-only?)
+   :compile build/compile-module
    :run-tests run-tests})

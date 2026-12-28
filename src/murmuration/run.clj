@@ -121,8 +121,10 @@
   A test that skipped itself in the last green run proved nothing there, so it
   is selected again: its entry has a :note that says so, and no :why.
   Returns {:run [{:ns symbol :why [ids] :package p :test t}] :skip [symbols]
-  :all? reason-or-nil :because [paths] :changed [paths] :language :tags :key
-  :since}."
+  :all? reason-or-nil :because [paths] :changed [paths] :moved? :single-tests?
+  :language :tags :key :since}. :moved? is false when nothing differs from
+  `since`, also not a file that git ignores and the graph holds;
+  :single-tests? says that the entries are tests and not test namespaces."
   [{:keys [root since classpath tree tags key state everything] :as args}]
   (let [adapter (or (:adapter args) (adapter-for root))
         edn (read-edn root "murmuration.edn")
@@ -150,11 +152,11 @@
       (let [dirs (vec ((:dirs adapter) settings))
             context ((:prepare adapter) {:root root :settings settings
                                          :classpath classpath :dir dir})
-            graph-of #((:analyze adapter) {:root % :settings settings :context context})
             old-root (io/file dir "old")
             _ (git/export! root since old-root)
             _ (doseq [d dirs] (.mkdirs (io/file old-root d)))
-            graphs [(graph-of old-root) (graph-of root)]
+            graphs [((:analyze adapter) {:root old-root :settings settings :context context :old? true})
+                    ((:analyze adapter) {:root root :settings settings :context context})]
             changed (if tree
                       (git/changed-paths root since tree)
                       (git/changed-paths root since))
@@ -191,6 +193,7 @@
                                [pkg tname] (parts-of s)]]
                      (cond-> {:ns (name-of id) :why (explain id)}
                        pkg (assoc :package pkg :test tname)
+                       (some-> (:only-compiled? adapter) (as-> only? (only? s))) (assoc :only-compiled? true)
                        (contains? (set (:skipped value)) id)
                        (assoc :note "skipped itself in the last green run"))))
          :skip (mapv name-of (sort (remove again? (:skipped value))))
@@ -206,6 +209,8 @@
          :because (vec (concat unknown (when outside [(:because outside)]) (or tags-diff []) (or key-diff [])
                                (:because state-diff) (when error ["baseline.edn"]) (mapcat :unresolved graphs)))
          :changed changed
+         :moved? (boolean (or (seq (:deltas change)) (:affects-all? change)))
+         :single-tests? (boolean (:test-parts adapter))
          :language (or (:language adapter) :clojure)
          :tags (vec (:tags settings))
          :key current-key
@@ -259,13 +264,13 @@
   Names print short in the lines; the ids in the plan keep their language.
   A plan whose steps hold one language drops its prefix everywhere; a plan
   whose steps hold two or more keeps the prefix on every printed step."
-  [{:keys [run skip all? because changed]}]
+  [{:keys [run skip all? because changed single-tests?]}]
   (let [path-ids (vec (for [{:keys [why]} run
                             :when (not (or all? (nil? why)))
                             id (rest why)]
                         id))
         one-lang? (= 1 (count (distinct (keep lang-of path-ids))))
-        tests? (boolean (some :test run))]
+        tests? (boolean (or single-tests? (some :test run)))]
     (vec
      (concat
       [(str (plural (count changed) "changed file" "changed files") ", "
@@ -415,10 +420,13 @@
   directory `root` and print it, then run the selected tests with the
   adapter's :run-tests unless --plan was asked. The runner receives one map
   {:root :settings :names :plan} and answers true or a map whose :ok? is true
-  when every selected test ran and passed. 0 when every selected test passed,
-  1 when one failed. A green run of an adapter that remembers its runs is
-  recorded, with the state the project had before the tests ran and the names
-  of the tests that skipped themselves (:skipped of the runner's map)."
+  when every selected test ran and passed. An adapter with :compile also has to
+  answer {:ok? true} for the whole project, since a package without a selected
+  test may not compile; it is not asked when nothing moved since the recorded
+  run. 0 when all of that is so, else 1. A green run of an adapter that
+  remembers its runs is recorded, with the state the project had before the
+  tests ran, if it still has it, and the names of the tests that skipped
+  themselves (:skipped of the runner's map)."
   [opts root]
   (let [adapter (adapter-for root)
         entries (enumeration-seq (StringTokenizer. (System/getProperty "java.class.path")
@@ -438,10 +446,13 @@
       (let [r (if (seq names)
                 ((:run-tests adapter) {:root root :settings settings :names names :plan found})
                 true)
-            ok? (boolean (if (map? r) (:ok? r) r))]
+            compile (when (or (nil? state) (:moved? found)) (:compile adapter))
+            ok? (boolean (and (if (map? r) (:ok? r) r)
+                              (or (nil? compile) (:ok? (compile {:root root :settings settings})))))]
         (when (and ok? state)
-          (last-run/record! root (assoc state :key (:key found)
-                                         :skipped (vec (:skipped (when (map? r) r))))))
+          (last-run/record-same! root adapter settings state
+                                 {:key (:key found)
+                                  :skipped (vec (:skipped (when (map? r) r)))}))
         (if ok? 0 1)))))
 
 (defn -main [& args]

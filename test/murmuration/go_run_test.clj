@@ -6,6 +6,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [murmuration.adapter.baseline :as baseline]
+            [murmuration.adapter.last-run :as last-run]
             [murmuration.go-shop :as shop]
             [murmuration.run :as run]
             [clojure.java.shell :as shell]
@@ -31,7 +32,7 @@
         printed (with-out-str
                   (shop/with-stub-shell
                     (assoc stub :go-test (fn [argv]
-                                           (swap! asked assoc (last argv) (shop/asked-names argv))
+                                           (swap! asked assoc (shop/asked-package argv) (shop/asked-names argv))
                                            (go-test argv)))
                     #(reset! code (run/execute (run/options args) root))))]
     {:code @code :printed printed :asked @asked}))
@@ -39,7 +40,7 @@
 (defn- asked-count [r] (count (mapcat val (:asked r))))
 
 (deftest a-go-project-runs-without-plan
-  (let [{:keys [root] :as shop} (shop/copy! {"murmuration.edn" (pr-str {:go-flags ["-count=1"]
+  (let [{:keys [root] :as shop} (shop/copy! {"murmuration.edn" (pr-str {:go-flags ["-short"]
                                                                         :tags ["integration"]})})
         calls (atom [])
         go-test (fn [argv]
@@ -54,7 +55,7 @@
       (is (= (for [[pkg pattern] [["shop-go/cart" "^(TestTotal)$"]
                                   ["shop-go/price" "^(TestWithTax)$"]
                                   ["shop-go/report" "^(TestReceiptComputed|TestRender)$"]]]
-               ["go" "test" "-json" "-count=1" "-tags" "integration" "-run" pattern pkg])
+               ["go" "test" "-json" "-count=1" "-tags" "integration" "-run" pattern pkg "-short"])
              @calls)))))
 
 (deftest a-green-run-is-recorded-and-the-next-one-starts-from-it
@@ -71,7 +72,8 @@
                (select-keys st [:tags :go-flags :go-version :key])))))
     (testing "with no edit nothing runs"
       (let [r (go-run root [] {})]
-        (is (= [0 {}] [(:code r) (:asked r)]))))
+        (is (= [0 {}] [(:code r) (:asked r)]))
+        (is (str/includes? (:printed r) "0 changed files, 0 tests to run, 9 skipped"))))
     (edit-tax! shop)
     (testing "--plan shows what the next run would run, and records nothing"
       (let [before (baseline/load root)
@@ -106,6 +108,58 @@
         (is (= before (baseline/load root)))))
     (testing "the next run still selects what could fail"
       (is (= 4 (asked-count (go-run root [] {:new-text @faster-tax})))))))
+
+(deftest a-module-that-does-not-compile-is-not-green
+  (let [{:keys [root] :as shop} (shop/copy!)
+        builds (atom 0)
+        broken {:go-build (fn [_] (swap! builds inc)
+                            {:exit 1 :out "" :err "# shop-go/cmd/shop\ncmd/shop/main.go:3:1: broken\n"})}
+        sound {:go-build (fn [_] (swap! builds inc) {:exit 0 :out "" :err ""})}
+        silent (fn [args stub] (binding [*err* (java.io.StringWriter.)] (go-run root args stub)))]
+    (testing "on the first run"
+      (let [r (silent [] broken)]
+        (is (= 1 (:code r)))
+        (is (= 9 (asked-count r)) "the tests run all the same")
+        (is (nil? (baseline/load root))))
+      (is (= 0 (:code (go-run root [] sound))))
+      (is (= 2 @builds)))
+    (testing "nothing changed since the record: no build"
+      (is (= 0 (:code (silent [] broken))))
+      (is (= 2 @builds)))
+    (testing "a change outside every selected package"
+      (let [before (baseline/load root)]
+        (shop/put-file! root "cmd/shop/main.go" "package main\n\nfunc main() { x := 1 }\n")
+        (let [r (silent [] broken)]
+          (is (= [1 {"shop-go/report" ["TestReceiptComputed"]}] [(:code r) (:asked r)])
+              "only the test that runs on every change")
+          (is (= before (baseline/load root))))
+        (is (= 1 (:code (silent ["--since" "HEAD"] broken))))
+        (is (= 0 (:code (silent ["--plan"] broken))) "a plan builds nothing")
+        (is (= 4 @builds))))
+    (testing "other tags are another build"
+      (is (= 0 (:code (go-run root [] sound))))
+      (is (= 1 (:code (silent ["--tags" "integration"] broken)))))))
+
+(deftest only-the-tree-that-was-analysed-is-recorded
+  (let [{:keys [root files]} (shop/copy!)
+        err (java.io.StringWriter.)
+        saves (fn [text]
+                {:go-test (fn [argv]
+                            (shop/put-file! root "price/price.go" text)
+                            {:exit 0 :out (shop/go-test-json argv) :err ""})})]
+    (testing "a file changed while the tests ran: green, not recorded, and it says so"
+      (is (= 0 (:code (binding [*err* err] (go-run root [] (saves (str (files "price/price.go") "// more\n")))))))
+      (is (nil? (baseline/load root)))
+      (is (= "murmuration: this run is not recorded, files changed while it ran: price/price.go\n" (str err))))
+    (testing "the same text saved again is no change"
+      (is (= 0 (:code (go-run root [] (saves (str (files "price/price.go") "// more\n"))))))
+      (is (= (baseline/current-tree root) (:tree (baseline/load root)))))
+    (testing "record! writes the state it is given, not the tree of now"
+      (let [st (baseline/load root)]
+        (shop/put-file! root "price/price.go" (files "price/price.go"))
+        (last-run/record! root st)
+        (is (= (:tree st) (:tree (baseline/load root))))
+        (is (not= (:tree st) (baseline/current-tree root)))))))
 
 (deftest a-skipped-test-is-selected-again
   (let [{:keys [root] :as shop} (shop/copy!)
@@ -181,6 +235,13 @@
         (is (= 9 (asked-count r)))
         (is (str/includes? (:printed r) "the baseline go version changed: "))
         (is (str/includes? (:printed r) "go1.28.0"))))
+    (testing "the version of murmuration"
+      (let [root (recorded {})]
+        (is (= (baseline/version) (:murmuration (baseline/load root))))
+        (differs root {:murmuration "0.0.1"})
+        (let [r (go-run root [] {})]
+          (is (= 9 (asked-count r)))
+          (is (str/includes? (:printed r) "the baseline murmuration changed: 0.0.1 -> ")))))
     (testing "the tags"
       (let [root (recorded {})
             r (go-run root ["--tags" "integration"] {})]
