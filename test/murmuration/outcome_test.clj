@@ -96,6 +96,13 @@
               around ["cannot use \"%s\" (untyped string constant) as int value in return statement"
                       "\"%s\" (untyped string constant) is not used"]]
         (is (= [] (read-text (str "a.go:3:8: " (format around words)))) words)))
+    (testing "what go says of itself has no position in the source, so behind one it is no message"
+      (doseq [text ["-race requires cgo; enable cgo by setting CGO_ENABLED=1"
+                    "exec: \"docker\": executable file not found in $PATH"
+                    "cgo: C compiler \"cc\" not found" "inconsistent vendoring in /x:"
+                    "download go1.99.0 for linux/amd64: toolchain not available"]]
+        (is (= 1 (count (read-text (str "go: " text)))) text)
+        (is (= [] (read-text (str "a.go:3:8: " text))) text)))
     (testing "an error in the source wins over what is missing"
       (is (= [] (read-text "a.go:3:8: undefined: X\nb.go:3:8: no required module provides package a.b/c; to add it:"))))))
 
