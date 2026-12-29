@@ -12,7 +12,7 @@ The lines a project adds to `deps.edn`:
 {:aliases {:test {:extra-paths ["test"]
                   :extra-deps {io.github.cognitect-labs/test-runner
                                {:git/tag "v0.5.1" :git/sha "dfb30dd"}
-                               io.github.hive-agi/murmuration {:mvn/version "0.1.1"}}
+                               io.github.hive-agi/murmuration {:mvn/version "0.1.2"}}
                   :main-opts ["-m" "murmuration.adapter.cognitect"]}}}
 ```
 
@@ -68,7 +68,7 @@ itself is the project's), and one line to its `tests.edn`:
 ```clojure
 ;; deps.edn
 {:aliases {:test {:extra-deps {lambdaisland/kaocha {:mvn/version "1.91.1392"}
-                               io.github.hive-agi/murmuration {:mvn/version "0.1.1"}}
+                               io.github.hive-agi/murmuration {:mvn/version "0.1.2"}}
                   :main-opts ["-m" "kaocha.runner"]}}}
 ```
 
@@ -103,7 +103,7 @@ The project needs a `deps.edn`, a git history and `clojure.test` tests. From its
 directory:
 
 ```bash
-M='{:deps {io.github.hive-agi/murmuration {:mvn/version "0.1.1"}}}'
+M='{:deps {io.github.hive-agi/murmuration {:mvn/version "0.1.2"}}}'
 clojure -Sdeps "$M" -M:test -m murmuration.run
 ```
 
@@ -135,7 +135,7 @@ editor or a tool writes, such as `.lsp/config.edn`. Put those in `.gitignore`.
 Build the analyzer once and put it on the `PATH`:
 
 ```bash
-git clone --branch v0.1.1 https://github.com/hive-agi/murmuration.git
+git clone --branch v0.1.2 https://github.com/hive-agi/murmuration.git
 (cd murmuration/adapters/go && go build -o ~/.local/bin/murmuration-go .)
 ```
 
@@ -144,7 +144,7 @@ Build it again when you take another version of murmuration.
 The module needs a git history. From its directory:
 
 ```bash
-M='{:deps {io.github.hive-agi/murmuration {:mvn/version "0.1.1"}}}'
+M='{:deps {io.github.hive-agi/murmuration {:mvn/version "0.1.2"}}}'
 clojure -Sdeps "$M" -M -m murmuration.run
 ```
 
@@ -238,7 +238,7 @@ Settings are optional, in a `murmuration.edn` next to `go.mod`:
 
 ## Other dialects of Clojure
 
-Needs a version after 0.1.1.
+Needs 0.1.2 or later.
 
 `murmuration.run` plans and runs the tests of these dialects. A project whose
 main file is its own is recognised by that file; any other names its dialect in
@@ -252,8 +252,7 @@ a `murmuration.edn`: `{:language :cljs}`.
 | [clojurust](https://github.com/csm/clojurust) | `:cljrs` | `cljrs.edn` | `cljrs test` |
 | [ClojureElisp](https://github.com/BuddhiLW/clojure-elisp) | `:cljel` | | `clel` and a batch `emacs`, for ERT tests |
 | [ClojureWasm](https://github.com/BuddhiLW/ClojureWasm) | `:cljw` | | `cljw` |
-| [jank](https://jank-lang.org) | `:jank` | | `jank`, or `lein test` with a `project.clj` |
-| ClojureNative, the new name of jank | `:cljn` | | the same with `cljn` |
+| [jank](https://jank-lang.org), to be renamed ClojureNative | `:jank`; `:cljn` after the rename | | `jank`, later `cljn`; or `lein test` with a `project.clj` |
 | [ClojureCLR](https://github.com/clojure/clojure-clr) | `:cljr` | `deps-clr.edn` | `cljr` |
 | [ClojureDart](https://github.com/Tensegritics/ClojureDart) | `:cljd` | | `cljd.build test`, through `clojure` |
 
@@ -283,8 +282,10 @@ ran and passed. It is 2 when no plan can be made or the runtime cannot start.
 - **ClojureCLR** and **ClojureWasm** use the `:test` alias, or the `:aliases` of
   `murmuration.edn`. A `:main-opts` in it is not used.
 - **ClojureDart** needs the `:cljd` alias of its own guide, and `cljd init` done.
-- **ClojureNative** has no released program named `cljn` yet, so its run is the
-  one entry of the table that nobody has tried. Today's program is `:jank`.
+- **jank will be renamed ClojureNative.** Use `:jank` as long as your program is
+  called `jank`, and `:cljn` once it is `cljn`; `:cljn` still reads `.jank` files
+  and `:jank` branches. No program named `cljn` is released yet, so that run is
+  the one entry of the table that nobody has tried.
 
 Settings are optional, in `murmuration.edn`:
 
