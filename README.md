@@ -30,7 +30,7 @@ Put murmuration in front of the test runner in your `:test` alias:
  {:test {:extra-paths ["test"]
          :extra-deps {io.github.cognitect-labs/test-runner
                       {:git/tag "v0.5.1" :git/sha "dfb30dd"}
-                      io.github.hive-agi/murmuration {:mvn/version "0.1.1"}}
+                      io.github.hive-agi/murmuration {:mvn/version "0.1.2"}}
          :main-opts ["-m" "murmuration.adapter.cognitect"]}}}
 ```
 
@@ -53,14 +53,14 @@ You need Go, the [Clojure CLI](https://clojure.org/guides/install_clojure) and
 the analyzer, which is built from this repository:
 
 ```bash
-git clone --branch v0.1.1 https://github.com/hive-agi/murmuration.git
+git clone --branch v0.1.2 https://github.com/hive-agi/murmuration.git
 (cd murmuration/adapters/go && go build -o ~/.local/bin/murmuration-go .)
 ```
 
 In your module, with `~/.local/bin` on the `PATH`:
 
 ```bash
-M='{:deps {io.github.hive-agi/murmuration {:mvn/version "0.1.1"}}}'
+M='{:deps {io.github.hive-agi/murmuration {:mvn/version "0.1.2"}}}'
 clojure -Sdeps "$M" -M -m murmuration.run
 ```
 
@@ -75,6 +75,18 @@ that and run nothing:
 
 It selects single test functions. [The guide](docs/guide.md#go) has build tags,
 flags for `go test`, the plan as JSON and the known limits.
+
+## Other dialects of Clojure
+
+`murmuration.run` also runs the tests of babashka, ClojureScript, Basilisp,
+clojurust, ClojureElisp, ClojureWasm, jank (to be renamed ClojureNative),
+ClojureCLR and ClojureDart, each in its own runtime.
+
+A dialect is a small map: the features its reader takes, where its files are, how
+its tests run. You can give one for a dialect that murmuration has never heard
+of, and let `murmuration.conformance` try it.
+[The guide](docs/guide.md#other-dialects-of-clojure) has the table, the commands
+and the known limits. This needs 0.1.2 or later.
 
 ## How it works
 

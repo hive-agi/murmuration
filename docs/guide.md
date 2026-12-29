@@ -12,7 +12,7 @@ The lines a project adds to `deps.edn`:
 {:aliases {:test {:extra-paths ["test"]
                   :extra-deps {io.github.cognitect-labs/test-runner
                                {:git/tag "v0.5.1" :git/sha "dfb30dd"}
-                               io.github.hive-agi/murmuration {:mvn/version "0.1.1"}}
+                               io.github.hive-agi/murmuration {:mvn/version "0.1.2"}}
                   :main-opts ["-m" "murmuration.adapter.cognitect"]}}}
 ```
 
@@ -68,7 +68,7 @@ itself is the project's), and one line to its `tests.edn`:
 ```clojure
 ;; deps.edn
 {:aliases {:test {:extra-deps {lambdaisland/kaocha {:mvn/version "1.91.1392"}
-                               io.github.hive-agi/murmuration {:mvn/version "0.1.1"}}
+                               io.github.hive-agi/murmuration {:mvn/version "0.1.2"}}
                   :main-opts ["-m" "kaocha.runner"]}}}
 ```
 
@@ -103,7 +103,7 @@ The project needs a `deps.edn`, a git history and `clojure.test` tests. From its
 directory:
 
 ```bash
-M='{:deps {io.github.hive-agi/murmuration {:mvn/version "0.1.1"}}}'
+M='{:deps {io.github.hive-agi/murmuration {:mvn/version "0.1.2"}}}'
 clojure -Sdeps "$M" -M:test -m murmuration.run
 ```
 
@@ -135,7 +135,7 @@ editor or a tool writes, such as `.lsp/config.edn`. Put those in `.gitignore`.
 Build the analyzer once and put it on the `PATH`:
 
 ```bash
-git clone --branch v0.1.1 https://github.com/hive-agi/murmuration.git
+git clone --branch v0.1.2 https://github.com/hive-agi/murmuration.git
 (cd murmuration/adapters/go && go build -o ~/.local/bin/murmuration-go .)
 ```
 
@@ -144,7 +144,7 @@ Build it again when you take another version of murmuration.
 The module needs a git history. From its directory:
 
 ```bash
-M='{:deps {io.github.hive-agi/murmuration {:mvn/version "0.1.1"}}}'
+M='{:deps {io.github.hive-agi/murmuration {:mvn/version "0.1.2"}}}'
 clojure -Sdeps "$M" -M -m murmuration.run
 ```
 
@@ -235,6 +235,120 @@ Settings are optional, in a `murmuration.edn` next to `go.mod`:
   compiled and not run, as `go test` does.
 - The output of a package is printed when its tests are done, not while they
   run.
+
+## Other dialects of Clojure
+
+Needs 0.1.2 or later.
+
+`murmuration.run` plans and runs the tests of these dialects. A project whose
+main file is its own is recognised by that file; any other names its dialect in
+a `murmuration.edn`: `{:language :cljs}`.
+
+| Dialect | `:language` | Recognised by | Runs the tests with |
+|---|---|---|---|
+| [babashka](https://babashka.org) | `:bb` | `bb.edn` | `bb` |
+| [ClojureScript](https://clojurescript.org) | `:cljs` | | the project's own compiler and `node` |
+| [Basilisp](https://github.com/basilisp-lang/basilisp) | `:lpy` | | `basilisp test` |
+| [clojurust](https://github.com/csm/clojurust) | `:cljrs` | `cljrs.edn` | `cljrs test` |
+| [ClojureElisp](https://github.com/BuddhiLW/clojure-elisp) | `:cljel` | | `clel` and a batch `emacs`, for ERT tests |
+| [ClojureWasm](https://github.com/BuddhiLW/ClojureWasm) | `:cljw` | | `cljw` |
+| [jank](https://jank-lang.org), to be renamed ClojureNative | `:jank`; `:cljn` after the rename | | `jank`, later `cljn`; or `lein test` with a `project.clj` |
+| [ClojureCLR](https://github.com/clojure/clojure-clr) | `:cljr` | `deps-clr.edn` | `cljr` |
+| [ClojureDart](https://github.com/Tensegritics/ClojureDart) | `:cljd` | | `cljd.build test`, through `clojure` |
+
+A `deps.edn` always means Clojure unless `:language` says otherwise.
+
+The plan is made on the JVM, so you need the
+[Clojure CLI](https://clojure.org/guides/install_clojure) as well as the
+dialect. From the project's directory, which needs a git history:
+
+```bash
+clojure -Sdeps "$M" -M -m murmuration.run --plan   # what would run, and why
+clojure -Sdeps "$M" -M -m murmuration.run          # run it
+```
+
+`$M` is the dependency on murmuration, as [above](#the-other-way-murmurationrun).
+The change is what differs from `HEAD`, or from the revision of `--since`; the
+last green run is not remembered. The exit code is 0 only when every selected test
+ran and passed. It is 2 when no plan can be made or the runtime cannot start.
+
+- **ClojureScript** needs `org.clojure/clojurescript` on the classpath: name the
+  alias that has it (`-M:test`), or add it to `$M`. Tests use `cljs.test` and run
+  on Node.js, not in a browser. For another build give your own command, below.
+- **ClojureElisp** needs the directory of its Emacs Lisp runtime:
+  `:load-path ["path/to/resources/clojure-elisp"]`.
+- **Basilisp** runs the files that its pytest plugin reads: `test_*` and
+  `*_test`.
+- **ClojureCLR** and **ClojureWasm** use the `:test` alias, or the `:aliases` of
+  `murmuration.edn`. A `:main-opts` in it is not used.
+- **ClojureDart** needs the `:cljd` alias of its own guide, and `cljd init` done.
+- **jank will be renamed ClojureNative.** Use `:jank` as long as your program is
+  called `jank`, and `:cljn` once it is `cljn`; `:cljn` still reads `.jank` files
+  and `:jank` branches. No program named `cljn` is released yet, so that run is
+  the one entry of the table that nobody has tried.
+
+Settings are optional, in `murmuration.edn`:
+
+```clojure
+{:language   :cljs
+ :paths      ["src/main"]                 ; instead of what the project file says
+ :test-paths ["src/test"]
+ :run-tests  ["npm" "test"]               ; instead of the dialect's own way
+ :aside      ["docs/"]}                   ; files no test depends on
+```
+
+`:run-tests` is the words of a command, run in the project's directory. Exit
+code 0 has to mean that every selected test ran and passed. `:names` stands for
+the selected test namespaces and `:files` for their files; a vector such as
+`["-n" :name]` is repeated for each namespace. A command without any of these
+runs all your tests whenever one is selected, and none when nothing is. With
+`shadow-cljs`, for example, that is the one to use.
+
+### A dialect that is not in the table
+
+A dialect is a map that keeps the specifications in
+[`murmuration.dialect`](../src/murmuration/dialect.cljc). Three keys are
+required; with `:run-tests` its tests run too:
+
+```clojure
+{:id        :mine
+ :syntax    {".mine" [#{:mine}]                    ; the features its reader takes
+             ".cljc" [#{:mine}]}
+ :layout    {:paths ["src"] :test-paths ["test"]}
+ :names     {:uncertain #{mine.io mine.process}}   ; read files, start programs
+ :run-tests ["mine" "test" :names]}
+```
+
+Give it as the `:language` of `murmuration.edn`, either the map itself or a
+qualified symbol, `:language my.build/dialect`, for a var on the classpath. In a
+var, `:layout`, `:run-tests` and `:classpath` can also be functions. Nothing in
+murmuration has to change for it.
+
+Then let murmuration try it. `violations` makes a small project in every
+extension, changes it, and answers with the laws the dialect does not keep:
+
+```clojure
+(require '[murmuration.conformance :as conformance])
+(conformance/violations my.build/dialect)              ; the plan
+(conformance/violations my.build/dialect {:run? true}) ; and the runtime
+;; => []
+```
+
+`:names` is the part it cannot check for you: a namespace of your dialect that
+reads files or starts programs and is missing there can cost a miss.
+
+### Known limits
+
+- A project has one `:language`. In one with Clojure and ClojureScript tests,
+  murmuration selects those of one and you run the others as before.
+- A branch of a feature that the dialect does not name, such as `:lpy311+` in
+  Basilisp, cannot be settled. A test that reaches one is always selected.
+- A name of the host that is not known, such as most Emacs functions in
+  ClojureElisp, does the same.
+- A dependency that calls back into the project is read for babashka (`:deps` in
+  `bb.edn`), Basilisp, and whatever is on the classpath of the JVM that makes the
+  plan. The dependencies in a `cljrs.edn` are not read.
+- A change of the runtime itself is not seen. Run everything after you update it.
 
 ## How it decides
 
