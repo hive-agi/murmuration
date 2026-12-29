@@ -1,0 +1,365 @@
+package main
+
+import (
+	"sort"
+	"strings"
+	"testing"
+)
+
+// readsModule is a module of one package `reads` whose test file has `body`
+// below its imports, with the files that body may name.
+func readsModule(t *testing.T, imports, body string) string {
+	t.Helper()
+	dir := t.TempDir()
+	write(t, dir, "go.mod", "module made.up\n\ngo 1.23\n")
+	write(t, dir, "docs/cases/one.json", "1\n")
+	write(t, dir, "docs/cases/two.json", "2\n")
+	write(t, dir, "docs/laws.edn", "{}\n")
+	write(t, dir, "deep/reads/reads.go", "package reads\n")
+	write(t, dir, "deep/reads/testdata/a.txt", "a\n")
+	write(t, dir, "deep/reads/testdata/b.txt", "b\n")
+	write(t, dir, "deep/reads/testdata/sub/c.txt", "c\n")
+	write(t, dir, "helper/helper.go", `package helper
+
+import (
+	"os"
+	"path/filepath"
+)
+
+// Golden is called from test files: the directory is that of the caller.
+func Golden(name string) ([]byte, error) {
+	return os.ReadFile(filepath.Join("testdata", name))
+}
+`)
+	source := "package reads\n\nimport (\n"
+	for _, imp := range strings.Fields("testing " + imports) {
+		source += "\t\"" + imp + "\"\n"
+	}
+	write(t, dir, "deep/reads/reads_test.go", source+")\n"+body)
+	return dir
+}
+
+// filesReached are the files, not the directories, that a test of the package
+// `reads` depends on, and "*" when it runs on every change.
+func filesReached(g *Graph, test string) []string {
+	next := map[string][]string{}
+	for _, e := range g.Edges {
+		next[e.From] = append(next[e.From], e.To)
+	}
+	start := "test:go:made.up/deep/reads." + test
+	seen := map[string]bool{start: true}
+	queue := []string{start}
+	var found []string
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		if id == "*" {
+			found = append(found, id)
+		} else if strings.HasPrefix(id, "file:") && !strings.HasSuffix(id, "/") {
+			found = append(found, strings.TrimPrefix(id, "file:"))
+		}
+		for _, to := range next[id] {
+			if !seen[to] {
+				seen[to] = true
+				queue = append(queue, to)
+			}
+		}
+	}
+	sort.Strings(found)
+	return found
+}
+
+const (
+	fileA = "deep/reads/testdata/a.txt"
+	fileB = "deep/reads/testdata/b.txt"
+	fileC = "deep/reads/testdata/sub/c.txt"
+	one   = "docs/cases/one.json"
+	two   = "docs/cases/two.json"
+	laws  = "docs/laws.edn"
+)
+
+// TestPathsThatTheSourceBounds: a path that is put together from constants
+// names its files, whatever form the source gives it.
+func TestPathsThatTheSourceBounds(t *testing.T) {
+	for _, c := range []struct {
+		name, imports, body string
+		want                map[string][]string
+	}{
+		{"joined constants", "os path/filepath", `
+func TestX(t *testing.T) { _, _ = os.ReadFile(filepath.Join("testdata", "a.txt")) }
+func TestUp(t *testing.T) { _, _ = os.ReadFile(filepath.Join("..", "..", "docs", "cases", "one.json")) }
+`, map[string][]string{"TestX": {fileA}, "TestUp": {one}}},
+
+		{"a constant and a sum", "os", `
+const dir = "testdata/"
+const contract = "../../docs/laws.edn"
+func TestX(t *testing.T) { _, _ = os.ReadFile(dir + "a.txt") }
+func TestContract(t *testing.T) {
+	if _, err := os.ReadFile(contract); err != nil { t.Fatalf("read %s: %v", contract, err) }
+}
+`, map[string][]string{"TestX": {fileA}, "TestContract": {laws}}},
+
+		{"a variable, with every value it is given", "os path/filepath", `
+func TestX(t *testing.T) {
+	path := filepath.Join("testdata", "a.txt")
+	if testing.Short() { path = filepath.Join("testdata", "b.txt") }
+	_, _ = os.ReadFile(path)
+}
+func TestY(t *testing.T) {
+	root := filepath.Join("..", "..")
+	var cases = filepath.Join(root, "docs", "cases")
+	_, _ = os.Open(filepath.Join(cases, "two.json"))
+}
+`, map[string][]string{"TestX": {fileA, fileB}, "TestY": {two}}},
+
+		{"a helper reads what each caller names", "os path/filepath", `
+func load(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile("testdata/" + name)
+	if err != nil { t.Fatalf("fixture %s: %v", name, err) }
+	return b
+}
+func deeper(t *testing.T, dir, name string) []byte { return load(t, filepath.Join(dir, name)) }
+func TestX(t *testing.T) { load(t, "a.txt") }
+func TestY(t *testing.T) { load(t, "b.txt") }
+func TestZ(t *testing.T) { deeper(t, "sub", "c.txt") }
+`, map[string][]string{"TestX": {fileA}, "TestY": {fileB}, "TestZ": {fileC}}},
+
+		{"a helper of another package reads beside its caller", "made.up/helper", `
+func TestX(t *testing.T) { _, _ = helper.Golden("a.txt") }
+`, map[string][]string{"TestX": {fileA}}},
+
+		{"a function that answers a path", "os path/filepath", `
+func root() string { return filepath.Join("..", "..") }
+func doc(name string) string { return filepath.Join(root(), "docs", name) }
+func TestX(t *testing.T) { _, _ = os.ReadFile(doc("laws.edn")) }
+`, map[string][]string{"TestX": {laws}}},
+
+		{"each name of a list", "os path/filepath", `
+func TestX(t *testing.T) {
+	for _, name := range []string{"a.txt", "b.txt"} {
+		t.Run(name, func(t *testing.T) { _, _ = os.ReadFile(filepath.Join("testdata", name)) })
+	}
+}
+`, map[string][]string{"TestX": {fileA, fileB}}},
+
+		{"a field of each case", "os path/filepath", `
+func TestX(t *testing.T) {
+	cases := []struct{ name, file string }{{"first", "a.txt"}, {name: "second", file: "b.txt"}}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) { _, _ = os.ReadFile(filepath.Join("testdata", c.file)) })
+	}
+}
+`, map[string][]string{"TestX": {fileA, fileB}}},
+
+		{"a directory of the run itself", "os path/filepath", `
+func scratch(t *testing.T) string {
+	dir, err := os.MkdirTemp("", "made-up")
+	if err != nil { t.Fatal(err) }
+	return dir
+}
+func TestX(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "a.txt"), nil, 0o600)
+	_, _ = os.ReadFile(filepath.Join(dir, "a.txt"))
+	_, _ = os.ReadDir(dir)
+}
+func TestY(t *testing.T) {
+	dir, err := os.MkdirTemp("", "x")
+	if err != nil { t.Fatal(err) }
+	defer os.RemoveAll(dir)
+	_, _ = os.Stat(filepath.Join(dir, t.Name()))
+}
+func TestZ(t *testing.T) { _ = os.RemoveAll(scratch(t)) }
+`, map[string][]string{"TestX": nil, "TestY": nil, "TestZ": nil}},
+
+		{"directories", "os path/filepath io/fs", `
+func TestList(t *testing.T) { _, _ = os.ReadDir(filepath.Join("..", "..", "docs", "cases")) }
+func TestWalk(t *testing.T) {
+	_ = filepath.WalkDir(filepath.Join("testdata", "sub"), func(string, fs.DirEntry, error) error { return nil })
+}
+func TestGlob(t *testing.T) { _, _ = filepath.Glob("testdata/s*/*.txt") }
+func TestOpen(t *testing.T) { _, _ = os.Open("testdata/sub") }
+`, map[string][]string{"TestList": {one, two}, "TestWalk": {fileC}, "TestGlob": {fileA, fileB, fileC}, "TestOpen": {fileC}}},
+
+		{"a file of Go that is parsed", "go/parser go/token path/filepath", `
+func TestX(t *testing.T) {
+	_, _ = parser.ParseFile(token.NewFileSet(), filepath.Join("..", "..", "helper", "helper.go"), nil, parser.SkipObjectResolution)
+}
+func TestText(t *testing.T) { _, _ = parser.ParseFile(token.NewFileSet(), "made-up.go", "package x", 0) }
+`, map[string][]string{"TestX": {"helper/helper.go"}, "TestText": nil}},
+
+		{"an environment variable that is not set", "os path/filepath", `
+func TestX(t *testing.T) {
+	path := filepath.Join("..", "..", "docs", "laws.edn")
+	if other := os.Getenv("MADE_UP_NOT_SET"); other != "" { path = other }
+	_, _ = os.ReadFile(path)
+}
+`, map[string][]string{"TestX": {laws}}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := mustAnalyze(t, readsModule(t, c.imports, c.body))
+			for test, want := range c.want {
+				if got := filesReached(g, test); strings.Join(got, " ") != strings.Join(want, " ") {
+					t.Errorf("%s reads %q, want %q\n%q", test, got, want, g.Uncertain)
+				}
+			}
+		})
+	}
+}
+
+// TestPathsThatTheSourceDoesNotBound: where a value may come from somewhere
+// else, the test runs on every change.
+func TestPathsThatTheSourceDoesNotBound(t *testing.T) {
+	for _, c := range []struct{ name, imports, body string }{
+		{"a caller with a computed name", "os strings", `
+func load(name string) { _, _ = os.ReadFile("testdata/" + name) }
+func TestX(t *testing.T) { load(strings.ToLower(os.Args[0])) }
+`},
+		{"a helper used as a value", "os", `
+func load(name string) { _, _ = os.ReadFile("testdata/" + name) }
+func TestX(t *testing.T) { f := load; f(os.Args[0]) }
+`},
+		{"a helper that calls itself", "os", `
+func load(name string) { _, _ = os.ReadFile(name); load(name + "x") }
+func TestX(t *testing.T) { load("testdata/a.txt") }
+`},
+		{"a parameter that is given another value", "os", `
+func load(name string) { name = os.Args[0]; _, _ = os.ReadFile(name) }
+func TestX(t *testing.T) { load("testdata/a.txt") }
+`},
+		{"a variable that grows", "os", `
+func TestX(t *testing.T) { p := "testdata/"; p += os.Args[0]; _, _ = os.ReadFile(p) }
+`},
+		{"a variable whose address is taken", "os flag", `
+func TestX(t *testing.T) { p := "testdata/a.txt"; flag.StringVar(&p, "p", p, ""); _, _ = os.ReadFile(p) }
+`},
+		{"a variable set by a closure", "os", `
+func TestX(t *testing.T) {
+	p := "testdata/a.txt"
+	func() { p = os.Args[0] }()
+	_, _ = os.ReadFile(p)
+}
+`},
+		{"a list that is changed", "os", `
+func TestX(t *testing.T) {
+	names := []string{"testdata/a.txt"}
+	names[0] = os.Args[0]
+	for _, name := range names { _, _ = os.ReadFile(name) }
+}
+`},
+		{"a list that is handed on", "os sort", `
+func fill(names []string) { names[0] = os.Args[0] }
+func TestX(t *testing.T) {
+	names := []string{"testdata/a.txt"}
+	fill(names)
+	sort.Strings(names)
+	for _, name := range names { _, _ = os.ReadFile(name) }
+}
+`},
+		{"a case that is changed", "os", `
+func TestX(t *testing.T) {
+	cases := []struct{ file string }{{"testdata/a.txt"}}
+	cases[0].file = os.Args[0]
+	for _, c := range cases { _, _ = os.ReadFile(c.file) }
+}
+`},
+		{"a field of the loop variable that is changed", "os", `
+func TestX(t *testing.T) {
+	for _, c := range []struct{ file string }{{"testdata/a.txt"}} { c.file = os.Args[0]; _, _ = os.ReadFile(c.file) }
+}
+`},
+		{"a case that is computed", "os", `
+func TestX(t *testing.T) {
+	for _, c := range []struct{ file string }{{"testdata/a.txt"}, {os.Args[0]}} { _, _ = os.ReadFile(c.file) }
+}
+`},
+		{"the parameter of a closure", "os", `
+func TestX(t *testing.T) { load := func(name string) { _, _ = os.ReadFile(name) }; load(os.Args[0]) }
+`},
+		{"a method, which an interface may call", "os", `
+type loader struct{}
+func (loader) load(name string) { _, _ = os.ReadFile(name) }
+func TestX(t *testing.T) { var l interface{ load(string) } = loader{}; l.load(os.Args[0]) }
+`},
+		{"several values from one call", "os strings", `
+func TestX(t *testing.T) { _, p, _ := strings.Cut(os.Args[0], "="); _, _ = os.ReadFile(p) }
+`},
+		{"a result with a name", "os", `
+func path() (p string) { p = "testdata/a.txt"; defer func() { p = os.Args[0] }(); return p }
+func TestX(t *testing.T) { _, _ = os.ReadFile(path()) }
+`},
+		{"a package variable, which another file or the linker may set", "os", `
+var path = "testdata/a.txt"
+func TestX(t *testing.T) { _, _ = os.ReadFile(path) }
+`},
+		{"a path handed to a library", "log/syslog", `
+const path = "testdata/a.txt"
+func TestX(t *testing.T) { _, _ = syslog.Dial("", path, 0, "") }
+`},
+		{"a directory handed to a library", "archive/tar path/filepath", `
+func TestX(t *testing.T) { root := filepath.Join("..", ".."); _, _ = tar.FileInfoHeader(nil, root) }
+`},
+		{"a path kept in a structure", "os", `
+type tree struct{ root string }
+func (t tree) read(name string) { _, _ = os.ReadFile(t.root + name) }
+func TestX(t *testing.T) { tree{"../../docs"}.read("/laws.edn") }
+`},
+		{"a file that is not there", "os path/filepath", `
+func TestX(t *testing.T) { _, _ = os.ReadFile(filepath.Join("testdata", "later.txt")) }
+`},
+		{"a file outside the module", "os path/filepath", `
+func TestX(t *testing.T) { _, _ = os.ReadFile(filepath.Join("..", "..", "..", "x")) }
+`},
+		{"the whole module", "os path/filepath", `
+func TestX(t *testing.T) { _, _ = os.ReadDir(filepath.Join("..", "..")) }
+`},
+		{"another directory of the process", "os path/filepath", `
+func TestX(t *testing.T) { _ = os.Chdir(t.TempDir()); _, _ = os.ReadFile(filepath.Join("testdata", "a.txt")) }
+`},
+		{"a way out of the scratch directory", "os path/filepath", `
+func TestX(t *testing.T) { _, _ = os.ReadFile(filepath.Join(t.TempDir(), "..", "..", "x")) }
+`},
+		{"a scratch directory in the module", "os path/filepath", `
+func TestX(t *testing.T) { d, _ := os.MkdirTemp("testdata", "x"); _, _ = os.ReadFile(filepath.Join(d, os.Args[0])) }
+`},
+		{"an environment variable that a test sets", "os", `
+func TestX(t *testing.T) { t.Setenv("MADE_UP_SET", os.Args[0]); _, _ = os.ReadFile(os.Getenv("MADE_UP_SET")) }
+`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := mustAnalyze(t, readsModule(t, c.imports, c.body))
+			if got := filesReached(g, "TestX"); len(got) == 0 || got[0] != "*" {
+				t.Errorf("reads only %q", got)
+			}
+		})
+	}
+}
+
+// TestAPathThatAFileOutsideTheTestsReads: its directory is that of the test
+// that runs, which this file does not say.
+func TestAPathThatAFileOutsideTheTestsReads(t *testing.T) {
+	dir := readsModule(t, "", "func TestX(t *testing.T) { Load() }\n")
+	write(t, dir, "deep/reads/load.go", `package reads
+
+import "os"
+
+func read(name string) { _, _ = os.ReadFile(name) }
+
+func Load() { read("testdata/a.txt") }
+`)
+	if got := filesReached(mustAnalyze(t, dir), "TestX"); len(got) == 0 || got[0] != "*" {
+		t.Errorf("reads only %q", got)
+	}
+}
+
+// TestAnEnvironmentVariableThatIsSet names its file.
+func TestAnEnvironmentVariableThatIsSet(t *testing.T) {
+	t.Setenv("MADE_UP_PATH", "testdata/b.txt")
+	g := mustAnalyze(t, readsModule(t, "os", `
+func TestX(t *testing.T) { _, _ = os.ReadFile(os.Getenv("MADE_UP_PATH")) }
+`))
+	if got := filesReached(g, "TestX"); strings.Join(got, " ") != fileB {
+		t.Errorf("reads %q", got)
+	}
+}

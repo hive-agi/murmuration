@@ -576,9 +576,8 @@ func TestRuleBuildTags(t *testing.T) {
 }
 
 func TestRuleDirectoryWalkAndSourceParsing(t *testing.T) {
-	// a directory walk reads what it finds, and a test that parses Go source
-	// reads files no name in the test bounds: both are uncertain lookups, so
-	// the test always runs
+	// a directory walk reads what is in the directory, and a test that parses
+	// Go source reads that file
 	walker := func(dir string) {
 		write(t, dir, "report/walk_test.go", `package report_test
 
@@ -608,8 +607,11 @@ func TestWalkTestdata(t *testing.T) {
 	dir := copyFixture(t)
 	walker(dir)
 	g := mustAnalyze(t, dir)
-	if !hasEdge(g, "test:go:shop-go/report_test.TestWalkTestdata", "*", "names-at-run-time") {
-		t.Errorf("TestWalkTestdata is not an uncertain lookup")
+	if !hasEdge(g, "test:go:shop-go/report_test.TestWalkTestdata", "file:report/testdata/", "reads-resource") {
+		t.Errorf("TestWalkTestdata does not depend on the directory it walks")
+	}
+	if hasEdge(g, "test:go:shop-go/report_test.TestWalkTestdata", "*", "names-at-run-time") {
+		t.Errorf("TestWalkTestdata is an uncertain lookup")
 	}
 
 	parser := func(dir string) {
@@ -631,13 +633,11 @@ func TestParseSource(t *testing.T) {
 	dir = copyFixture(t)
 	parser(dir)
 	g = mustAnalyze(t, dir)
-	if !hasEdge(g, "test:go:shop-go/cart.TestParseSource", "*", "names-at-run-time") {
-		t.Errorf("TestParseSource is not an uncertain lookup")
+	if !hasEdge(g, "test:go:shop-go/cart.TestParseSource", "file:cart/cart.go", "reads-resource") {
+		t.Errorf("TestParseSource does not depend on the file it parses")
 	}
-	got, _ := reachRawAfterEditIn(t, parser, "price/price.go",
-		"const TaxBasisPoints = 1100", "const TaxBasisPoints = 1200")
-	if !got["test:go:shop-go/cart.TestParseSource"] {
-		t.Errorf("a change of the tax did not select TestParseSource: %v", keys(got))
+	if hasEdge(g, "test:go:shop-go/cart.TestParseSource", "*", "names-at-run-time") {
+		t.Errorf("TestParseSource is an uncertain lookup")
 	}
 }
 
@@ -1230,10 +1230,10 @@ func TestExec(t *testing.T) {
 	}
 }
 
-// TestRuleSourceParsers: a use of a source parser (go/parser, go/build, the
-// x/tools go/packages loader, analysistest) makes the owner of the use an
-// uncertain lookup, in any package and not only in a package that holds tests,
-// because it can read any file of the repository.
+// TestRuleSourceParsers: a use of a source parser (go/parser with a computed
+// path, go/build, the x/tools go/packages loader, analysistest) makes the owner
+// of the use an uncertain lookup, in any package and not only in a package that
+// holds tests, because it can read any file of the repository.
 func TestRuleSourceParsers(t *testing.T) {
 	setup := func(dir string) {
 		write(t, dir, "report/parse.go", `package report
@@ -1241,11 +1241,12 @@ func TestRuleSourceParsers(t *testing.T) {
 import (
 	"go/parser"
 	"go/token"
+	"os"
 )
 
 // CountDecls parses a Go file.
-func CountDecls(name string) (int, error) {
-	f, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
+func CountDecls() (int, error) {
+	f, err := parser.ParseFile(token.NewFileSet(), os.Args[0], nil, 0)
 	if err != nil {
 		return 0, err
 	}

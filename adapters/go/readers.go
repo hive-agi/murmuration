@@ -59,7 +59,6 @@ var uncertainReaderPackages = map[string]bool{
 	"os/exec":  true,
 	"go/build": true,
 
-	"go/parser":                                   true,
 	"golang.org/x/tools/go/packages":              true,
 	"golang.org/x/tools/go/analysis/analysistest": true,
 	"golang.org/x/sys/unix":                       true,
@@ -99,7 +98,7 @@ func (a *analyzer) uncertainReaderEdges(paths []string) {
 			pos := a.fset.Position(ident.Pos())
 			rel := a.rel(pos.Filename)
 			for _, owner := range a.ownersAt(rel, pos.Offset) {
-				a.addEdge(unresolvedEdge(owner))
+				a.uncertain(owner, ident.Pos(), ip+"."+obj.Name())
 			}
 		}
 	}

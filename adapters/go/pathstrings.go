@@ -25,7 +25,10 @@ import (
 // is a file subject "file:<dir>/" with reads-resource edges to the files
 // directly beneath it, one directory subject per level, so the number of edges
 // stays linear. A bare word that names any file stays uncertain.
-func (a *analyzer) stringPathEdges(paths []string) {
+//
+// A literal that goes nowhere but into the path of a known reader, a comparison
+// or a message is no lookup of its own: the reader answers for it.
+func (a *analyzer) stringPathEdges(paths []string, v *values) {
 	fileEdges := map[string]map[string]bool{}
 	for _, e := range a.edges {
 		if e.Kind != "reads-resource" || !strings.HasPrefix(e.To, "file:") {
@@ -59,8 +62,14 @@ func (a *analyzer) stringPathEdges(paths []string) {
 				}
 				if namesDotGit(s) {
 					for _, owner := range owners {
-						a.addEdge(unresolvedEdge(owner))
+						a.uncertain(owner, lit.Pos(), "names "+strconv.Quote(s))
 					}
+					return true
+				}
+				if _, ok := a.existingPath(p.Dir, s); !ok {
+					return true
+				}
+				if at := v.places[a.fset.File(lit.Pos())]; at != nil && v.harmless(at, lit, nil, map[visit]bool{}) {
 					return true
 				}
 				if isBareWord(s) {
@@ -80,7 +89,7 @@ func (a *analyzer) stringPathEdges(paths []string) {
 							}
 							for _, d := range dirs {
 								if !a.addDirSubject(d) {
-									a.addEdge(unresolvedEdge(owner))
+									a.uncertain(owner, lit.Pos(), "names the directory "+strconv.Quote(d)+", which cannot be read")
 									continue
 								}
 								a.addEdge(Edge{From: owner, To: "file:" + d, Kind: "reads-resource",
@@ -98,7 +107,7 @@ func (a *analyzer) stringPathEdges(paths []string) {
 					if fileEdges[owner][target] {
 						continue
 					}
-					a.addEdge(unresolvedEdge(owner))
+					a.uncertain(owner, lit.Pos(), "names the path "+strconv.Quote(s))
 				}
 				return true
 			})
