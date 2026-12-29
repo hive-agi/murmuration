@@ -40,13 +40,17 @@
 
 (def ^:private runtimes
   "What the runtime of each dialect needs here: :programs on the PATH, an :env
-  variable, and :opts for the small project of murmuration.conformance."
+  variable, and :opts for the small project of murmuration.conformance. :also is
+  such :opts for a second project, whose tests run in another way."
   {:bb {:programs ["bb"]}
    :cljs {:programs ["node"]}
    :cljw {:programs ["cljw"] :opts {:files {"deps.edn" own-main}}}
    :lpy {:programs ["basilisp"]}
    :cljrs {:programs ["cljrs"]}
-   :jank {:programs ["jank"]}
+   :jank {:programs ["jank" "lein"]
+          :also {:files {"project.clj" (pr-str '(defproject shop "0.1"
+                                                  :plugins [[org.jank-lang/lein-jank "2026.11-1"]]
+                                                  :middleware [leiningen.jank/middleware]))}}}
    :cljn {:programs ["cljn"]}
    :cljr {:programs ["cljr"] :opts {:files {"deps-clr.edn" own-main}}}
    ;; CLEL_LOAD_PATH is the directory of the Emacs Lisp that clel's output needs
@@ -92,14 +96,15 @@
 
 (deftest the-runtimes-keep-the-laws-of-a-run
   (is (= (set (keys dialects/all)) (set (keys runtimes))) "no dialect is left out")
-  (doseq [[id {:keys [opts slow?] :as runtime}] runtimes
+  (doseq [[id {:keys [opts also slow?] :as runtime}] runtimes
           :let [lacks (missing runtime)
                 skipped #(println (str "dialect-test: " % ", the runtime of " id " is not tried"))]]
     (cond
       (and asked (not (asked id))) nil
       (and lacks (nil? asked)) (skipped (str "no " lacks " here"))
       (and slow? (nil? asked)) (skipped "slow unless MURMURATION_DIALECTS names it")
-      :else (is (= [] (quietly #(conformance/violations (dialects/all id) (assoc opts :run? true)))) id))))
+      :else (doseq [opts (cond-> [opts] also (conj also))]
+              (is (= [] (quietly #(conformance/violations (dialects/all id) (assoc opts :run? true)))) id)))))
 
 (deftest the-tests-of-clojure-elisp-are-written-with-ert
   (is (= [] (conformance/violations dialects/clojure-elisp {:test-text ert-text}))))

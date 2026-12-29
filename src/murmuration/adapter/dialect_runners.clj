@@ -71,12 +71,13 @@
              ["-cp" path "-e" text]))))
 
 (def clojure-clr
-  "`cljr` takes the directories from the project's deps-clr.edn or deps.edn."
+  "`cljr` takes the directories from the project's deps-clr.edn or deps.edn. The
+  alias of the tests often has :main-opts of its own, which -A uses too; those of
+  the last alias replace them."
   (clojure-test
    (fn [_path {:keys [aliases]} text]
-     (concat ["cljr"]
-             (when (seq aliases) [(str "-A" (str/join aliases))])
-             ["-e" text]))
+     ["cljr" "-Sdeps" "{:aliases {:murmuration {:main-opts [\"-e\"]}}}"
+      (str "-M" (str/join (concat aliases [:murmuration]))) text])
    "System.Environment/Exit"))
 
 (defn clojure-native

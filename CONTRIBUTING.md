@@ -59,6 +59,8 @@ adapter that keeps `murmuration.language/Adapter`: `:go` in
 `murmuration.run/adapters` is the example.
 
 A new dialect of Clojure needs neither. Add a map to
-`murmuration.adapter.dialects`: `dialect_test` tries every one there against the
-same laws, and starts its runtime when that is installed. Nothing else may ask
+`murmuration.adapter.dialects`, an entry to `runtimes` in `dialect_test`, and the
+installation of its runtime to `.github/workflows/dialects.yml`. All are tried
+against the same laws. `MURMURATION_DIALECTS=bb,cljr clojure -M:test -n
+murmuration.dialect-test` starts those runtimes here. Nothing else may ask
 which dialect it has.

@@ -252,9 +252,10 @@ a `murmuration.edn`: `{:language :cljs}`.
 | [clojurust](https://github.com/csm/clojurust) | `:cljrs` | `cljrs.edn` | `cljrs test` |
 | [ClojureElisp](https://github.com/BuddhiLW/clojure-elisp) | `:cljel` | | `clel` and a batch `emacs`, for ERT tests |
 | [ClojureWasm](https://github.com/BuddhiLW/ClojureWasm) | `:cljw` | | `cljw` |
-| [ClojureNative](https://jank-lang.org), formerly jank | `:cljn` or `:jank` | | your command |
-| [ClojureCLR](https://github.com/clojure/clojure-clr) | `:cljr` | `deps-clr.edn` | your command |
-| [ClojureDart](https://github.com/Tensegritics/ClojureDart) | `:cljd` | | your command |
+| [jank](https://jank-lang.org) | `:jank` | | `jank`, or `lein test` with a `project.clj` |
+| ClojureNative, the new name of jank | `:cljn` | | the same with `cljn` |
+| [ClojureCLR](https://github.com/clojure/clojure-clr) | `:cljr` | `deps-clr.edn` | `cljr` |
+| [ClojureDart](https://github.com/Tensegritics/ClojureDart) | `:cljd` | | `cljd.build test`, through `clojure` |
 
 A `deps.edn` always means Clojure unless `:language` says otherwise.
 
@@ -279,6 +280,11 @@ ran and passed. It is 2 when no plan can be made or the runtime cannot start.
   `:load-path ["path/to/resources/clojure-elisp"]`.
 - **Basilisp** runs the files that its pytest plugin reads: `test_*` and
   `*_test`.
+- **ClojureCLR** and **ClojureWasm** use the `:test` alias, or the `:aliases` of
+  `murmuration.edn`. A `:main-opts` in it is not used.
+- **ClojureDart** needs the `:cljd` alias of its own guide, and `cljd init` done.
+- **ClojureNative** has no released program named `cljn` yet, so its run is the
+  one entry of the table that nobody has tried. Today's program is `:jank`.
 
 Settings are optional, in `murmuration.edn`:
 
@@ -294,16 +300,8 @@ Settings are optional, in `murmuration.edn`:
 code 0 has to mean that every selected test ran and passed. `:names` stands for
 the selected test namespaces and `:files` for their files; a vector such as
 `["-n" :name]` is repeated for each namespace. A command without any of these
-runs all your tests whenever one is selected, and none when nothing is.
-
-For the three dialects without a run of their own, this is where to start. The
-plans are tested here, and these commands are not:
-
-```clojure
-{:language :cljn :run-tests ["lein" "test" :names]}
-{:language :cljr :run-tests ["cljr" "-M:test" "-m" "cognitect.test-runner" ["-n" :name]]}
-{:language :cljd :run-tests ["clojure" "-M:cljd" "test" :names]}
-```
+runs all your tests whenever one is selected, and none when nothing is. With
+`shadow-cljs`, for example, that is the one to use.
 
 ### A dialect that is not in the table
 

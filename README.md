@@ -78,9 +78,9 @@ flags for `go test`, the plan as JSON and the known limits.
 
 ## Other dialects of Clojure
 
-`murmuration.run` also runs babashka, ClojureScript, Basilisp, clojurust,
-ClojureElisp and ClojureWasm tests. For ClojureNative (jank), ClojureCLR and
-ClojureDart it makes the plan, and a command that you give runs it.
+`murmuration.run` also runs the tests of babashka, ClojureScript, Basilisp,
+clojurust, ClojureElisp, ClojureWasm, jank (ClojureNative), ClojureCLR and
+ClojureDart, each in its own runtime.
 
 A dialect is a small map: the features its reader takes, where its files are, how
 its tests run. You can give one for a dialect that murmuration has never heard
