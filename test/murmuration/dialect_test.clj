@@ -258,8 +258,24 @@
   [f]
   (try (f) nil (catch Exception e (ex-message e))))
 
+(deftest the-dialect-that-the-files-tell
+  (are [files language] (= language (:language (run/adapter-for (project! files))))
+    {"bb.edn" "{}"}                                          :bb
+    {"cljrs.edn" "{}"}                                       :cljrs
+    {"deps-clr.edn" "{}"}                                    :cljr
+    {"bb.edn" "{}" "murmuration.edn" "{:language :cljrs}"}   :cljrs)
+  (testing "a deps.edn and a go.mod come first"
+    (is (= (force (:clojure run/adapters)) (run/adapter-for (project! {"deps.edn" "{}" "bb.edn" "{}"}))))
+    (is (= (force (:go run/adapters)) (run/adapter-for (project! {"go.mod" "module x" "bb.edn" "{}"}))))))
+
 (deftest what-is-wrong-is-one-line
   (are [files line] (str/includes? (str (line-of #(settings-of files))) line)
+    {"bb.edn" "{}" "cljrs.edn" "{}"}
+    "this project has a bb.edn and a cljrs.edn: say which dialect it is with :language in murmuration.edn"
+
+    {"notes.txt" "x"}
+    "nor a deps.edn, nor a go.mod, nor a bb.edn, nor a cljrs.edn, nor a deps-clr.edn is present"
+
     {"murmuration.edn" "{:language :cobol}"}
     "no adapter for language :cobol; known: :bb, :cljd, :cljel"
 

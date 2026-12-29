@@ -12,6 +12,9 @@
                 macros. Name every platform the reader answers to: one that is
                 left out is taken for a branch it skips. A file that has no
                 conditionals has the empty set. Read by the analysis.
+    :project-file optional: the file that only a project of this dialect has, so
+                that no :language is needed. Read by murmuration.run, for the
+                dialects that come with the library
     :names      optional. Read by the analysis.
                   :uncertain  vars (a.b/c), namespaces and host modules that
                               read files, start programs or evaluate code: what
@@ -101,6 +104,7 @@
   [:map {:closed true}
    [:id :keyword]
    [:syntax Syntax]
+   [:project-file {:optional true} [:string {:min 1}]]
    [:names {:optional true} Names]
    [:layout [:or Directories language/Function]]
    [:run-tests {:optional true} [:or Command language/Function]]

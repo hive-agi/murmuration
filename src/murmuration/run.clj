@@ -18,7 +18,7 @@
   is skipped because it passed there. Such a run is not remembered.
 
   Settings, all optional, in murmuration.edn:
-    :language the language adapter, told by `project-files` when absent; for a
+    :language the language adapter, told by the project's files when absent; for a
               dialect of Clojure see murmuration.adapter.dialect-project
     :paths, :test-paths, :run-tests  of a dialect: win over what it says itself
     :aliases  aliases of the test run, [:test] by default
@@ -58,22 +58,38 @@
 
 (def project-files
   "The file that tells the language of a project without a :language, the first
-  one that is there."
-  [["deps.edn" :clojure] ["go.mod" :go] ["bb.edn" :bb] ["cljrs.edn" :cljrs]
-   ["deps-clr.edn" :cljr]])
+  one that is there. When none is, the :project-file of a dialect tells it."
+  [["deps.edn" :clojure] ["go.mod" :go]])
+
+(defn- dialect-files
+  "[file language] for each dialect with a :project-file."
+  []
+  (sort (for [[language {:keys [project-file]}] @(requiring-resolve 'murmuration.adapter.dialects/all)
+              :when project-file]
+          [project-file language])))
+
+(defn- told-by-files
+  "The language that the files of the project in `root` tell."
+  [root]
+  (let [there? (fn [[file _]] (.isFile (io/file root file)))]
+    (or (second (first (filter there? project-files)))
+        (let [found (filter there? (dialect-files))]
+          (when (next found)
+            (throw (ex-info (str "murmuration: this project has a " (str/join " and a " (map first found))
+                                 ": say which dialect it is with :language in murmuration.edn")
+                            {:root (str root) :found found})))
+          (second (first found)))
+        (throw (ex-info (str "murmuration: cannot tell the language of this project: neither :language in murmuration.edn, "
+                             (str/join ", " (map #(str "nor a " (first %)) (concat project-files (dialect-files)))) " is present")
+                        {:root (str root)})))))
 
 (defn adapter-for
   "The adapter for the project in `root`: :language from murmuration.edn, else
-  the one its `project-files` tell, else an exception with one clear line."
+  the one its files tell, else an exception with one clear line."
   [root]
   (let [language (or (:language (read-edn root "murmuration.edn"))
-                     (some (fn [[file language]] (when (.isFile (io/file root file)) language))
-                           project-files))]
-    (or (when (nil? language)
-          (throw (ex-info (str "murmuration: cannot tell the language of this project: neither :language in murmuration.edn, "
-                               (str/join ", " (map #(str "nor a " (first %)) project-files)) " is present")
-                          {:root (str root)})))
-        (some-> (get adapters language) force)
+                     (told-by-files root))]
+    (or (some-> (get adapters language) force)
         (dialect-adapter language)
         (let [known (into (set (keys adapters))
                           (keys @(requiring-resolve 'murmuration.adapter.dialects/all)))]

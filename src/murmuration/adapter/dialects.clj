@@ -83,6 +83,7 @@
 
 (def babashka
   {:id :bb
+   :project-file "bb.edn"
    :syntax {".bb" [#{:bb :clj}] ".clj" [#{:bb :clj}] ".cljc" [#{:bb :clj}]}
    :names {:uncertain '#{babashka.fs babashka.process babashka.classpath babashka.deps
                          babashka.tasks babashka.pods clojure.java.shell}}
@@ -133,6 +134,7 @@
 (def clojurust
   "Its documents name the feature :rust. Its reader takes :cljrs as well."
   {:id :cljrs
+   :project-file "cljrs.edn"
    :syntax {".cljrs" [#{:rust :cljrs}] ".cljc" [#{:rust :cljrs}]}
    :layout clojurust-layout
    :run-tests runners/clojurust})
@@ -173,8 +175,10 @@
    :run-tests (runners/clojure-native "cljn")})
 
 (def clojure-clr
+  "Its reader allows no conditionals in a .clj file."
   {:id :cljr
-   :syntax {".cljr" [#{:cljr}] ".cljc" [#{:cljr}] ".clj" [#{:cljr}]}
+   :project-file "deps-clr.edn"
+   :syntax {".cljr" [#{:cljr}] ".cljc" [#{:cljr}] ".clj" [#{}]}
    :names {:uncertain '#{System.IO System.Diagnostics.Process System.Reflection
                          clojure.clr.io clojure.clr.shell}}
    :layout (deps-layout "deps-clr.edn" "deps.edn")

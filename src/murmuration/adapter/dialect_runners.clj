@@ -153,7 +153,21 @@
 
 ;; ---------------------------------------------------------------- ClojureElisp
 
-(defn- elisp-name [ns-name] (str/replace (str ns-name) "." "-"))
+(defn- elisp-name
+  "The feature that the namespace or the compiled file `x` provides."
+  [x]
+  (reduce #(str/replace %1 %2 "-") (str x) ["." "/" "_"]))
+
+(defn- flatten!
+  "Give each compiled file the name of its feature, which is where Emacs looks
+  for it: some versions of `clel` write shop/price_test.el and others
+  shop-price-test.el."
+  [out flat]
+  (let [out (.toPath (io/file out))]
+    (doseq [f (file-seq (.toFile out))
+            :let [path (str (.relativize out (.toPath f)))]
+            :when (str/ends-with? path ".el")]
+      (io/copy f (io/file flat (str (elisp-name (subs path 0 (- (count path) 3))) ".el"))))))
 
 (defn clojure-elisp
   "Compile the project with `clel`, then run the ERT tests of the namespaces in
@@ -161,9 +175,11 @@
   Emacs Lisp they need, the runtime of ClojureElisp among them."
   [{:keys [root settings names]}]
   (with-temp-dir
-    (fn [out]
-      (let [compiled? (every? #(zero? (:exit (program/verdict {:root root :argv ["clel" "compile" % "-o" (str out)]})))
+    (fn [dir]
+      (let [[out flat] (map #(doto (io/file dir %) .mkdir) ["out" "flat"])
+            compiled? (every? #(zero? (:exit (program/verdict {:root root :argv ["clel" "compile" % "-o" (str out)]})))
                               (directories root settings))]
+        (flatten! out flat)
         (all-or-none
          names
          (and compiled?
@@ -171,6 +187,6 @@
                              {:root root
                               :argv (concat ["emacs" "-Q" "--batch"]
                                             (mapcat #(vector "-L" %) (:load-path settings))
-                                            ["-L" (str out) "-l" "ert"]
+                                            ["-L" (str flat) "-l" "ert"]
                                             (mapcat #(vector "-l" (elisp-name %)) names)
                                             ["-f" "ert-run-tests-batch-and-exit"])})))))))))
