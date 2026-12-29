@@ -175,10 +175,10 @@
    :run-tests (runners/clojure-native "cljn")})
 
 (def clojure-clr
-  "Its reader allows no conditionals in a .clj file."
+  "Its reader allows conditionals in a .cljc file only."
   {:id :cljr
    :project-file "deps-clr.edn"
-   :syntax {".cljr" [#{:cljr}] ".cljc" [#{:cljr}] ".clj" [#{}]}
+   :syntax {".cljr" [#{}] ".cljc" [#{:cljr}] ".clj" [#{}]}
    :names {:uncertain '#{System.IO System.Diagnostics.Process System.Reflection
                          clojure.clr.io clojure.clr.shell}}
    :layout (deps-layout "deps-clr.edn" "deps.edn")
