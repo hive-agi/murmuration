@@ -57,14 +57,9 @@
   "Export under `dir` the classpath dependencies that call back into the
   project, the ones whose source the graph needs. `classpath` is the classpath
   of the test run; entries at or below `root` belong to the project."
-  [{:keys [root settings classpath dir]}]
-  (let [here (.getCanonicalPath (io/file root))
-        entries (remove #(or (= % here) (below? % here))
-                        (map #(.getCanonicalPath (io/file %)) classpath))
-        modules (set (map classpath/path->ns
-                          (keys (classpath/sources (map #(io/file root %) (dirs settings))))))]
-    {:outside (classpath/export! (classpath/callbacks (classpath/sources entries) modules)
-                                 (doto (io/file dir "outside") .mkdirs))}))
+  [{:keys [settings] :as seam}]
+  {:outside (classpath/outside! (assoc (select-keys seam [:root :classpath :dir])
+                                       :dirs (dirs settings)))})
 
 (defn- analyze
   [{:keys [root settings context]}]
