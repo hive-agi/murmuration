@@ -76,6 +76,18 @@ that and run nothing:
 It selects single test functions. [The guide](docs/guide.md#go) has build tags,
 flags for `go test`, the plan as JSON and the known limits.
 
+## Other dialects of Clojure
+
+`murmuration.run` also runs babashka, ClojureScript, Basilisp, clojurust,
+ClojureElisp and ClojureWasm tests. For ClojureNative (jank), ClojureCLR and
+ClojureDart it makes the plan, and a command that you give runs it.
+
+A dialect is a small map: the features its reader takes, where its files are, how
+its tests run. You can give one for a dialect that murmuration has never heard
+of, and let `murmuration.conformance` try it.
+[The guide](docs/guide.md#other-dialects-of-clojure) has the table, the commands
+and the known limits. This needs a version after 0.1.1.
+
 ## How it works
 
 1. An analyzer turns each revision into a graph: definitions and tests, with an
