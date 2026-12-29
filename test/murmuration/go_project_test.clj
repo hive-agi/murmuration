@@ -491,7 +491,15 @@
       (with-redefs [shell/sh (fn [& _] (throw (java.io.IOException. "Cannot run program \"murmuration-go\": error=2")))]
         (let [e (try ((:analyze go/adapter) {:root "/repo" :settings settings})
                      nil (catch Exception e e))]
-          (is (some? e))
+          (is (= ["murmuration: not run, a program is missing: the Go analyzer murmuration-go"
+                  (str "  to do: build it, in a checkout of the murmuration you use: cd adapters/go && "
+                       "go build -o ~/.local/bin/murmuration-go ., and put it on the PATH or name it in :analyzer")
+                  "  Cannot run program \"murmuration-go\": error=2"]
+                 (str/split-lines (ex-message e)))))))
+    (testing "the program is there and cannot be started"
+      (with-redefs [shell/sh (fn [& _] (throw (java.io.IOException. "Cannot run program \"murmuration-go\": error=13,\nPermission denied")))]
+        (let [e (try ((:analyze go/adapter) {:root "/repo" :settings settings})
+                     nil (catch Exception e e))]
           (is (re-find #"could not be run" (ex-message e)))
           (is (not (str/includes? (ex-message e) "\n"))))))
     (testing "a non-zero exit"

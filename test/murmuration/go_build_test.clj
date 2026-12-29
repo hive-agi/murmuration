@@ -18,7 +18,7 @@
                       (binding [*err* err]
                         [((:compile go/adapter) {:root "/repo" :settings settings}) (str err)]))))]
     (testing "the tags and the build flags, and no file is written"
-      (is (= [{:ok? true} ""]
+      (is (= [{:ok? true :outcome :green} ""]
              (compile {:tags ["a" "b"]
                        :go-flags ["-short" "-race" "-ldflags" "-s -w" "-gcflags=all=-N" "-run=X" "-args" "-asan"]}
                       {:exit 0 :out "" :err "go: downloading x\n"})))
@@ -27,7 +27,7 @@
              @calls)))
     (testing "a package that does not compile is named, after what go says"
       (let [said "# m/cmd/app\ncmd/app/main.go:3:15: declared and not used: x\n"]
-        (is (= [{:ok? false} (str said "murmuration: the module does not compile: m/cmd/app\n")]
+        (is (= [{:ok? false :outcome :failed} (str said "murmuration: the module does not compile: m/cmd/app\n")]
                (compile {:tags [] :go-flags []} {:exit 1 :out "\n\n" :err said})))))
     (testing "go that cannot be started is no green build"
       (is (false? (:ok? (first (compile {:tags [] :go-flags []} (java.io.IOException. "no go")))))))))

@@ -4,6 +4,7 @@
             [clojure.java.shell :as shell]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [murmuration.adapter.last-run :as last-run]
             [murmuration.run :as run]
             [murmuration.edges :as edges])
   (:import (java.nio.file Files)
@@ -225,6 +226,29 @@
         (reset! red? false)
         (is (= [0 all] ((juxt :code :ran) (go))))
         (is (= [0 #{}] ((juxt :code :ran) (go))))))))
+
+(deftest a-run-that-is-not-run-moves-no-record
+  (let [root (.toFile (Files/createTempDirectory "murmuration-not-run" (make-array FileAttribute 0)))
+        outcome (atom :green)
+        clojure (assoc @(:clojure run/adapters) :run-tests (fn [_] {:outcome @outcome}))
+        go (fn [ended]
+             (reset! outcome ended)
+             (with-redefs [run/adapters {:clojure (delay clojure)}]
+               (let [code (atom nil)]
+                 (with-out-str (reset! code (run/execute {} root)))
+                 @code)))]
+    (write! root (assoc files ".gitignore" "local.edn\n"))
+    (git! root "init" "-q")
+    (git! root "add" ".")
+    (git! root "commit" "-q" "-m" "first")
+    (is (= 0 (go :green)))
+    (let [kept (last-run/kept-ignored root)]
+      (is (= {} kept))
+      (write! root {"src/local.edn" "{}"})
+      (is (= [2 1] [(go :not-run) (go :failed)]))
+      (is (= kept (last-run/kept-ignored root))))
+    (is (= 0 (go :green)))
+    (is (= ["src/local.edn"] (keys (last-run/kept-ignored root))))))
 
 (deftest an-ignored-file-that-is-new-runs-everything
   (let [root (.toFile (Files/createTempDirectory "murmuration-new-ignored" (make-array FileAttribute 0)))

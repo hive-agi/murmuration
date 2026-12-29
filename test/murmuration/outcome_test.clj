@@ -1,0 +1,353 @@
+(ns murmuration.outcome-test
+  "The outcomes as data, what go says read into causes with the shell stood in,
+  and Clojure test namespaces that do not load, loaded for real."
+  (:require [cheshire.core :as json]
+            [clojure.java.io :as io]
+            [clojure.java.shell :as shell]
+            [clojure.string :as str]
+            [clojure.test :as test :refer [deftest is testing]]
+            [cognitect.test-runner :as tr]
+            [kaocha.classpath :as kcp]
+            [murmuration.adapter.baseline :as baseline]
+            [murmuration.adapter.classpath :as classpath]
+            [murmuration.adapter.clojure-project :as clojure-project]
+            [murmuration.adapter.cognitect :as cognitect]
+            [murmuration.adapter.go-build :as go-build]
+            [murmuration.adapter.go-cause :as go-cause]
+            [murmuration.adapter.go-project :as go]
+            [murmuration.adapter.selection :as selection]
+            [murmuration.go-shop :as shop]
+            [murmuration.outcome :as outcome]))
+
+(deftest the-set-is-closed
+  (is (= {:green 0 :failed 1 :not-run 2} outcome/exit-codes))
+  (is (= #{:program-missing :program-unfit :dependency-missing} (set (keys outcome/categories))))
+  (is (= [:green :failed :failed :green :failed :not-run]
+         (map outcome/of [true false nil {:ok? true} {:ok? false} {:ok? false :outcome :not-run}]))))
+
+(deftest a-cause-is-at-most-three-lines
+  (let [cause {:category :program-missing :missing "go" :todo "install\ngo" :said "no\tgo"}]
+    (is (= [] (vec (outcome/lines []))))
+    (is (= ["murmuration: not run, a program is missing: go" "  to do: install go" "  no go"]
+           (outcome/lines [cause cause])))
+    (is (= "murmuration: 1 of 2 tests not run, a program is missing: go (and 1 more)"
+           (first (outcome/lines [(assoc cause :what "1 of 2 tests not run") (assoc cause :missing "git")]))))
+    (is (= cause (outcome/cause-in (RuntimeException. "outer" (outcome/error cause)))))
+    (is (nil? (outcome/cause-in (ex-info "other" {}))))))
+
+(deftest a-program-that-java-cannot-start
+  (doseq [text ["Cannot run program \"git\": error=2, No such file or directory"
+                "Cannot run program \"git\" (in directory \"/repo\"): Exec failed, error: 2 (No such file or directory) "
+                "Cannot run program \"git\": CreateProcess error=2, The system cannot find the file specified"]]
+    (is (= "git" (:missing (outcome/missing-program text))) text))
+  (is (nil? (outcome/missing-program "Cannot run program \"git\": error=13, Permission denied")))
+  (is (nil? (outcome/missing-program "Cannot run program \"git\": error=26, Text file busy"))))
+
+(deftest cgo-is-asked-once-and-only-for-a-flag-that-needs-it
+  (let [calls (atom [])
+        cause (fn [flags out]
+                (reset! calls [])
+                (with-redefs [shell/sh (fn [& args] (swap! calls conj args) {:exit 0 :out out :err ""})]
+                  (go-build/without-cgo {:root "/repo" :settings {:go-flags flags}})))]
+    (is (nil? (cause ["-short" "-race=false"] "0\ncc\nlinux\n")))
+    (is (= [] @calls))
+    (is (= "go builds without cgo, which -race needs" (:missing (cause ["-race"] "0\ngit\nlinux\n"))))
+    (is (= [["go" "env" "CGO_ENABLED" "CC" "GOOS" :dir "/repo"]] @calls))
+    (is (= "the C compiler /nowhere/cc, which -msan needs" (:missing (cause ["-msan"] "0\n/nowhere/cc\nlinux\n"))))
+    (is (nil? (cause ["-race"] "1\ncc\nlinux\n")))
+    (testing "on macOS -race works without cgo, -asan does not"
+      (is (nil? (cause ["-race"] "0\ncc\ndarwin\n")))
+      (is (some? (cause ["-race" "-asan"] "0\ncc\ndarwin\n"))))
+    (is (nil? (with-redefs [shell/sh (fn [& _] (throw (java.io.IOException. "no go")))]
+                (go-build/without-cgo {:root "/repo" :settings {:go-flags ["-race"]}}))))))
+
+(deftest what-go-says-is-read-and-the-rest-is-not-guessed
+  (let [root (shop/temp-dir "murmuration-cause")
+        read-text #(mapv (juxt :category :missing) (go-cause/causes root %))]
+    (spit (io/file root "go.mod") "module m\n")
+    (doseq [[text category missing]
+            [["go: github.com/a/b@v1.2.3: Get \"https://proxy.golang.org/x\": dial tcp: lookup failed"
+              :dependency-missing "the module github.com/a/b@v1.2.3"]
+             ["a.go:3:8: unrecognized import path \"example.invalid/x\": https fetch: Get \"https://example.invalid/x\""
+              :dependency-missing "the module of example.invalid/x"]
+             ["a.go:3:8: missing go.sum entry for module providing package a.b/c; to add:\n\tgo get m"
+              :dependency-missing "go.sum has no entry for a.b/c"]
+             ["go: x@v1.0.0: replacement directory ../x does not exist"
+              :dependency-missing "the directory ../x of a replace in go.mod"]
+             ["go: a.b/c@latest: unable to resolve git version: failed to execute git version: exec: \"git\": executable file not found in $PATH"
+              :program-missing "git"]
+             ["a.go:3:8: a.b/c@v1.0.0: failed to execute git version: exec: \"git\": executable file not found in $PATH"
+              :program-missing "git"]
+             ["murmuration-go: err: go command required, not found: exec: \"go\": executable file not found in $PATH: stderr: "
+              :program-missing "go"]]]
+      (is (= [[category missing]] (read-text text)) text))
+    (testing "nothing is guessed"
+      (doseq [text ["" "go: something new happened" "a.go:3:8: package strigns is not in std"
+                    "a.go:3:8: no required module provides package m/gone; to add it:"]]
+        (is (= [] (read-text text)) text)))
+    (testing "the words of a message inside an expression of the project are no message"
+      (doseq [words ["go: -race requires cgo" "exec: \\\"docker\\\": executable file not found in $PATH"
+                     "cgo: C compiler \\\"cc\\\" not found" "go.mod requires go >= 1.99 (running go 1.27)"
+                     "go: inconsistent vendoring in /x" "replacement directory ../x does not exist"
+                     "missing go.sum entry for module providing package a.b/c"
+                     "no required module provides package a.b/c" "module lookup disabled by GOPROXY=off"
+                     "a.b/c@v1.0.0: Get " "unrecognized import path \\\"a.b/c\\\": https fetch"
+                     "Cannot run program \\\"git\\\": error=2, No such file"]
+              around ["cannot use \"%s\" (untyped string constant) as int value in return statement"
+                      "\"%s\" (untyped string constant) is not used"]]
+        (is (= [] (read-text (str "a.go:3:8: " (format around words)))) words)))
+    (testing "what go says of itself has no position in the source, so behind one it is no message"
+      (doseq [text ["-race requires cgo; enable cgo by setting CGO_ENABLED=1"
+                    "exec: \"docker\": executable file not found in $PATH"
+                    "cgo: C compiler \"cc\" not found" "inconsistent vendoring in /x:"
+                    "download go1.99.0 for linux/amd64: toolchain not available"]]
+        (is (= 1 (count (read-text (str "go: " text)))) text)
+        (is (= [] (read-text (str "a.go:3:8: " text))) text)))
+    (testing "an error in the source wins over what is missing"
+      (is (= [] (read-text "a.go:3:8: undefined: X\nb.go:3:8: no required module provides package a.b/c; to add it:"))))))
+
+(deftest a-package-of-the-project-is-no-dependency
+  (let [top (shop/temp-dir "murmuration-own")
+        root (io/file top "one")
+        causes (fn [path]
+                 (go-cause/causes root (str "a.go:3:8: no required module provides package " path "; to add it:")))
+        proxy-off (fn [path]
+                    (shop/put-file! root "a.go" (str "package a\n\nimport \"" path "\"\n"))
+                    (concat (go-cause/causes root (str "a.go:3:8: cannot find module providing package " path ": module lookup disabled by GOPROXY=off"))
+                            (go-cause/causes root "a.go:3:8: module lookup disabled by GOPROXY=off")))]
+    (doseq [[path text] {"one/go.mod" (str "module corp.example/one\n\nreplace corp.example/three => ../three\n\n"
+                                           "replace (\n\tcorp.example/four v1.0.0 => " (io/file top "four") "\n"
+                                           "\tcorp.example/five => other.example/five v1.0.0\n)\n")
+                         "go.work" "go 1.24\n\nuse (\n\t./one\n\t./two\n)\n\nreplace corp.example/six => ./six\n"
+                         "two/go.mod" "module \"corp.example/two\" // the second\n"}]
+      (shop/put-file! top path text))
+    (doseq [module ["one" "two" "three" "four" "six"]
+            :let [path (str "corp.example/" module "/old")]]
+      (is (= [] (causes path)) path)
+      (is (= [] (proxy-off path)) path))
+    (doseq [path ["corp.example/five/old" "corp.example/seven" "corp.example/twofold"]]
+      (is (= 1 (count (causes path))) path)
+      (is (= 2 (count (proxy-off path))) path))
+    (is (some? (go/outside-build? root {"GOWORK" "off"})) "a replace with an absolute path can be read")))
+
+(deftest a-package-that-vendor-lacks
+  (let [root (shop/temp-dir "murmuration-vendor")
+        todo (fn [path] (:todo (first (go-cause/causes root (str "a.go:3:8: no required module provides package " path "; to add it:")))))]
+    (shop/put-file! root "go.mod" "module m\n\nrequire a.b/c v1.0.0\n")
+    (is (= "run go get a.b/c/d" (todo "a.b/c/d")))
+    (shop/put-file! root "vendor/modules.txt" "# a.b/c v1.0.0\n## explicit\n")
+    (is (= "run go mod vendor" (todo "a.b/c/d")))
+    (is (= "run go get a.b/other and go mod vendor" (todo "a.b/other")))))
+
+(defn- run-go [answer & [plan]]
+  (with-redefs [shell/sh (fn [& _] answer)]
+    (binding [*out* (java.io.StringWriter.) *err* (java.io.StringWriter.)]
+      ((:run-tests go/adapter) {:root "/repo" :settings {:go-flags [] :tags []} :plan (or plan {})
+                                :names [(symbol nil "m/lib.TestA")]}))))
+
+(deftest what-a-test-prints-is-not-what-go-says
+  (let [said "go: exec: \"dockerx\": executable file not found in $PATH\n"
+        line (fn [event] (str (json/generate-string event) "\n"))
+        fail (line {:Action "fail" :Package "m/lib"})]
+    (is (= :failed (:outcome (run-go {:exit 1 :err "" :out (str (line {:Action "output" :Package "m/lib" :Output said}) fail)})))
+        "a TestMain that starts a program that is not there")
+    (is (= :not-run (:outcome (run-go {:exit 1 :err "" :out (str (line {:Action "build-output" :ImportPath "m/lib" :Output said}) fail)}))))))
+
+(deftest an-example-that-is-only-compiled-is-no-test-that-did-not-run
+  (let [r (run-go {:exit 1 :out "" :err "go: a.b/c@v1.0.0: module lookup disabled by GOPROXY=off\n"}
+                  {:run [{:ns (symbol nil "m/lib.TestA") :only-compiled? true}]})]
+    (is (= [:not-run []] ((juxt :outcome :missing) r)))
+    (is (str/starts-with? (:error r) "murmuration: an example could not be compiled, a dependency of the project is missing: "))))
+
+(deftest an-unknown-message-stands-below-the-sentence
+  (is (= {:ok? false :outcome :failed :missing ["m/lib.TestA"] :skipped [] :failed []
+          :error "murmuration: go test did not run the selected test: m/lib.TestA\n  go: something new"}
+         (run-go {:exit 2 :out "" :err "go: something new\n"})))
+  (testing "ten lines of it at most"
+    (is (str/ends-with? (:error (run-go {:exit 2 :out "" :err (str/join "\n" (range 14))}))
+                        "\n  9\n  (4 more above)"))))
+
+(deftest an-analyzer-built-with-an-older-go
+  (let [said "murmuration-go: cannot load the package in lib: package requires newer Go version go1.99 (application built with go1.24)"
+        e (try (with-redefs [shell/sh (fn [& _] {:exit 1 :out "" :err said})]
+                 ((:analyze go/adapter) {:root "/repo" :settings {:analyzer ["/opt/murmuration-go"] :tags []}}))
+               (catch Exception e e))]
+    (is (= :program-unfit (:category (outcome/cause-in e))))
+    (is (str/includes? (ex-message e) "to do: build the analyzer again, "))
+    (is (str/includes? (ex-message e) "go build -o /opt/murmuration-go ."))))
+
+(deftest only-a-flag-that-murmuration-gives-tells-the-version
+  (let [message (fn [flag]
+                  (try (with-redefs [shell/sh (fn [& _] {:exit 2 :out "" :err (str "flag provided but not defined: " flag "\nUsage of a:\n")})]
+                         ((:analyze go/adapter) {:root "/repo" :settings {:analyzer ["a" "-fast"] :tags []}}))
+                       (catch Exception e (ex-message e))))]
+    (is (str/includes? (message "-old") "is of another version of murmuration"))
+    (is (str/starts-with? (message "-fast") "murmuration: the Go analyzer failed (exit 2): flag provided but not defined: -fast"))))
+
+(deftest the-runners-name-a-missing-git
+  (is (= ["murmuration: all 1 test namespaces, murmuration failed, running everything: a program is missing: git"]
+         (with-redefs [shell/sh (fn [& _] (throw (java.io.IOException. "Cannot run program \"git\": error=2, No such file or directory")))]
+           (:lines (selection/plan-for {:root "." :candidates '[a-test] :env {} :classpath []}))))))
+
+;; ------------------------------------------------- Clojure namespaces, loaded
+
+(defn- namespaces!
+  "A directory on the classpath with test/<name>.clj for each of `files`. What an
+  earlier run in this JVM loaded, or tried to, is forgotten."
+  [files]
+  (let [root (shop/temp-dir "murmuration-load")]
+    (doseq [[path text] files
+            :let [lib (symbol (classpath/path->ns path))]]
+      (shop/put-file! root (str "test/" path) text)
+      (remove-ns lib)
+      (dosync (alter @#'clojure.core/*loaded-libs* disj lib)))
+    (kcp/add-classpath (io/file root "test"))
+    root))
+
+(defn- test-ns-text [nm requires & [body]]
+  (str "(ns " nm " (:require [clojure.test :refer [deftest is]]" requires "))\n" body "\n"))
+
+(defn- quietly
+  "Call `f`, which runs tests, apart from the report of this run: [value text]."
+  [f]
+  (let [text (java.io.StringWriter.)]
+    [(binding [*out* text *err* text test/*test-out* text] (f)) (str text)]))
+
+(deftest a-clojure-dependency-that-is-missing
+  (namespaces! {"nr1/fine_test.clj" (test-ns-text "nr1.fine-test" "" "(deftest t (is true))")
+                "nr1/red_test.clj" (test-ns-text "nr1.red-test" "" "(deftest t (is false))")
+                "nr1/lib_test.clj" (test-ns-text "nr1.lib-test" " [no.such-lib :as l]")
+                "nr1/class_test.clj" "(ns nr1.class-test (:import (no.such Thing)))\n"
+                "nr1/broken_test.clj" (test-ns-text "nr1.broken-test" "" "(def x undefined-name)")
+                "nr1/file_test.clj" (test-ns-text "nr1.file-test" "" "(def x (slurp \"no-such-file\"))")})
+  (let [go (fn [& names] (let [[r text] (quietly #((:run-tests clojure-project/adapter) {:names names}))]
+                           [(outcome/of r) text]))]
+    (testing "a namespace"
+      (let [[ended text] (go 'nr1.lib-test)]
+        (is (= :not-run ended))
+        (is (str/includes? text "murmuration: not run, a dependency of the project is missing: the namespace no.such-lib is not on the classpath\n  to do: "))
+        (is (str/includes? text "nr1/lib_test.clj") "the file that asks for it")
+        (is (str/includes? text "  Could not locate no/such_lib__init.class"))))
+    (testing "a class"
+      (let [[ended text] (go 'nr1.class-test)]
+        (is (= :not-run ended))
+        (is (str/includes? text "the class no.such.Thing is not on the classpath"))))
+    (testing "beside a test that passed, and one that failed"
+      (let [[ended text] (go 'nr1.fine-test 'nr1.lib-test)]
+        (is (= :not-run ended))
+        (is (str/includes? text "murmuration: 1 of 2 selected test namespaces not run, a dependency"))
+        (is (str/includes? text "Ran 1 tests")))
+      (let [[ended text] (go 'nr1.red-test 'nr1.lib-test)]
+        (is (= :failed ended))
+        (is (str/includes? text "FAIL in ("))
+        (is (str/includes? text "1 of 2 selected test namespaces not run"))))
+    (testing "a namespace that does not compile, or that reads a file that is gone, is no missing dependency"
+      (doseq [[nm said] '{nr1.broken-test "Unable to resolve symbol: undefined-name" nr1.file-test "no-such-file"}]
+        (let [[ended text] (go nm)]
+          (is (= :failed ended))
+          (is (str/includes? text (str "murmuration: " nm " does not load: ")))
+          (is (str/includes? text said))
+          (is (not (str/includes? text "is missing"))))))
+    (is (= :green (first (go 'nr1.fine-test))))))
+
+(defn- load-and-run
+  "The outcome and the text of the Clojure adapter for the test namespaces
+  `names`; `root` holds them below test/."
+  [root & names]
+  (let [[r text] (quietly #((:run-tests clojure-project/adapter)
+                            {:root root :settings {:paths ["src"] :test-paths ["test"]} :names names}))]
+    [(outcome/of r) text]))
+
+(defn- times-in [text part] (count (re-seq (re-pattern (java.util.regex.Pattern/quote part)) text)))
+
+(deftest a-shared-namespace-that-does-not-load
+  (testing "both are selected: the error names its file and line, once"
+    (let [root (namespaces! {"ns1/k_test.clj" (test-ns-text "ns1.k-test" " [ns1.shared-test]" "(deftest t (is true))")
+                             "ns1/shared_test.clj" (test-ns-text "ns1.shared-test" "" "(def x undefined-name)")})
+          [ended text] (load-and-run root 'ns1.k-test 'ns1.shared-test)]
+      (is (= :failed ended))
+      (is (= 1 (times-in text "Unable to resolve symbol: undefined-name")) text)
+      (is (str/includes? text "murmuration: ns1.k-test does not load: "))
+      (is (str/includes? text "ns1/shared_test.clj:2"))
+      (is (str/includes? text "(1 more test namespace with the same error)"))
+      (is (not (str/includes? text "No namespace")))))
+  (testing "many tests need it: the real error, the others counted"
+    (let [names (for [i (range 12)] (str "t" i "-test"))
+          root (namespaces! (into {"ns2/core.clj" "(ns ns2.core)\n(def x undefined-name)\n"}
+                                  (for [n names] [(str "ns2/" (str/replace n "-" "_") ".clj")
+                                                  (test-ns-text (str "ns2." n) " [ns2.core :as c]")])))
+          [ended text] (apply load-and-run root (map #(symbol (str "ns2." %)) names))]
+      (is (= :failed ended))
+      (is (= 1 (times-in text "does not load")))
+      (is (str/includes? text "undefined-name"))
+      (is (str/includes? text "(11 more test namespaces with the same error)"))
+      (is (not (str/includes? text "not found")))))
+  (testing "a class that is missing in its body is one missing dependency for all"
+    (let [root (namespaces! {"ns3/core.clj" "(ns ns3.core)\n(def x (no.such.Thing.))\n"
+                             "ns3/a_test.clj" (test-ns-text "ns3.a-test" " [ns3.core :as c]")
+                             "ns3/b_test.clj" (test-ns-text "ns3.b-test" " [ns3.core :as c]")})
+          [ended text] (load-and-run root 'ns3.a-test 'ns3.b-test)]
+      (is (= :not-run ended))
+      (is (str/starts-with? text "murmuration: not run, a dependency of the project is missing: the class no.such.Thing is not on the classpath\n"))
+      (is (str/includes? text "or correct the name in ns3/core.clj:2"))
+      (is (= 3 (count (str/split-lines text)))))))
+
+(deftest what-did-not-load-is-said-before-the-tests-run
+  (let [root (namespaces! {"ns4/red_test.clj" (test-ns-text "ns4.red-test" "" "(deftest t (is false))")
+                           "ns4/lib_test.clj" (test-ns-text "ns4.lib-test" " [no.such-lib]")
+                           "ns4/bad_test.clj" (test-ns-text "ns4.bad-test" "" "(def x undefined-name)")
+                           "ns4/fix_test.clj" (test-ns-text "ns4.fix-test" "" "(clojure.test/use-fixtures :once (fn [_] (throw (ex-info \"the fixture broke\" {}))))\n(deftest t (is true))")})
+        missing "murmuration: 1 of 3 selected test namespaces not run, a dependency of the project is missing: the namespace no.such-lib"]
+    (testing "a failed test, a missing library and a fixture that throws: 1, and all three are said"
+      (let [[ended text] (load-and-run root 'ns4.red-test 'ns4.lib-test 'ns4.fix-test)]
+        (is (= :failed ended))
+        (is (str/includes? text missing))
+        (is (str/includes? text "FAIL in ("))
+        (is (str/includes? text "murmuration: the test run raised: the fixture broke"))
+        (is (< (str/index-of text missing) (str/index-of text "Testing ns4")))))
+    (testing "one that does not compile beside a missing library, no test left to run"
+      (let [[ended text] (load-and-run root 'ns4.lib-test 'ns4.bad-test)]
+        (is (= :failed ended))
+        (is (str/includes? text "murmuration: ns4.bad-test does not load: "))
+        (is (str/includes? text "murmuration: 1 of 2 selected test namespaces not run, "))))))
+
+(deftest a-namespace-of-the-project-is-no-dependency
+  (let [root (namespaces! {"ns5/a_test.clj" (test-ns-text "ns5.a-test" " [ns5.renamed :as r]")
+                           "ns5/b_test.clj" (test-ns-text "ns5.b-test" " [com.ns5app.renamed :as r]")
+                           "ns5/c_test.clj" (test-ns-text "ns5.c-test" " [com.ns5other.lib :as l]")
+                           "ns5/d_test.clj" (test-ns-text "ns5.d-test" "" "(defn f [] conf.port)")})]
+    (shop/put-file! root "src/com/ns5app/core.clj" "(ns com.ns5app.core)\n")
+    (doseq [[nm said] '{ns5.a-test "ns5/renamed" ns5.b-test "com/ns5app/renamed"}]
+      (let [[ended text] (load-and-run root nm)]
+        (is (= :failed ended) nm)
+        (is (str/includes? text (str "murmuration: " nm " does not load: ")))
+        (is (str/includes? text (str "Could not locate " said)))))
+    (is (= :not-run (first (load-and-run root 'ns5.c-test))) "com alone says nothing")
+    (let [[ended text] (load-and-run root 'ns5.d-test)]
+      (is (= :not-run ended))
+      (is (str/includes? text "or correct the name in ns5/d_test.clj:2")))))
+
+(deftest a-macro-that-throws-its-own-exception
+  (let [root (namespaces! {"ns6/m_test.clj" (test-ns-text "ns6.m-test" "" "(defmacro m [] (throw (ex-info \"macro m: bad table\" {} (ClassNotFoundException. \"orders\"))))\n(m)")})
+        [ended text] (load-and-run root 'ns6.m-test)]
+    (is (= :failed ended))
+    (is (str/includes? text "macro m: bad table"))
+    (is (not (str/includes? text "is missing")))))
+
+(deftest the-cognitect-runner-with-a-missing-dependency
+  (doseq [[prefix text code said]
+          [["nr2" (test-ns-text "nr2.x-test" " [no.such-lib]") 2 "murmuration: not run, a dependency of the project is missing: the namespace no.such-lib"]
+           ["nr3" (test-ns-text "nr3.x-test" "" "(def x undefined-name)") 1 "murmuration: the test run raised: "]
+           ["nr4" (test-ns-text "nr4.x-test" "" "(clojure.test/use-fixtures :once (fn [_] (require 'no.such-lib)))\n(deftest t (is true))")
+            1 "murmuration: the test run raised: "]
+           ["nr5" (test-ns-text "nr5.x-test" " [nr5.renamed]") 1 "Could not locate nr5/renamed"]]]
+    (testing prefix
+      (let [root (namespaces! {(str prefix "/x_test.clj") text})
+            _ (shop/put-file! root "deps.edn" "{:aliases {:test {:extra-paths [\"test\"]}}}")
+            _ (shop/git! root "init" "-q")
+            _ (shop/git! root "add" "deps.edn" "test")
+            _ (shop/git! root "commit" "-q" "-m" "first")
+            [ended printed] (quietly #(cognitect/execute [] {} root (fn [_] (tr/test {:dir #{(str (io/file root "test"))}}))))]
+        (is (= code ended) printed)
+        (is (str/includes? printed said))
+        (is (nil? (baseline/load root)))))))

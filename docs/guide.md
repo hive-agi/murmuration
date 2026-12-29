@@ -159,7 +159,8 @@ This calls `go test` for each package that has a selected test, always with
   It links no program and writes no file.
 
 It is 2 when no plan can be made, for example because of a syntax error or a
-package with tests that does not load.
+package with tests that does not load, and when the tests could not run because
+something is [missing](#when-the-tests-cannot-run).
 Running tests needs 0.1.1 or later; 0.1.0 only makes the plan.
 
 - The first run runs everything. A green run is recorded, and the next one
@@ -349,6 +350,35 @@ reads files or starts programs and is missing there can cost a miss.
   `bb.edn`), Basilisp, and whatever is on the classpath of the JVM that makes the
   plan. The dependencies in a `cljrs.edn` are not read.
 - A change of the runtime itself is not seen. Run everything after you update it.
+## When the tests cannot run
+
+From 0.1.3 on. Before that a selected Go test that could not start is named and the
+exit code is 1, whatever the reason.
+
+| Outcome | Exit code | |
+|---|---|---|
+| green | 0 | every selected test ran and passed |
+| failed | 1 | a test failed, or the project does not compile or load |
+| not run: a program is missing | 2 | `go`, `git`, the analyzer, or the C compiler that `-race` and cgo need |
+| not run: a program does not fit | 2 | an analyzer of another version, or a `go` older than `go.mod` asks for |
+| not run: a dependency is missing | 2 | a Go module that cannot be fetched, or a namespace or class that is not on the classpath |
+
+- A run that ends as not run is never recorded. It says what is missing and what
+  to do, and quotes the line of the tool.
+- When other tests failed, both are said and the code is 1.
+- A package or namespace of the project itself that is not there, after a rename
+  for example, is no missing dependency: failed. In Clojure a namespace counts as
+  the project's own when it shares its first segment with one of the project, or
+  the first two behind `com`, `org`, `net`, `io` and `clojure`.
+- A message that murmuration does not know is not guessed: failed, with the lines
+  of the tool.
+- When a Go module is missing for a tested package, the packages without tests
+  are not compiled in that run, so an error in one of them shows in the next.
+
+`murmuration.run` and `murmuration.adapter.cognitect` end with these codes. When
+`cognitect` cannot make a plan, because `git` is missing for example, it runs
+everything instead. kaocha names a missing dependency too and keeps its own exit
+code, 1.
 
 ## How it decides
 

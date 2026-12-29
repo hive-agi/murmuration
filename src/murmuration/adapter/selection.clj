@@ -9,6 +9,7 @@
   runs and what may be recorded."
   (:require [clojure.string :as str]
             [murmuration.adapter.baseline :as baseline]
+            [murmuration.outcome :as outcome]
             [murmuration.run :as run])
   (:import (java.io File)
            (java.util StringTokenizer)))
@@ -160,7 +161,9 @@
             (decide (assoc base-decide
                            :recorded recorded :baseline nil :state state))))
         (catch Throwable t
-          (decide (assoc base-decide :failure (one-line t))))))))
+          (decide (assoc base-decide :failure (if-let [cause (outcome/cause-in t)]
+                                                (outcome/reason cause)
+                                                (one-line t)))))))))
 
 (defn record!
   "Record the decision's state as the last green state of the project in
