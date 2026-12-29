@@ -31,8 +31,10 @@
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [murmuration.dialect :as dialect]
             [murmuration.edges :as edges]
             [murmuration.subject :as subject]
+            [murmuration.adapter.branches :as branches]
             [murmuration.adapter.malli :as malli])
   (:import (java.nio.file Files)
            (java.nio.file.attribute FileAttribute)
@@ -57,6 +59,12 @@
   "Functions that read files: the files they read are not known."
   '#{clojure.core/slurp clojure.core/file-seq clojure.java.io/file
      clojure.java.io/reader clojure.java.io/resource clojure.java.io/input-stream})
+
+(def default-dialect
+  "What the analysis needs of a dialect, for a project that Clojure itself
+  tests: a .cljc file is read for both platforms."
+  {:syntax {".clj" [#{:clj}] ".cljc" [#{:clj} #{:cljs}] ".cljs" [#{:cljs}]}
+   :names {}})
 
 (defn- core? [ns-name] (contains? '#{clojure.core cljs.core} ns-name))
 
@@ -277,10 +285,10 @@
       (edges/edge v t :names-at-run-time))))
 
 (defn- usage-edges
-  [owner definition-ids ids-by-name modules symbols-by-file u]
+  [uncertain? owner definition-ids ids-by-name modules symbols-by-file u]
   (let [v (owner u)
         target (definition-id (:to u) (:name u))
-        qualified (symbol (str (:to u)) (str (:name u)))]
+        qualified (if (:to u) (str (:to u) "/" (:name u)) (str (:name u)))]
     (cond
       (contains? definition-ids target)
       (if (:defmethod u)
@@ -297,7 +305,7 @@
       (= :clj-kondo/unknown-namespace (:to u))
       (for [t (ids-by-name (str (:name u)))] (edges/edge v t :uses))
 
-      (contains? file-vars qualified)
+      (uncertain? qualified)
       [(edges/unresolved-edge v)]
 
       (and (core? (:to u)) (contains? lookup-vars (:name u)))
@@ -353,6 +361,16 @@
           (contains? definition-ids t) [(edges/edge (owner c) t :uses)]
           (contains? modules (symbol ns-name))
           [(edges/edge (owner c) (module-id ns-name) :uses)])))))
+
+(defn- host-edges
+  "A class or a module of the host that is one of the uncertain names, used
+  outside the ns form. clj-kondo reports the module os as the class \".os\", and
+  [pathlib :as pl] as \"pathlib.pl\": the name is any leading part of that."
+  [uncertain? owner ns-forms c]
+  (when (and (some uncertain? (rest (reductions #(if (= "" %1) %2 (str %1 "." %2)) ""
+                                                (enumeration-seq (StringTokenizer. (str (:class c)) ".")))))
+             (not-any? #(and (= (:filename %) (:filename c)) (within? % (start c))) ns-forms))
+    [(edges/unresolved-edge (owner c))]))
 
 (defn- interface-text [d]
   (pr-str [(sort (:fixed-arities d)) (:varargs-min-arity d) (boolean (:macro d))]))
@@ -439,8 +457,9 @@
       :body (pr-str (vec (distinct (map #(cut (lines (:filename %)) (texts (:filename %)) %)
                                         ds))))})))
 
-(defn- test-subject [ns-name]
-  (subject/make {:id (test-id ns-name) :kind :test :lang lang :module (str ns-name)}))
+(defn- test-subject [file-of ns-name]
+  (subject/make {:id (test-id ns-name) :kind :test :lang lang :module (str ns-name)
+                 :file (file-of ns-name)}))
 
 (defn ->graph
   "The neutral graph of an analysis.
@@ -452,10 +471,13 @@
                  lookup, so its owner is moved by every change
     :path?       predicate on a string: is it a path of the project? A string
                  that names one is an uncertain lookup
+    :names       optional, the :names of a murmuration.dialect: its :uncertain
+                 names are uncertain lookups beside `file-vars`
   A source file that gives no namespace is unresolved too."
-  [{:keys [analysis texts test-file? unresolved findings source-tool path?]
+  [{:keys [analysis texts test-file? unresolved findings source-tool path? names]
     :or {path? (constantly false)}}]
-  (let [definitions (filter #(contains? texts (:filename %)) (:var-definitions analysis))
+  (let [uncertain? (dialect/uncertain? (update names :uncertain (fnil into #{}) file-vars))
+        definitions (filter #(contains? texts (:filename %)) (:var-definitions analysis))
         namespaces (:namespace-definitions analysis)
         modules (set (map :name namespaces))
         ns-by-file (update-vals (group-by :filename namespaces)
@@ -471,7 +493,9 @@
         owner (owner-fn definitions)
         lines (update-vals texts offsets)
         silent (remove (set (map :filename namespaces)) (keys texts))
-        tests (distinct (map :name (filter (comp test-file? :filename) namespaces)))
+        test-spaces (filter (comp test-file? :filename) namespaces)
+        tests (distinct (map :name test-spaces))
+        test-file (update-vals (group-by :name test-spaces) (comp :filename first))
         test-module? (set tests)
         ;; malli function schemas: interface text, not module text
         definition-set (set (for [d definitions]
@@ -498,7 +522,7 @@
                                                schema-spans-by-file %)
                              (group-by :name namespaces))
                         (map #(definition-subject lines texts % schema-by-id closure-of) by-id)
-                        (map test-subject tests))
+                        (map #(test-subject test-file %) tests))
       :tests (map test-id tests)
       :unresolved (sort (distinct (concat unresolved silent)))
       :source-tool source-tool
@@ -515,7 +539,7 @@
         (for [d definitions :when (test-module? (:ns d))]
           (edges/edge (test-id (:ns d)) (definition-id (:ns d) (:name d)) :uses))
         (sibling-edges definitions)
-        (mapcat #(usage-edges owner definition-ids ids-by-name modules symbols-by-file %)
+        (mapcat #(usage-edges uncertain? owner definition-ids ids-by-name modules symbols-by-file %)
                 (:var-usages analysis))
         (unresolved-findings-edges owner ns-by-file findings)
         (mapcat #(symbol-edges owner definition-ids modules %) (:symbols analysis))
@@ -531,7 +555,8 @@
                                    f))]
           (edges/unresolved-edge (owner (assoc place :from (first nses)))))
         (mapcat #(impl-edges owner definition-ids %) (:protocol-impls analysis))
-        (mapcat #(class-edges owner definition-ids modules %) (:java-class-usages analysis))))})))
+        (mapcat #(class-edges owner definition-ids modules %) (:java-class-usages analysis))
+        (mapcat #(host-edges uncertain? owner namespaces %) (:java-class-usages analysis))))})))
 
 ;; ---------------------------------------------------------------- boundary
 
@@ -550,11 +575,11 @@
 (defn- relative [root file]
   (str (.relativize (.toPath (io/file root)) (.toPath (io/file file)))))
 
-(defn- source-files [root paths]
+(defn- source-files [syntax root paths]
   (for [p (distinct paths)
         ^java.io.File f (file-seq (io/file root p))
         :when (and (.isFile f)
-                   (source-file? (.getName f))
+                   (dialect/source? syntax (.getName f))
                    (not (str/includes? (str f) "/.clj-kondo/")))]
     (.getCanonicalPath f)))
 
@@ -643,33 +668,79 @@
   (doseq [x (reverse (file-seq (io/file f)))]
     (io/delete-file x true)))
 
-(defn- copy-files
-  "The files to give clj-kondo: a file that holds a keyword that can hide an
-  unresolved name is copied, with its :clj-kondo/ignore and :clj-kondo/config
-  keywords made harmless, under `dir` in a numbered subdirectory per root
-  (0 is `root`, 1 is `outside`), keeping its relative path there; every other
-  file is linted where it is. Answers [lint-files copy->original]."
-  [dir root outside files texts]
-  (let [root-of (fn [f]
-                  (cond
-                    (str/starts-with? f (str root "/")) [0 root]
-                    (and outside (str/starts-with? f (str outside "/"))) [1 outside]
-                    :else [0 root]))
-        copy-of (fn [f]
-                  (let [[n r] (root-of f)]
-                    (io/file dir (str n) (relative r f))))
-        rows (for [f files
-                   :when (hides? (get texts f))
-                   :let [copy (copy-of f)]]
-               (do (io/make-parents copy)
-                   (spit copy (unhide (get texts f)))
-                   [(.getCanonicalPath copy) f]))]
-    [(map (fn [f]
-            (if (hides? (get texts f))
-              (.getCanonicalPath (copy-of f))
-              f))
-          files)
-     (into {} rows)]))
+(defn- readings
+  "What clj-kondo has to read for the file `f` with `text`: one map
+  {:path :text :undecided} for each reading. clj-kondo picks its language by the
+  extension, and reads one of its own as it is when the dialect reads it the
+  same way; for any other reader the branches are chosen here and the path gets
+  an extension that clj-kondo knows."
+  [syntax f text]
+  (let [ext (dialect/extension syntax f)
+        readers (get syntax ext)]
+    (if (= (set readers) (set (get (:syntax default-dialect) ext)))
+      [{:path f :text text
+        ;; Clojure itself has no feature but its own; the reader of a dialect may
+        :undecided (when-not (= syntax (:syntax default-dialect))
+                     (mapcat #(:undecided (branches/select text %)) readers))}]
+      (for [[i features] (map-indexed vector readers)
+            :let [host (if (or (= ".cljs" ext) (contains? features :cljs)) ".cljs" ".clj")
+                  read (branches/select text features)]]
+        (assoc read :path (if (and (= ext host) (= text (:text read)))
+                            f
+                            (str f "." i host)))))))
+
+(defn- lint-files
+  "The files to give clj-kondo, as {:lint path :file original :undecided}. A file
+  that clj-kondo cannot read as the dialect does, or that holds a keyword that
+  can hide an unresolved name, is copied, with its :clj-kondo/ignore and
+  :clj-kondo/config keywords made harmless, under `dir` in a numbered
+  subdirectory per root (0 is `root`, 1 is `outside`), keeping its relative path
+  there; every other file is linted where it is."
+  [syntax dir root outside files texts]
+  (vec (for [f files
+             {:keys [path text undecided]} (readings syntax f (get texts f))]
+         (if (and (= path f) (not (hides? text)))
+           {:lint f :file f :undecided undecided}
+           (let [[n r] (if (and outside (str/starts-with? f (str outside "/")))
+                         [1 outside]
+                         [0 root])
+                 copy (io/file dir (str n) (relative r path))]
+             (io/make-parents copy)
+             (spit copy (unhide text))
+             {:lint (.getCanonicalPath copy) :file f :undecided undecided})))))
+
+(defn- word-at
+  "The word of `text` that begins at a place."
+  [line-offsets ^String text place]
+  (let [from (offset line-offsets text (start place))]
+    (loop [i from]
+      (if (or (= i (count text))
+              (Character/isWhitespace (.charAt text i))
+              (str/includes? "()[]{}\",;" (str (.charAt text i))))
+        (subs text from i)
+        (recur (inc i))))))
+
+(defn- head-of
+  "The word right after the opening parenthesis when only one word and space
+  stand between it and a place: the head of the form whose first argument
+  begins there. nil when there is none."
+  [line-offsets ^String text place]
+  (let [from (offset line-offsets text (start place))
+        open (.lastIndexOf text "(" (int (max 0 (dec from))))
+        words (when (<= 0 open) (line-words (subs text (inc open) from)))
+        [head & more] (map second words)]
+    (when (and head
+               (every? #(or (str/blank? %) (= "," %)) more)
+               (not (str/blank? head)))
+      head)))
+
+(defn- unread?
+  "Does this finding say that clj-kondo could not read the file? Where imports
+  name modules of the host, a complaint about the form of one does not."
+  [{:keys [imports]} finding]
+  (and (= :syntax (:type finding))
+       (not (and (= :modules imports)
+                 (= "Expected: class symbol" (:message finding))))))
 
 (defn path-predicate
   "A predicate on a string: does the string name a path of the project? True
@@ -715,12 +786,16 @@
   hide a name it cannot resolve, by config, ns metadata, a call's config, a
   reader conditional or an inline ignore, and every name clj-kondo reports comes
   to the graph as a finding of its owner. Hashes and texts come from the
-  original files, and the copy is deleted afterwards, also on an exception."
-  [{:keys [root paths test-paths outside]}]
-  (let [root (.getCanonicalFile (io/file root))
+  original files, and the copy is deleted afterwards, also on an exception.
+
+  `dialect` is a murmuration.dialect, of which only :syntax and :names are read;
+  `default-dialect` when absent."
+  [{:keys [root paths test-paths outside dialect]}]
+  (let [{:keys [syntax names]} (or dialect default-dialect)
+        root (.getCanonicalFile (io/file root))
         outside (some-> outside io/file .getCanonicalFile)
-        files (concat (source-files root (concat paths test-paths))
-                      (when outside (source-files outside ["."])))
+        files (concat (source-files syntax root (concat paths test-paths))
+                      (when outside (source-files syntax outside ["."])))
         texts (into {} (map (juxt identity slurp)) files)
         rel (fn [f]
               (if (and outside (str/starts-with? f (str outside "/")))
@@ -728,9 +803,17 @@
                 (relative root f)))
         dir (.toFile (Files/createTempDirectory "murmuration-kondo" (make-array FileAttribute 0)))]
     (try
-      (let [[lint-files copies] (copy-files dir root outside files texts)
+      (let [given (lint-files syntax dir root outside files texts)
+            copies (into {} (map (juxt :lint :file)) given)
+            known? (dialect/known? names)
+            vouched? (fn [{:keys [filename type] :as finding}]
+                       (and (contains? unresolved-finding-types type)
+                            (when-let [text (get texts (get copies filename))]
+                              (let [at (offsets text)]
+                                (known? (word-at at text finding)
+                                        (head-of at text finding))))))
             {:keys [analysis findings]}
-            (kondo/run! {:lint lint-files
+            (kondo/run! {:lint (map :lint given)
                          :config-dir (str (io/file root ".clj-kondo"))
                          :cache false
                          :repro true
@@ -740,8 +823,14 @@
         (->graph {:analysis (update-vals analysis #(map rename %))
                   :texts (update-keys texts rel)
                   :test-file? (fn [f] (boolean (some #(str/starts-with? f (str % "/")) test-paths)))
-                  :unresolved (for [f findings :when (= :syntax (:type f))] (rel (orig (:filename f))))
-                  :findings (map rename findings)
+                  :unresolved (for [f findings :when (unread? names f)] (rel (orig (:filename f))))
+                  ;; a branch nobody can choose hides names like an unresolved one
+                  :findings (concat (map rename (remove vouched? findings))
+                                    (for [{:keys [file undecided]} given
+                                          [row col] undecided]
+                                      {:type :unresolved-symbol :filename (rel file)
+                                       :row row :col col}))
+                  :names names
                   :path? (path-predicate root paths test-paths)
                   :source-tool {:name "clj-kondo"}}))
       (finally

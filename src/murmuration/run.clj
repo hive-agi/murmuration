@@ -18,7 +18,9 @@
   is skipped because it passed there. Such a run is not remembered.
 
   Settings, all optional, in murmuration.edn:
-    :language the language adapter, :clojure when absent (:go for a go.mod)
+    :language the language adapter, told by `project-files` when absent; for a
+              dialect of Clojure see murmuration.adapter.dialect-project
+    :paths, :test-paths, :run-tests  of a dialect: win over what it says itself
     :aliases  aliases of the test run, [:test] by default
     :tags     Go build tags, none by default
     :go-flags flags for go test, none by default
@@ -43,30 +45,41 @@
 
 (def adapters
   "Language keyword -> a delay that requires the adapter's namespace and
-  yields the adapter, so a project loads only the adapter of its own language.
-  A new language is added here and nowhere else in this namespace."
+  yields the adapter, a murmuration.language, so a project loads only the
+  adapter of its own language. A new language is added here and nowhere else in
+  this namespace; a dialect of Clojure is not added here at all."
   {:clojure (delay @(requiring-resolve 'murmuration.adapter.clojure-project/adapter))
    :go (delay @(requiring-resolve 'murmuration.adapter.go-project/adapter))})
 
+(defn- dialect-adapter
+  "The adapter for a :language that names or is a dialect of Clojure, or nil."
+  [language]
+  ((requiring-resolve 'murmuration.adapter.dialect-project/adapter-of) language))
+
+(def project-files
+  "The file that tells the language of a project without a :language, the first
+  one that is there."
+  [["deps.edn" :clojure] ["go.mod" :go] ["bb.edn" :bb] ["cljrs.edn" :cljrs]
+   ["deps-clr.edn" :cljr]])
+
 (defn adapter-for
-  "The adapter for the project in `root`: :language from murmuration.edn,
-  else :clojure when the project has a deps.edn, else :go when it has a
-  go.mod and no deps.edn, else an exception with one clear line."
+  "The adapter for the project in `root`: :language from murmuration.edn, else
+  the one its `project-files` tell, else an exception with one clear line."
   [root]
   (let [language (or (:language (read-edn root "murmuration.edn"))
-                     (when (some-> (io/file root "deps.edn") .isFile) :clojure)
-                     (when (some-> (io/file root "go.mod") .isFile) :go))
-        make (get adapters language)]
-    (cond
-      (nil? language)
-      (throw (ex-info "murmuration: cannot tell the language of this project: neither :language in murmuration.edn, nor a deps.edn, nor a go.mod is present" {:root (str root)}))
-
-      (nil? make)
-      (throw (ex-info (str "murmuration: no adapter for language " language
-                           "; known: " (str/join ", " (sort (keys adapters))))
-                      {:language language :known (set (keys adapters))}))
-
-      :else (force make))))
+                     (some (fn [[file language]] (when (.isFile (io/file root file)) language))
+                           project-files))]
+    (or (when (nil? language)
+          (throw (ex-info (str "murmuration: cannot tell the language of this project: neither :language in murmuration.edn, "
+                               (str/join ", " (map #(str "nor a " (first %)) project-files)) " is present")
+                          {:root (str root)})))
+        (some-> (get adapters language) force)
+        (dialect-adapter language)
+        (let [known (into (set (keys adapters))
+                          (keys @(requiring-resolve 'murmuration.adapter.dialects/all)))]
+          (throw (ex-info (str "murmuration: no adapter for language " language
+                               "; known: " (str/join ", " (sort known)))
+                          {:language language :known known}))))))
 
 (defn settings
   "Where the source and the tests of the project in `root` are."
