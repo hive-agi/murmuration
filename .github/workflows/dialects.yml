@@ -87,9 +87,30 @@ jobs:
           distribution: temurin
           java-version: '25'
 
+      # Nine jobs that each download everything are too many requests for Maven
+      # Central. The first run of a dialect starts from the cache of the suite.
+      - name: Cache Maven and gitlibs
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.gitlibs
+          key: dialects-${{ matrix.dialect }}-${{ hashFiles('deps.edn') }}
+          restore-keys: |
+            dialects-${{ matrix.dialect }}-
+            deps-${{ runner.os }}-
+
       - uses: DeLaGuardo/setup-clojure@13.7.0
         with:
           cli: 1.12.7.1681
+
+      - name: Resolve the dependencies
+        run: |
+          for wait in 15 45 0; do
+            clojure -P -M:test && exit 0
+            sleep "$wait"
+          done
+          exit 1
 
       - name: Install the runtime
         run: |
