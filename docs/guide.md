@@ -148,8 +148,11 @@ M='{:deps {io.github.hive-agi/murmuration {:mvn/version "0.1.2"}}}'
 clojure -Sdeps "$M" -M -m murmuration.run
 ```
 
-This calls `go test` for each package that has a selected test, always with
-`-count=1`, so a cached result never stands for a run. The exit code is 1
+This calls `go test` for the packages that have a selected test, always with
+`-count=1`, so a cached result never stands for a run. As with `go test ./...`,
+tests of different packages run at the same time. When packages share something,
+such as one database, put `-p=1` in `:go-flags`. The output of a package is
+printed when the package ends. The exit code is 1
 
 - when a test fails, also when a `TestMain` hides that from `go test`,
 - when a selected test did not run, for example because another test of its
@@ -216,8 +219,10 @@ Settings are optional, in a `murmuration.edn` next to `go.mod`:
 
 - `:go-flags` go to `go test` as they are, after the package. Refused are
   `-tags` (use `:tags`), `-mod`, `-modfile` and `-compiler` (set them in
-  `GOFLAGS`), `-overlay`, and `-coverprofile`, which each package would
-  overwrite.
+  `GOFLAGS`), `-overlay`, and `-coverprofile`: `go test` may be called more than
+  once, and each call would overwrite the file. With a flag that `go test`
+  accepts for one package only, such as `-cpuprofile`, the packages run one
+  after the other.
 - `:aside` does not hide a file that a test reads by a literal path, that is
   embedded, or that the build reads.
 - A test file that reads a file by a literal path depends on that file. A

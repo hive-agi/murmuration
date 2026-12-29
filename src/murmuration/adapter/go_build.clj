@@ -41,7 +41,7 @@
      "modfile" both
      "compiler" both
      "overlay" "the analyzer reads the files themselves"
-     "coverprofile" "go test runs once for each package, and each package would overwrite the file"}))
+     "coverprofile" "go test may be called more than once, and each call would overwrite the file"}))
 
 (defn check-flags
   "`flags`, or an exception with one line when one of them cannot be used."
@@ -56,6 +56,17 @@
 (defn- on? [flags nm]
   (when-let [{:keys [words]} (last (filter #(= nm (:name %)) (parse flags)))]
     (not (re-find #"=(0|f|F|false|FALSE|False)$" (first words)))))
+
+(def ^:private one-package-flags
+  "Flags that go test refuses when it is given more than one package."
+  #{"blockprofile" "cpuprofile" "memprofile" "mutexprofile" "trace" "fuzz" "o"})
+
+(defn for-one-package?
+  "Do `flags` hold one that go test takes for a single package only?"
+  [flags]
+  (boolean (some (fn [{nm :name}]
+                   (one-package-flags (if (str/starts-with? nm "test.") (subs nm 5) nm)))
+                 (parse flags))))
 
 (defn without-cgo
   "The cause when go is sure to refuse a flag of :go-flags for want of cgo, or
