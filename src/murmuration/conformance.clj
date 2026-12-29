@@ -18,12 +18,14 @@
     :no-waste           and no other test
   With :run?, in the runtime itself, which has to be installed:
     :features           the runtime takes the branches that the dialect claims
-                        for the first reader of an extension
+                        for the first reader of an extension, and those of no
+                        other platform
     :green              tests that pass are a green run
     :red                a test that fails is not
     :unloadable         and neither is a run with a namespace that does not load"
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
+            [murmuration.adapter.branches :as branches]
             [murmuration.adapter.dialect-project :as dialect-project]
             [murmuration.adapter.git :as git]
             [murmuration.dialect :as dialect]
@@ -60,7 +62,12 @@
            {:name "label" :source "(defn label [x] x)" :check "(= 1 (s/label 1))"}
            {:name "tax" :source "(defn rate [] 5)" :check "(= 5 (s/rate))"}]
           (when (seq features)
-            [{:name "odd" :source "(defn odd [] #?(:murmuration/unknown 1 :default 1))" :check "(= 1 (s/odd))"}])
+            [{:name "odd" :source "(defn odd [] #?(:murmuration/unknown 1 :default 1))" :check "(= 1 (s/odd))"}
+             ;; a feature the dialect does not claim but its reader has would hide a branch
+             {:name "branch-of-others" :needs "tax"
+              :source (str "(defn rate [] #?(" (str/join " " (mapcat #(vector % 0) (sort (remove taken branches/platforms))))
+                           " :default (n/rate)))")
+              :check "(= 5 (s/rate))"}])
           (map-indexed (fn [i feature]
                          {:name (str "branch" i) :needs "tax"
                           :source (str "(defn rate [] #?(" feature " (n/rate) :default 0))")

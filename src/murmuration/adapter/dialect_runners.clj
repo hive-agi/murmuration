@@ -28,28 +28,33 @@
 
 (defn- test-program
   "Clojure text that requires the namespaces, runs them with clojure.test and
-  prints `mark` and the number of failures and errors. A namespace that does not
-  load, or a test that ends the process, leaves no mark."
-  [mark names]
+  prints `mark` and the number of failures and errors, then calls `exit`, the
+  name of the host's way to end the process, when there is one. A namespace that
+  does not load, or a test that ends the process, leaves no mark."
+  [mark names exit]
   (let [quoted (str/join " " (map #(str "'" %) names))]
     (str "(require 'clojure.test " quoted ")"
          " (let [r (clojure.test/run-tests " quoted ")"
          " bad (+ (:fail r) (:error r))]"
-         " (println) (println \"" mark "\" bad) (flush)"
-         " (System/exit (if (zero? bad) 0 1)))")))
+         " (println) (println \"" mark "\" bad)"
+         (when exit (str " (flush) (" exit " (if (zero? bad) 0 1))"))
+         ")")))
 
 (defn clojure-test
   "A runner for a runtime that has clojure.test and evaluates a text. `argv` is
   a function of the colon-separated directories, the settings and the text to
-  the words of the command."
-  [argv]
-  (fn [{:keys [root settings names]}]
-    (let [mark (program/mark)
-          {:keys [exit marked]}
-          (program/verdict {:root root :mark mark
-                         :argv (argv (str/join ":" (directories root settings)) settings
-                                     (test-program mark names))})]
-      (all-or-none names (and (zero? exit) (= ["0"] marked))))))
+  the words of the command; `exit` names the function that ends the process,
+  System/exit unless the host has another one or, with nil, none. The mark
+  decides, so the exit code need not know about failures."
+  ([argv] (clojure-test argv "System/exit"))
+  ([argv exit]
+   (fn [{:keys [root settings names]}]
+     (let [mark (program/mark)
+           {:keys [exit marked]}
+           (program/verdict {:root root :mark mark
+                             :argv (argv (str/join ":" (directories root settings)) settings
+                                         (test-program mark names exit))})]
+       (all-or-none names (and (zero? exit) (= ["0"] marked)))))))
 
 (def babashka
   "In the project's directory, so its bb.edn applies."
@@ -64,6 +69,49 @@
      (concat ["cljw"]
              (when (seq aliases) [(str "-A" (str/join aliases))])
              ["-cp" path "-e" text]))))
+
+(def clojure-clr
+  "`cljr` takes the directories from the project's deps-clr.edn or deps.edn."
+  (clojure-test
+   (fn [_path {:keys [aliases]} text]
+     (concat ["cljr"]
+             (when (seq aliases) [(str "-A" (str/join aliases))])
+             ["-e" text]))
+   "System.Environment/Exit"))
+
+(defn clojure-native
+  "A runner that starts `program`, jank or cljn. It evaluates files only, and
+  its exit code is 0 also when a test fails. A project with a project.clj has its
+  dependencies there, so Leiningen runs its tests."
+  [program]
+  (fn [{:keys [root names] :as seam}]
+    (if (.isFile (io/file root "project.clj"))
+      (all-or-none names (zero? (:exit (program/verdict {:root root :argv (concat ["lein" "test"] names)}))))
+      (with-temp-dir
+        (fn [dir]
+          (let [file (str (io/file dir "run.jank"))
+                run (clojure-test (fn [path _settings text]
+                                    (spit file text)
+                                    [program "--module-path" path "run" file])
+                                  nil)]
+            (run seam)))))))
+
+;; ---------------------------------------------------------------- ClojureDart
+
+(defn clojure-dart
+  "`cljd.build test` compiles the namespaces and hands them to `dart test`,
+  which would also run what earlier runs compiled: the paths name those of now.
+  The alias :cljd is the one that ClojureDart's own documents use."
+  [{:keys [root settings names]}]
+  (all-or-none
+   names
+   (zero? (:exit (program/verdict
+                  {:root root
+                   :argv (concat ["clojure" (str "-M" (str/join (concat (remove #{:cljd} (:aliases settings)) [:cljd])))
+                                  "test"]
+                                 names
+                                 ["--"]
+                                 (map #(str "test/cljd-out/" (str/replace % "." "/") "_test.dart") names))})))))
 
 ;; ---------------------------------------------------------------- Basilisp
 

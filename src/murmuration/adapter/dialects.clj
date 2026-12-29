@@ -131,9 +131,9 @@
    :run-tests runners/basilisp})
 
 (def clojurust
-  "The feature of its reader is :rust, and there is no :cljrs."
+  "Its documents name the feature :rust. Its reader takes :cljrs as well."
   {:id :cljrs
-   :syntax {".cljrs" [#{:rust}] ".cljc" [#{:rust}]}
+   :syntax {".cljrs" [#{:rust :cljrs}] ".cljc" [#{:rust :cljrs}]}
    :layout clojurust-layout
    :run-tests runners/clojurust})
 
@@ -157,19 +157,28 @@
    :layout clojure-elisp-layout
    :run-tests runners/clojure-elisp})
 
+(def jank
+  "The program that is there today. It knows its old name only."
+  {:id :jank
+   :syntax {".jank" [#{:jank}] ".cljc" [#{:jank}]}
+   :layout usual
+   :run-tests (runners/clojure-native "jank")})
+
 (def clojure-native
-  "ClojureNative, which was called jank: the names of both are read. Nothing
-  says yet whether one reader has both features, so a file is read for each."
+  "The new name of jank. The old extension and the old feature stay for a while,
+  and nothing says yet whether one reader has both, so a file is read for each."
   {:id :cljn
    :syntax {".cljn" [#{:cljn} #{:jank}] ".jank" [#{:cljn} #{:jank}] ".cljc" [#{:cljn} #{:jank}]}
-   :layout usual})
+   :layout usual
+   :run-tests (runners/clojure-native "cljn")})
 
 (def clojure-clr
   {:id :cljr
    :syntax {".cljr" [#{:cljr}] ".cljc" [#{:cljr}] ".clj" [#{:cljr}]}
    :names {:uncertain '#{System.IO System.Diagnostics.Process System.Reflection
                          clojure.clr.io clojure.clr.shell}}
-   :layout (deps-layout "deps-clr.edn" "deps.edn")})
+   :layout (deps-layout "deps-clr.edn" "deps.edn")
+   :run-tests runners/clojure-clr})
 
 (def clojure-dart
   "Its macros run on the JVM, with features of their own."
@@ -177,12 +186,14 @@
    :syntax {".cljd" [#{:cljd} #{:cljd :clj :cljd/clj-host}]
             ".cljc" [#{:cljd} #{:cljd :clj :cljd/clj-host}]}
    :names {:uncertain '#{"dart:io" "dart:isolate" "dart:mirrors"}}
-   :layout (deps-layout "deps.edn")
-   :unchanged? deps-unchanged?})
+   :layout (fn [root edn]
+             ;; the compiled tests stand below the test directory
+             (assoc ((deps-layout "deps.edn") root edn) :caches ["cljd-out"]))
+   :unchanged? deps-unchanged?
+   :run-tests runners/clojure-dart})
 
 (def all
   "The :language of a murmuration.edn -> the dialect."
-  (assoc (into {} (map (juxt :id identity))
-               [babashka clojure-wasm clojurescript basilisp clojurust clojure-elisp
-                clojure-native clojure-clr clojure-dart])
-         :jank clojure-native))
+  (into {} (map (juxt :id identity))
+        [babashka clojure-wasm clojurescript basilisp clojurust clojure-elisp
+         jank clojure-native clojure-clr clojure-dart]))

@@ -29,15 +29,58 @@
   (doseq [[id dialect] dialects/all]
     (is (= [] (conformance/violations dialect)) id)))
 
-(defn- installed?
-  "Are all these programs on the PATH? Says which one is not."
-  [id programs]
+(defn- ert-text [{:keys [ns subject check]}]
+  (str "(ns " ns "\n  (:require [ert] [" subject " :as s]))\n\n"
+       "(ert-deftest " (str/replace ns "." "-") "-holds nil (should " check "))\n"))
+
+(def ^:private own-main
+  "The alias of the tests has a main of its own, as in most projects: it must
+  not come in the way."
+  "{:paths [\"src\"] :aliases {:test {:extra-paths [\"test\"] :main-opts [\"-m\" \"no.such-runner\"]}}}")
+
+(def ^:private runtimes
+  "What the runtime of each dialect needs here: :programs on the PATH, an :env
+  variable, and :opts for the small project of murmuration.conformance."
+  {:bb {:programs ["bb"]}
+   :cljs {:programs ["node"]}
+   :cljw {:programs ["cljw"] :opts {:files {"deps.edn" own-main}}}
+   :lpy {:programs ["basilisp"]}
+   :cljrs {:programs ["cljrs"]}
+   :jank {:programs ["jank"]}
+   :cljn {:programs ["cljn"]}
+   :cljr {:programs ["cljr"] :opts {:files {"deps-clr.edn" own-main}}}
+   ;; CLEL_LOAD_PATH is the directory of the Emacs Lisp that clel's output needs
+   :cljel {:programs ["clel" "emacs"] :env "CLEL_LOAD_PATH"
+           :opts {:test-text ert-text :settings {:load-path (into [] (keep identity) [(System/getenv "CLEL_LOAD_PATH")])}}}
+   ;; it compiles its own core for each run, which takes minutes
+   :cljd {:programs ["dart" "clojure"] :slow? true
+          :opts {:files {"deps.edn" (pr-str '{:paths ["src"]
+                                              :deps {tensegritics/clojuredart
+                                                     {:git/url "https://github.com/tensegritics/ClojureDart.git"
+                                                      :git/tag "0.9.20261002"
+                                                      :git/sha "247b3c2c5f2af8378e49a8f1271fb4e45e4a6982"}}
+                                              :aliases {:cljd {:main-opts ["-m" "cljd.build"]}
+                                                        :test {:extra-paths ["test"]}}
+                                              :cljd/opts {:kind :dart}})
+                         "pubspec.yaml" (str "name: shop\nenvironment:\n  sdk: ^3.0.0\n"
+                                             "dependencies:\n  path: ^1.9.0\ndev_dependencies:\n  test: ^1.25.6\n")}}}})
+
+(def ^:private asked
+  "The dialects of MURMURATION_DIALECTS, such as \"bb,cljr\": they are tried, and
+  one that cannot be is an error. Without it, those that are installed."
+  (some->> (System/getenv "MURMURATION_DIALECTS")
+           (#(StringTokenizer. % ", "))
+           enumeration-seq
+           (into #{} (map keyword))))
+
+(defn- missing
+  "What this machine lacks for a runtime, or nil."
+  [{:keys [programs env]}]
   (let [on-path? (fn [program]
                    (some #(.canExecute (io/file % program))
                          (enumeration-seq (StringTokenizer. (System/getenv "PATH") File/pathSeparator))))]
-    (if-let [missing (first (remove on-path? programs))]
-      (println (str "dialect-test: no " missing " here, the runtime of " id " is not tried"))
-      true)))
+    (or (first (remove on-path? programs))
+        (when (and env (nil? (System/getenv env))) env))))
 
 (defn- quietly
   "The value of `f`, which prints nothing unless that value is not []."
@@ -48,23 +91,18 @@
     found))
 
 (deftest the-runtimes-keep-the-laws-of-a-run
-  (doseq [[id programs] {:bb ["bb"] :cljw ["cljw"] :cljs ["node"] :lpy ["basilisp"] :cljrs ["cljrs"]}
-          :when (installed? id programs)]
-    (is (= [] (quietly #(conformance/violations (dialects/all id) {:run? true}))) id)))
+  (is (= (set (keys dialects/all)) (set (keys runtimes))) "no dialect is left out")
+  (doseq [[id {:keys [opts slow?] :as runtime}] runtimes
+          :let [lacks (missing runtime)
+                skipped #(println (str "dialect-test: " % ", the runtime of " id " is not tried"))]]
+    (cond
+      (and asked (not (asked id))) nil
+      (and lacks (nil? asked)) (skipped (str "no " lacks " here"))
+      (and slow? (nil? asked)) (skipped "slow unless MURMURATION_DIALECTS names it")
+      :else (is (= [] (quietly #(conformance/violations (dialects/all id) (assoc opts :run? true)))) id))))
 
-(defn- ert-text [{:keys [ns subject check]}]
-  (str "(ns " ns "\n  (:require [ert] [" subject " :as s]))\n\n"
-       "(ert-deftest " (str/replace ns "." "-") "-holds nil (should " check "))\n"))
-
-(deftest clojure-elisp-keeps-the-laws-of-a-run
-  (testing "its tests are written with ERT"
-    (is (= [] (conformance/violations dialects/clojure-elisp {:test-text ert-text}))))
-  (when (installed? :cljel ["clel" "emacs"])
-    (if-let [path (System/getenv "CLEL_LOAD_PATH")]
-      (is (= [] (quietly #(conformance/violations dialects/clojure-elisp
-                                                  {:run? true :test-text ert-text
-                                                   :settings {:load-path [path]}}))))
-      (println "dialect-test: CLEL_LOAD_PATH does not name the directory of the Emacs Lisp that clel needs, the runtime of :cljel is not tried"))))
+(deftest the-tests-of-clojure-elisp-are-written-with-ert
+  (is (= [] (conformance/violations dialects/clojure-elisp {:test-text ert-text}))))
 
 ;; ---------------------------------------------------------------- the laws find something
 
@@ -158,8 +196,10 @@
       dialects/basilisp ".lpy" "(:require [basilisp.io :as bio])" "(def x (bio/reader \"a\"))"
       dialects/basilisp ".cljc" "" "(def x #?(:lpy311+ 1 :lpy 2))"
       dialects/clojurust ".cljrs" "" "(def x (slurp \"a\"))"
+      dialects/clojurust ".cljc" "" "(def x #?(:cljrs (slurp \"a\") :default 2))"
       dialects/clojure-elisp ".cljel" "" "(def x (insert-file-contents \"a\"))"
-      dialects/clojure-native ".jank" "" "(def x (cpp/fopen \"a\"))"
+      dialects/jank ".jank" "" "(def x (cpp/fopen \"a\"))"
+      dialects/clojure-native ".cljn" "" "(def x (cpp/fopen \"a\"))"
       dialects/clojure-clr ".cljr" "" "(def x (System.IO.File/ReadAllText \"a\"))"
       dialects/clojure-dart ".cljd" "(:require [\"dart:io\" :as io])" "(def x (io/File. \"a\"))"))
   (testing "and what does none of this does not"
@@ -276,16 +316,11 @@
       ["false"] 1)))
 
 (deftest a-dialect-that-has-no-run-yet
-  (let [root (project! {"murmuration.edn" "{:language :jank}"
-                        "src/a/core.jank" "(ns a.core)\n(defn f [x] (inc x))\n"
-                        "test/a/core_test.jank" "(ns a.core-test (:require [a.core :as c]))\n(def x (c/f 1))\n"})]
-    (spit (io/file root "src/a/core.jank") "(ns a.core)\n(defn f [x] (+ 1 x))\n")
+  (let [root (mine-project (dissoc mine :run-tests) {})]
+    (spit (io/file root "src/a/core.mine") "(ns a.core)\n(defn f [x] (+ 1 x))\n")
     (testing "has a plan"
-      (is (= [0 ["1 changed file, 1 test namespace to run, 0 skipped" "  a.core-test <- x <- a.core/f"]]
+      (is (= [0 ["1 changed file, 1 test namespace to run, 1 skipped" "  a.core-test <- x <- a.core/f"]]
              (execute root {:plan? true}))))
     (testing "and says how to run it"
       (is (str/includes? (str (line-of #(execute root {})))
-                         "the tests of :cljn are not run from here yet: say how with :run-tests in murmuration.edn")))
-    (testing "with a command it runs"
-      (spit (io/file root "murmuration.edn") "{:language :jank :run-tests [\"true\"]}")
-      (is (= 0 (first (execute root {})))))))
+                         "the tests of :mine are not run from here yet: say how with :run-tests in murmuration.edn")))))

@@ -9,8 +9,9 @@
                 platform the file is read for, such as
                 {\".bb\" [#{:bb :clj}] \".cljc\" [#{:bb :clj}]}. The first one is
                 the platform the tests run on; a second one may be that of the
-                macros. A file that has no conditionals has the empty set. Read
-                by the analysis.
+                macros. Name every platform the reader answers to: one that is
+                left out is taken for a branch it skips. A file that has no
+                conditionals has the empty set. Read by the analysis.
     :names      optional. Read by the analysis.
                   :uncertain  vars (a.b/c), namespaces and host modules that
                               read files, start programs or evaluate code: what
