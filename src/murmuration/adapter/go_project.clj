@@ -78,8 +78,8 @@
 (defn parse-json
   "The analyzer's JSON text as the map ->graph takes: the keys of the graph,
   its subjects and its edges become keywords, while the keys of :bounds
-  (package import paths) stay strings. A text that is not a JSON object
-  answers nil."
+  (package import paths) and of :uncertain (subject ids) stay strings. A text
+  that is not a JSON object answers nil."
   [text]
   (let [data (json/parse-string text false)]
     (when (map? data)
@@ -132,6 +132,7 @@
             :edges (mapv edge-of (:edges data))
             :tests test-ids
             :unresolved (vec (or (:unresolved data) []))
+            :uncertain (:uncertain data)
             :bounds (:bounds data)
             :source-tool {:name "murmuration-go"}})]
     (when-not (edges/valid-graph? g)

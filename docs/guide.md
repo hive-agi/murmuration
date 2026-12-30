@@ -198,7 +198,8 @@ while read -r package tests; do
 done
 ```
 
-When everything has to run, the plan lists every test and `all?` says why.
+When everything has to run, the plan lists every test, `all?` says why and
+`because` names the files or settings that did it.
 
 | Option | |
 |---|---|
@@ -225,10 +226,11 @@ Settings are optional, in a `murmuration.edn` next to `go.mod`:
   after the other.
 - `:aside` does not hide a file that a test reads by a literal path, that is
   embedded, or that the build reads.
-- A test file that reads a file by a literal path depends on that file. A
-  computed path, a file read by code outside the test files, a started program
-  or a changed working directory makes the test run on every change of a file
-  that git does not ignore.
+- A test file that reads a file depends on that file when the source says which
+  one it is, [see below](#which-files-a-go-test-reads). A computed path, a file
+  read by code outside the test files, a started program or a changed working
+  directory makes the test run on every change of a file that git does not
+  ignore. The plan [says which it was](#why-a-test-runs-on-every-change).
 - A change in `go.mod`, `go.sum`, `vendor`, a nested module or an assembly or C
   file runs everything.
 - Not seen: environment variables, databases and other services, and a file that
@@ -241,6 +243,62 @@ Settings are optional, in a `murmuration.edn` next to `go.mod`:
   compiled and not run, as `go test` does.
 - The output of a package is printed when its tests are done, not while they
   run.
+
+### Which files a Go test reads
+
+From 0.1.3 on. Before that only a path written as one literal counted.
+
+The analyzer follows a path through the source. All of these name their files:
+
+```go
+const cases = "../../docs/cases"
+
+func load(t *testing.T, name string) []byte {
+	b, err := os.ReadFile(filepath.Join(cases, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestOne(t *testing.T) { load(t, "one.json") } // depends on one.json only
+```
+
+- **Constants and variables.** A constant, `+`, `filepath.Join`, `Dir`, `Base`,
+  `Clean` and `Abs`, and a local variable with every value it is given. A
+  variable of a package is not followed.
+- **Lists.** An element of a list or a map, also in a table of cases, is any of
+  the elements that the source writes, as long as the list is not changed or
+  handed on.
+- **Helpers.** A function is followed to each of its callers, and to what it
+  returns. A method, a closure's own parameter, a named result, a function that
+  calls itself and one that is used as a value are not.
+- **Directories.** `os.ReadDir`, `filepath.WalkDir`, `filepath.Glob` and the like
+  depend on every file below the directory. One that reads the whole module runs
+  on every change.
+- **Temporary directories.** What lies in `t.TempDir()` or
+  `os.MkdirTemp("", ...)` is no file of the module, whatever its name. After
+  `os.Symlink`, or with a path from `filepath.Rel`, that is not certain.
+- **Environment variables.** The value is never used, also when it is set: the
+  tests may run with another one. A path that can come from `os.Getenv` makes the
+  test run on every change.
+
+### Why a test runs on every change
+
+From 0.1.3 on, the plan ends with the reason and the place in the source, and the
+tests behind it:
+
+```
+runs on every change:
+  os.ReadFile of a computed path, report/report_test.go:43
+    1 test: shop-go/report.TestReceiptComputed
+```
+
+One helper can hold many tests, so the causes with the most tests come first.
+With `--format json` they are in `always`, a list of `cause` and `tests`. When a
+test has several causes in different places, the plan names the nearest, and the
+next one after you change that. A cause that ends with "(before the change)" is
+gone from the working tree and counts for this plan only.
 
 ## Other dialects of Clojure
 

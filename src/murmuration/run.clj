@@ -33,6 +33,7 @@
             [clojure.string :as str]
             [murmuration.adapter.git :as git]
             [murmuration.adapter.last-run :as last-run]
+            [murmuration.causes :as causes]
             [murmuration.edges :as edges]
             [murmuration.graph :as graph]
             [murmuration.outcome :as outcome])
@@ -160,7 +161,8 @@
   is selected again: its entry has a :note that says so, and no :why.
   Returns {:run [{:ns symbol :why [ids] :package p :test t}] :skip [symbols]
   :all? reason-or-nil :because [paths] :changed [paths] :moved? :single-tests?
-  :language :tags :key :since :files :ignored}. :files are those of the graph of
+  :always [{:cause text :tests [names]}] :language :tags :key :since :files
+  :ignored}. :always is murmuration.causes/always. :files are those of the graph of
   now, relative to root. :ignored is what the next plan needs to
   see that an ignored file is gone, which no revision shows. :moved? is false
   when nothing differs from `since`, also not a file that git ignores and the
@@ -236,15 +238,17 @@
                        (when (and s (:test-parts adapter)) ((:test-parts adapter) s)))
             explain (graph/explainer graphs change)
             unproven (set (:skipped (last-run/own adapter baseline)))
-            again? #(contains? unproven (str (name-of %)))]
-        {:run (vec (for [id (sort (concat (:selected value) (filter again? (:skipped value))))
-                         :let [s (get by-id id)
-                               [pkg tname] (parts-of s)]]
-                     (cond-> {:ns (name-of id) :why (explain id)}
-                       pkg (assoc :package pkg :test tname)
-                       (some-> (:only-compiled? adapter) (as-> only? (only? s))) (assoc :only-compiled? true)
-                       (contains? (set (:skipped value)) id)
-                       (assoc :note "skipped itself in the last green run"))))
+            again? #(contains? unproven (str (name-of %)))
+            run (vec (for [id (sort (concat (:selected value) (filter again? (:skipped value))))
+                           :let [s (get by-id id)
+                                 [pkg tname] (parts-of s)]]
+                       (cond-> {:ns (name-of id) :why (explain id)}
+                         pkg (assoc :package pkg :test tname)
+                         (some-> (:only-compiled? adapter) (as-> only? (only? s))) (assoc :only-compiled? true)
+                         (contains? (set (:skipped value)) id)
+                         (assoc :note "skipped itself in the last green run"))))]
+        {:run run
+         :always (causes/always graphs run)
          :skip (mapv name-of (sort (remove again? (:skipped value))))
          :all? (cond
                  baseline-reason baseline-reason
@@ -260,6 +264,7 @@
                                (:because state-diff) (when error ["baseline.edn"])
                                (take 5 lost)
                                (when (> (count lost) 5) [(str "and " (- (count lost) 5) " more")])
+                               (when (:affects-all? witness) (causes/moved-triggers graphs change))
                                (mapcat :unresolved graphs)))
          :ignored ignored-now
          :files in-graph?
@@ -315,11 +320,12 @@
   "The lines that `explain` prints for a plan: what changed and how many test
   namespaces (or tests, when the run entries carry :test) run or are skipped,
   the reason when the whole domain runs, and one line for each test namespace
-  or test with a shortest path from it to what moved.
+  or test with a shortest path from it to what moved. Last come the causes of
+  the tests that every change selects.
   Names print short in the lines; the ids in the plan keep their language.
   A plan whose steps hold one language drops its prefix everywhere; a plan
   whose steps hold two or more keeps the prefix on every printed step."
-  [{:keys [run skip all? because changed single-tests?]}]
+  [{:keys [run skip all? because changed single-tests? always]}]
   (let [path-ids (vec (for [{:keys [why]} run
                             :when (not (or all? (nil? why)))
                             id (rest why)]
@@ -349,7 +355,10 @@
                                steps)))]]
         (str "  " ns-str
              (when note (str " (" note ")"))
-             (when (seq path) (str " <- " (str/join " <- " path)))))))))
+             (when (seq path) (str " <- " (str/join " <- " path)))))
+      (if tests?
+        (causes/lines always "test" "tests")
+        (causes/lines always "test namespace" "test namespaces"))))))
 
 (defn- explain [found]
   (doseq [line (lines found)] (println line)))
@@ -400,7 +409,8 @@
 (defn plan-data
   "The plan as one plain data value, the one `--plan --format edn|json`
   prints: the language, the tags, the since revision, the reason when
-  everything runs, the packages with their top-level test names and why each
+  everything runs and :because, what did it, the causes of the tests that every
+  change selects (:always), the packages with their top-level test names and why each
   was selected, the skipped count, and :say \"nothing changed\" when nothing
   did. The package and the test name come from the run entry when the adapter
   supplied them (:package, :test from the subject itself), else from the
@@ -418,6 +428,8 @@
      :tags (vec tags)
      :since since
      :all? all?
+     :because (if all? (vec (distinct (:because found))) [])
+     :always (vec (:always found))
      :key (vec (:key found))
      :packages (vec (for [[pkg items] pkgs]
                       {:package pkg
