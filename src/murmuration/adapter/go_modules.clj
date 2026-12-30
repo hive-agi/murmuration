@@ -116,16 +116,20 @@
 (defn own-package?
   "Does the import path `path` belong to the project: to the module in `root`,
   to one that the go.work file of `env` uses, or to one that a replace in either
-  file takes from a local directory? Then it is no dependency."
+  file takes from a local directory? Then it is no dependency. As in go the
+  longest module path decides, so a required module below the project's own path
+  stays a dependency."
   [root env path]
   (let [work (go-work-file root env)
         work-lines (lines-of work)
-        modules (concat [(module-of root)]
-                        (map first (replacements (lines-of (io/file root "go.mod"))))
-                        (map first (replacements work-lines))
-                        (map #(module-of (resolved (.getParentFile ^java.io.File work) %))
-                             (use-dirs work-lines)))]
-    (boolean (and path (some #(below? path %) (remove nil? modules))))))
+        dirs (cons root (map #(resolved (.getParentFile ^java.io.File work) %) (use-dirs work-lines)))
+        mods (map #(lines-of (io/file % "go.mod")) dirs)
+        own (concat (map module-of dirs)
+                    (map first (mapcat replacements (cons work-lines mods))))
+        required (map first (mapcat #(directives "require" %) mods))
+        longest (fn [modules]
+                  (transduce (comp (remove nil?) (filter #(below? path %)) (map count)) max 0 modules))]
+    (boolean (and path (pos? (longest own)) (>= (longest own) (longest required))))))
 
 (defn vendored?
   "Does the module in `root` keep its dependencies in vendor?"

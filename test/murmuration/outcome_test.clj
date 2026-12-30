@@ -106,6 +106,34 @@
     (testing "an error in the source wins over what is missing"
       (is (= [] (read-text "a.go:3:8: undefined: X\nb.go:3:8: no required module provides package a.b/c; to add it:"))))))
 
+(deftest a-module-that-does-not-compile-and-lacks-a-dependency
+  (let [root (shop/temp-dir "murmuration-both")
+        compile-text (fn [text]
+                       (let [err (java.io.StringWriter.)
+                             r (with-redefs [shell/sh (fn [& _] {:exit 1 :out "" :err text})]
+                                 (binding [*err* err] (go-build/compile-module {:root root :settings {}})))]
+                         [(:outcome r) (subs (str err) (count text))]))
+        lookup "cmd/main.go:3:8: module lookup disabled by GOPROXY=off\n"
+        no-cc "# runtime/cgo\ncgo: C compiler \"/nowhere/cc\" not found: exec: \"/nowhere/cc\": stat /nowhere/cc: no such file or directory\n"]
+    (shop/put-file! root "go.mod" "module m\n\nrequire example.invalid/x v1.0.0\n")
+    (shop/put-file! root "cmd/main.go" "package main\n\nimport \"example.invalid/x\"\n")
+    (doseq [[label broken] {"assembly" "# m/d\nd/d_amd64.s:2: unrecognized instruction \"NOSUCHOP\"\nasm: assembly of d/d_amd64.s failed\n"
+                            "C" "# m/d\nf.c: In function 'f':\nf.c:1:9: warning: unused variable 'x'\nf.c:1:22: error: 'undefined_name' undeclared (first use in this function)\n"
+                            "generated code" "# m/d\nd/grammar.y:12: cannot use \"s\" (untyped string constant) as int value in variable declaration\n"
+                            "Go" "# m/d\nd/d.go:3:13: cannot use \"s\" (untyped string constant) as int value in variable declaration\n"
+                            "no file for this system" "package m/use\n\timports m/a: build constraints exclude all Go files in /m/a\n"}
+            [missing text] {"the module of example.invalid/x" lookup, "the C compiler /nowhere/cc" no-cc}
+            order [str #(str %2 %1)]]
+      (testing (str label ", " missing)
+        (let [[ended said] (compile-text (str "go: downloading example.invalid/x v1.0.0\n" (order broken text)))]
+          (is (= :failed ended))
+          (is (str/starts-with? said "murmuration: the module does not compile"))
+          (is (str/includes? said missing) "both are said"))))
+    (testing "only what is missing"
+      (doseq [text [lookup no-cc (str no-cc lookup)
+                    (str "# m/c\nf.c: In function 'f':\nf.c:1:5: warning: unused variable 'x' [-Wunused-variable]\n" lookup)]]
+        (is (= :not-run (first (compile-text text))) text)))))
+
 (deftest a-package-of-the-project-is-no-dependency
   (let [top (shop/temp-dir "murmuration-own")
         root (io/file top "one")
@@ -129,6 +157,19 @@
       (is (= 1 (count (causes path))) path)
       (is (= 2 (count (proxy-off path))) path))
     (is (some? (go/outside-build? root {"GOWORK" "off"})) "a replace with an absolute path can be read")))
+
+(deftest the-longest-module-path-owns-a-package
+  (let [root (shop/temp-dir "murmuration-longest")
+        missing (fn [path] (mapv :missing (go-cause/causes root (str "a.go:3:8: no required module provides package " path "; to add it:"))))]
+    (doseq [[path text] {"go.mod" (str "module corp.example/one\n\nrequire (\n\tcorp.example/one/api v1.0.0\n\tcorp.example/one/local v1.0.0\n"
+                                       "\tother.example v1.0.0\n)\n\nreplace corp.example/one/local => ./local\n")
+                         "go.work" "go 1.24\n\nuse (\n\t.\n\t./two\n)\n"
+                         "two/go.mod" "module other.example/two\n\nrequire corp.example/one/deep/er v1.0.0\n"}]
+      (shop/put-file! root path text))
+    (doseq [path ["corp.example/one/api" "corp.example/one/api/v" "corp.example/one/deep/er/x" "other.example/three"]]
+      (is (= [(str "no module of go.mod has the package " path)] (missing path))))
+    (doseq [path ["corp.example/one/apis" "corp.example/one/old" "corp.example/one/local/old" "corp.example/one/deep" "other.example/two/old"]]
+      (is (= [] (missing path)) path))))
 
 (deftest a-package-that-vendor-lacks
   (let [root (shop/temp-dir "murmuration-vendor")

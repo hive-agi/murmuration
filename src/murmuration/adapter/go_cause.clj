@@ -81,6 +81,12 @@
   [root path]
   (go-modules/own-package? root {"GOWORK" (environment "GOWORK")} path))
 
+(defn- misspelt-standard?
+  "Is `path` no package that can be fetched: no dot in its first part, and no
+  module of go.mod that can hold it? Go itself has no such package either."
+  [root path]
+  (boolean (and path (re-find #"^[^./]+(?:/|$)" path) (not (go-modules/required? root path)))))
+
 (def ^:private fetch
   "run go mod download where the module can be reached (see GOPROXY), or keep it in vendor with go mod vendor")
 
@@ -149,9 +155,13 @@
    [#"^(?:[^\s\"]+@\S+: )?module lookup disabled by GOPROXY=off"
     (fn [root line]
       (let [path (import-at root line)]
-        (if (own-package? root path)
+        (if (or (own-package? root path) (misspelt-standard? root path))
           ::own
           (dependency (str "the module of " (or path "a package in go.mod")) fetch))))]
+   [#"^(?:([^\s\"]+)@v\S+: )?(?:invalid version: |reading (\S+)/go\.mod at revision \S+: )?git [^\"]*: exit status 128\b"
+    (fn [_ _ module of-file]
+      (dependency (str "the module " (or of-file module "of a package in go.mod"))
+                  "give git access to its repository (see GOPRIVATE for a private one), or keep it in vendor with go mod vendor"))]
    [#"^([^\s\"]+@v\S+): (?:Get \"|reading https?:)"
     (fn [_ _ module] (dependency (str "the module " module) fetch))]
    [#"^(?:[^\s\"]+@\S+: )?unrecognized import path \"([^\"]+)\": https fetch"
@@ -173,14 +183,43 @@
                 (cond-> cause (map? cause) (assoc :said line)))))
           (if placed? module-rules (concat go-rules module-rules)))))
 
+(defn- source-error?
+  "Is `line`, which names no missing thing, an error in the source by itself?"
+  [line]
+  (boolean (or (re-find position line)
+               (re-find #"(?:^|: )build constraints exclude all Go files in " line))))
+
+(defn- broken-block?
+  "Do the lines `found`, [line cause] from below one \"# <package>\" on, begin
+  with what a compiler, an assembler or a linker says of an error? What go says
+  of other packages may follow. A block of warnings only is no error."
+  [found]
+  (let [said (map first (take-while (comp nil? second)
+                                    (remove (fn [[line cause]] (and (nil? cause) (str/starts-with? line "go: "))) found)))]
+    (boolean (and (seq said)
+                  (not (and (some #(str/includes? % ": warning: ") said)
+                            (not-any? #(re-find #"(?i)\berror\b" %) said)))))))
+
+(defn findings
+  "What `text`, printed by the go command or the analyzer in `root`, says:
+  {:causes [cause] :broken? bool}, the missing things it names, and whether the
+  project itself does not compile."
+  [root text]
+  (let [found (for [line (map #(str/replace % analyzer-words "") (str/split-lines (str text)))
+                    :when (not (str/blank? line))]
+                [line (or (cause-of-line root line) (outcome/missing-program line))])
+        header? (fn [[line _]] (re-find #"^# \S+(?: \[\S+\])?$" line))
+        blocks (rest (reduce (fn [blocks entry]
+                               (if (header? entry) (conj blocks []) (conj (pop blocks) (conj (peek blocks) entry))))
+                             [[]] found))]
+    {:causes (vec (distinct (filter map? (map second found))))
+     :broken? (boolean (or (some (fn [[line cause]] (or (= ::own cause) (and (nil? cause) (source-error? line)))) found)
+                           (some broken-block? blocks)))}))
+
 (defn causes
   "The causes that `text`, what the go command or the analyzer printed in
   `root`, names; empty when it holds none, or when it also holds an error in the
   source: then the project does not compile, whatever else is missing."
   [root text]
-  (let [found (for [line (map #(str/replace % analyzer-words "") (str/split-lines (str text)))
-                    :when (not (str/blank? line))]
-                [line (or (cause-of-line root line) (outcome/missing-program line))])]
-    (if (some (fn [[line cause]] (or (= ::own cause) (and (nil? cause) (re-find position line)))) found)
-      []
-      (vec (distinct (keep second found))))))
+  (let [{:keys [causes broken?]} (findings root text)]
+    (if broken? [] causes)))

@@ -180,6 +180,35 @@
               r (go-run root off)]
           (not-run root r (str "the module could not be compiled, " missing) "go mod download" "GOPROXY=off")
           (is (str/includes? (:out r) "--- PASS: TestA"))))
+      (testing "and another package without tests does not compile: both are said, and the code is 1"
+        (doseq [[label files] {"assembly" {"d/d.go" "package d\n\nfunc G()\n" "d/d.s" "TEXT ·G(SB),4,$0\n\tNOSUCHOP\n\tRET\n"}
+                               "generated code" {"d/d.go" "package d\n\n//line grammar.y:12\nvar X int = \"s\"\n"}
+                               "no file for this system" {"a/a.go" "//go:build never\n\npackage a\n" "d/d.go" "package d\n\nimport _ \"m/a\"\n"}
+                               "a package of Go that does not exist" {"d/d.go" "package d\n\nimport _ \"strigns\"\n"}}]
+          (testing label
+            (let [root (module! analyzer (merge needs-x files
+                                                {"lib/lib_test.go" passes
+                                                 "cmd/main.go" "package main\n\nimport \"example.invalid/x\"\n\nfunc main() { x.F() }\n"}))
+                  r (go-run root off)]
+              (is (= 1 (:code r)) (:err r))
+              (is (str/includes? (:err r) "murmuration: the module does not compile"))
+              (is (str/includes? (:err r) (str missing "the module of example.invalid/x")))
+              (is (nil? (baseline/load root)))))))
+      (testing "a module below the path of the project's own one"
+        (let [below "corp.example/one/api"
+              root (module! analyzer {"go.mod" (str "module corp.example/one\n\ngo 1.24\n\nrequire " below " v1.0.0\n")
+                                      "go.sum" (str/replace (needs-x "go.sum") "example.invalid/x" below)
+                                      "lib/lib_test.go" (test-file "lib" [below] "func TestX(t *testing.T) { api.F() }")})]
+          (not-run root (go-run root off) (str missing "the module of " below) "go mod download" "GOPROXY=off")))
+      (testing "a module that git cannot fetch"
+        (let [module "github.com/no-such/x"
+              root (module! analyzer {"go.mod" (str "module m\n\ngo 1.24\n\nrequire " module " v1.0.0\n")
+                                      "go.sum" (str/replace (needs-x "go.sum") "example.invalid/x" module)
+                                      "lib/lib_test.go" (test-file "lib" [module] "func TestX(t *testing.T) { x.F() }")})]
+          (not-run root (go-run root {"GOPROXY" "direct" "GONOSUMDB" "*" "GIT_TERMINAL_PROMPT" "0" "GIT_CONFIG_COUNT" "1"
+                                      "GOMODCACHE" (str (shop/temp-dir "murmuration-go-modules"))
+                                      "GIT_CONFIG_KEY_0" "url.file:///nowhere/.insteadOf" "GIT_CONFIG_VALUE_0" "https://github.com/"})
+                   (str missing "the module " module) "access" "git ls-remote")))
       (testing "beside a test that passed"
         (let [root (module! analyzer (assoc needs-x "lib/lib_test.go" uses-x "ok/ok_test.go" (str/replace passes "package lib" "package ok")))]
           (not-run root (go-run root off)
