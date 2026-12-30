@@ -53,6 +53,18 @@
         (boolean (some #(str/starts-with? (.getClassName ^StackTraceElement %) (str class-name "$"))
                        (.getStackTrace ^Throwable (last (chain t))))))))
 
+(defn- wants?
+  "Does `t` say that the namespace `lib`, or a class that it defines, is not
+  there? Clojure says it in another way for :as, for :refer, and for a name such
+  as lib/f, which it then takes for a class."
+  [t lib]
+  (when t
+    (let [root (last (chain t))
+          message (str (ex-message root))]
+      (if (instance? ClassNotFoundException root)
+        (or (= message (str lib)) (str/starts-with? message (str (munge (str lib)) ".")))
+        (contains? #{(str "namespace '" lib "' not found") (str "No namespace: " lib)} message)))))
+
 (defn load-all
   "Require `names`, one after the other: [name error] of those that did not load,
   in that order. A namespace whose body failed is not loaded again, so what fails
@@ -65,9 +77,8 @@
       (let [thrown (try (require n)
                         (when-not (find-ns n) (ex-info (str "namespace '" n "' not found") {}))
                         (catch Throwable t t))
-            [_ gone] (when thrown
-                       (re-find #"^namespace '(\S+)' not found$" (str (ex-message (last (chain thrown))))))
-            error (get first-errors (some-> gone symbol) thrown)
+            error (or (some (fn [[lib error]] (when (wants? thrown lib) error)) first-errors)
+                      thrown)
             now (not-there)]
         (recur more now
                (into first-errors (for [lib now

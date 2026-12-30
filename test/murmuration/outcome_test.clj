@@ -292,6 +292,27 @@
       (is (str/includes? text "or correct the name in ns3/core.clj:2"))
       (is (= 3 (count (str/split-lines text)))))))
 
+(deftest a-shared-namespace-in-every-form-of-require
+  (doseq [[form requires uses] [["refer" " [%s :refer [f]]" "(deftest t (is (= 1 (f))))"]
+                                ["plain" " [%s]" "(deftest t (is (= 1 (%s/f))))"]
+                                ["da-sh" " [%s]" "(import '(%m Thing))"]]
+          [kind body ended-as said] [["lib" "(def driver (no.such.Driver.))" :not-run "the class no.such.Driver is not on the classpath\n"]
+                                     ["bad" "(def x undefined-name)" :failed "Unable to resolve symbol: undefined-name"]]]
+    (testing (str form " " kind)
+      (let [prefix (str "ns8" kind "." form)
+            core (str prefix ".core")
+            path (fn [n] (str (str/replace (munge n) "." "/") ".clj"))
+            fill (fn [s] (-> s (str/replace "%s" core) (str/replace "%m" (munge core))))
+            names (for [n ["a" "b" "c"]] (str prefix "." n "-test"))
+            root (namespaces! (into {(path core) (str "(ns " core ")\n" body "\n(defn f [] 1)\n(defrecord Thing [])\n")}
+                                    (for [n names] [(path n) (test-ns-text n (fill requires) (fill uses))])))
+            [ended text] (apply load-and-run root (map symbol names))]
+        (is (= ended-as ended) text)
+        (is (= 1 (times-in text said)) text)
+        (is (not (str/includes? text " more)")) "no namespace of the project is counted as missing")
+        (is (= (if (= :failed ended-as) 1 0) (times-in text "(2 more test namespaces with the same error)")) text)
+        (is (not (str/includes? text "No namespace")))))))
+
 (deftest what-did-not-load-is-said-before-the-tests-run
   (let [root (namespaces! {"ns4/red_test.clj" (test-ns-text "ns4.red-test" "" "(deftest t (is false))")
                            "ns4/lib_test.clj" (test-ns-text "ns4.lib-test" " [no.such-lib]")
