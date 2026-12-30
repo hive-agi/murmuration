@@ -25,7 +25,8 @@ var printers = map[string]bool{
 	"testing.Fatal": true, "testing.Fatalf": true, "testing.Skip": true, "testing.Skipf": true,
 }
 
-// writers take the path of what they make: nothing is read there.
+// writers take the path of what they make. In a directory of the run itself that
+// is no file of the module.
 var writers = map[string]bool{
 	"os.WriteFile": true, "os.Mkdir": true, "os.MkdirAll": true, "io/ioutil.WriteFile": true,
 }
@@ -75,8 +76,11 @@ func (v *values) harmless(at *place, e ast.Node, part []string, seen map[visit]b
 		}
 		return part[0] == element && (x.Value == nil || v.harmlessName(at, x.Value, part[1:], seen))
 	case *ast.IndexExpr:
-		if x.Index == e || whole {
-			return true // what is looked up, or one character
+		if x.Index == e {
+			return !v.isGiven(at, x) // what is looked up; a map keeps a new key
+		}
+		if whole {
+			return true // one character
 		}
 		return part[0] != element || v.harmless(at, x, part[1:], seen)
 	case *ast.SelectorExpr:
@@ -213,7 +217,9 @@ func (v *values) harmlessArgument(at *place, call *ast.CallExpr, e ast.Node, par
 	case printers[name], name == "testing.Run" && index == 0:
 		return true
 	case writers[name]:
-		return index == 0
+		return index == 0 && v.inScratch(at, call.Args[0])
+	case name == "path/filepath.Abs":
+		return v.harmlessCall(at, call, 0, 2, nil, seen)
 	case uncertainReaders[name], uncertainReaderPackages[path]:
 		return true // whoever calls it runs on every change
 	}
@@ -287,30 +293,27 @@ func (v *values) harmlessResult(at *place, ret *ast.ReturnStmt, e ast.Node, part
 	}
 	for _, u := range v.idUses[id] {
 		call := v.callOf(u)
-		if call == nil {
-			return false
-		}
-		if len(ret.Results) == 1 {
-			if !v.harmless(u.at, call, part, seen) {
-				return false
-			}
-			continue
-		}
-		switch x := v.parent(u.at, call).(type) {
-		case *ast.AssignStmt:
-			if index >= len(x.Lhs) || !v.harmlessName(u.at, x.Lhs[index], part, seen) {
-				return false
-			}
-		case *ast.ValueSpec:
-			if index >= len(x.Names) || !v.harmlessName(u.at, x.Names[index], part, seen) {
-				return false
-			}
-		case *ast.ExprStmt:
-		default:
+		if call == nil || !v.harmlessCall(u.at, call, index, len(ret.Results), part, seen) {
 			return false
 		}
 	}
 	return true
+}
+
+// harmlessCall follows result `index` of the `count` results of a call.
+func (v *values) harmlessCall(at *place, call *ast.CallExpr, index, count int, part []string, seen map[visit]bool) bool {
+	if count == 1 {
+		return v.harmless(at, call, part, seen)
+	}
+	switch x := v.parent(at, call).(type) {
+	case *ast.AssignStmt:
+		return index < len(x.Lhs) && v.harmlessName(at, x.Lhs[index], part, seen)
+	case *ast.ValueSpec:
+		return index < len(x.Names) && v.harmlessName(at, x.Names[index], part, seen)
+	case *ast.ExprStmt:
+		return true
+	}
+	return false
 }
 
 // callOf is the call that a mention of a function is, or nil when the function
@@ -332,4 +335,44 @@ func (v *values) callOf(u use) *ast.CallExpr {
 		return call
 	}
 	return nil
+}
+
+// isGiven answers whether a statement gives `e` a value.
+func (v *values) isGiven(at *place, e ast.Expr) bool {
+	var n ast.Node = e
+	for {
+		switch x := v.parent(at, n).(type) {
+		case *ast.ParenExpr:
+			n = x
+		case *ast.AssignStmt:
+			return containsNode(x.Lhs, n)
+		case *ast.IncDecStmt:
+			return true
+		case *ast.RangeStmt:
+			return x.Key == n || x.Value == n
+		default:
+			return false
+		}
+	}
+}
+
+// inScratch answers whether the path `e` is always in a directory that the run
+// itself makes.
+func (v *values) inScratch(at *place, e ast.Expr) bool {
+	v.steps = mostSteps
+	return v.inScratchFrom(at, e, bindings{})
+}
+
+func (v *values) inScratchFrom(at *place, e ast.Expr, bound bindings) bool {
+	found := v.of(at, e, nil, bound, nil)
+	if found.needs == nil {
+		return found.known() && found.fresh && len(found.texts) == 0
+	}
+	for _, u := range v.idUses[found.needs.id] {
+		call := v.callOf(u)
+		if call == nil || !v.inScratchFrom(at, e, bound.with(found.needs, call, u.at)) {
+			return false
+		}
+	}
+	return true
 }

@@ -189,13 +189,58 @@ func TestX(t *testing.T) {
 func TestText(t *testing.T) { _, _ = parser.ParseFile(token.NewFileSet(), "made-up.go", "package x", 0) }
 `, map[string][]string{"TestX": {"helper/helper.go"}, "TestText": nil}},
 
-		{"an environment variable that is not set", "os path/filepath", `
-func TestX(t *testing.T) {
-	path := filepath.Join("..", "..", "docs", "laws.edn")
-	if other := os.Getenv("MADE_UP_NOT_SET"); other != "" { path = other }
-	_, _ = os.ReadFile(path)
+		{"an element of a list, an array and a map", "os", `
+func TestList(t *testing.T) { names := []string{"a.txt", "b.txt"}; _, _ = os.ReadFile("testdata/" + names[len(os.Args)%2]) }
+func TestArray(t *testing.T) { _, _ = os.ReadFile([2]string{"testdata/a.txt"}[len(os.Args)%2]) }
+func TestField(t *testing.T) {
+	cases := []struct{ file string }{{"testdata/a.txt"}, {"testdata/b.txt"}}
+	for i := range cases { _, _ = os.ReadFile(cases[i].file) }
 }
-`, map[string][]string{"TestX": {laws}}},
+func TestMap(t *testing.T) {
+	files := map[string]string{"x": "testdata/a.txt", "y": "testdata/b.txt"}
+	_, _ = os.ReadFile(files[os.Args[0]])
+}
+func TestFound(t *testing.T) {
+	files := map[string]string{"x": "testdata/a.txt"}
+	if path, ok := files[os.Args[0]]; ok { _, _ = os.ReadFile(path) }
+}
+`, map[string][]string{"TestList": {fileA, fileB}, "TestArray": {fileA}, "TestField": {fileA, fileB},
+			"TestMap": {fileA, fileB}, "TestFound": {fileA}}},
+
+		{"an element that is not there is the empty text", "os", `
+func TestMap(t *testing.T) { _, _ = os.ReadDir("testdata/" + map[string]string{"x": "sub"}[os.Args[0]]) }
+func TestList(t *testing.T) { _, _ = os.ReadDir("testdata/" + []string{1: "sub"}[len(os.Args)%2]) }
+func TestField(t *testing.T) { _, _ = os.ReadDir("testdata/" + [2]struct{ dir string }{{"sub"}}[len(os.Args)%2].dir) }
+`, map[string][]string{"TestMap": {fileA, fileB, fileC}, "TestList": {fileA, fileB, fileC}, "TestField": {fileA, fileB, fileC}}},
+
+		{"an absolute path", "os path/filepath", `
+func TestX(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil { t.Fatal(err) }
+	_, _ = os.ReadFile(filepath.Join(root, "docs", "laws.edn"))
+	_, _ = os.ReadFile(root + "/docs/cases/one.json")
+}
+func TestAbove(t *testing.T) {
+	here, _ := filepath.Abs(".")
+	_, _ = os.ReadFile(filepath.Join(filepath.Dir(filepath.Dir(here)), "docs", "laws.edn"))
+}
+func TestHere(t *testing.T) { here, _ := filepath.Abs(""); _, _ = os.ReadDir(filepath.Join(here, "testdata", "sub")) }
+`, map[string][]string{"TestX": {one, laws}, "TestAbove": {laws}, "TestHere": {fileC}}},
+
+		{"a file that is written in a directory of the run", "os path/filepath", `
+func put(t *testing.T, dir, name string) { _ = os.WriteFile(filepath.Join(dir, name), nil, 0o600) }
+func TestX(t *testing.T) { put(t, t.TempDir(), "testdata") }
+func TestY(t *testing.T) { _ = os.MkdirAll(filepath.Join(t.TempDir(), "testdata", "sub"), 0o700) }
+`, map[string][]string{"TestX": nil, "TestY": nil}},
+
+		{"a computed name in a directory of the run", "os path/filepath", `
+func TestX(t *testing.T) { _, _ = os.ReadFile(filepath.Join(t.TempDir(), os.Args[0])) }
+func TestRel(t *testing.T) { name, _ := filepath.Rel("testdata", "testdata/a.txt"); _, _ = os.ReadFile(filepath.Join(t.TempDir(), name)) }
+`, map[string][]string{"TestX": nil}},
+
+		{"a key that is only looked up", "", `
+func TestX(t *testing.T) { known := map[string]int{}; _ = known["testdata/a.txt"] }
+`, map[string][]string{"TestX": nil}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g := mustAnalyze(t, readsModule(t, c.imports, c.body))
@@ -323,6 +368,77 @@ func TestX(t *testing.T) { _, _ = os.ReadFile(filepath.Join(t.TempDir(), "..", "
 		{"a scratch directory in the module", "os path/filepath", `
 func TestX(t *testing.T) { d, _ := os.MkdirTemp("testdata", "x"); _, _ = os.ReadFile(filepath.Join(d, os.Args[0])) }
 `},
+		{"an environment variable that may name another file", "os path/filepath", `
+func TestX(t *testing.T) {
+	path := filepath.Join("..", "..", "docs", "laws.edn")
+	if other := os.Getenv("MADE_UP_NOT_SET"); other != "" { path = other }
+	_, _ = os.ReadFile(path)
+}
+`},
+		{"an element of a list that is changed", "os", `
+func TestX(t *testing.T) { names := []string{"testdata/a.txt"}; names[0] = os.Args[0]; _, _ = os.ReadFile(names[0]) }
+`},
+		{"an element of a list that is handed on", "os", `
+func fill(names []string) { names[0] = os.Args[0] }
+func TestX(t *testing.T) { names := []string{"testdata/a.txt"}; fill(names); _, _ = os.ReadFile(names[0]) }
+`},
+		{"an element of a list that has another name", "os", `
+func TestX(t *testing.T) { names := []string{"testdata/a.txt"}; same := names; same[0] = os.Args[0]; _, _ = os.ReadFile(names[0]) }
+`},
+		{"an element that is computed", "os", `
+func TestX(t *testing.T) { _, _ = os.ReadFile([]string{"testdata/a.txt", os.Args[0]}[len(os.Args)%2]) }
+`},
+		{"an element of a map that grows", "os", `
+func TestX(t *testing.T) {
+	files := map[string]string{"x": "testdata/a.txt"}
+	files["y"] = os.Args[0]
+	_, _ = os.ReadFile(files["y"])
+}
+`},
+		{"a key that a map is given", "log/syslog", `
+func TestX(t *testing.T) {
+	names := map[string]bool{}
+	names["testdata/a.txt"] = true
+	for name := range names { _, _ = syslog.Dial("", name, 0, "") }
+}
+`},
+		{"the name of the directory of the run", "os path/filepath", `
+func TestX(t *testing.T) { here, _ := filepath.Abs("."); _, _ = os.ReadFile(filepath.Join("testdata", filepath.Base(here))) }
+`},
+		{"a file that is written in the module", "os", `
+func TestX(t *testing.T) { if os.WriteFile("testdata/a.txt", nil, 0o600) != nil { t.Fatal() } }
+`},
+		{"a file that a helper writes in the module", "os", `
+func put(t *testing.T, path string) { if os.WriteFile(path, nil, 0o600) != nil { t.Fatal() } }
+func TestX(t *testing.T) { put(t, "testdata/a.txt") }
+func TestY(t *testing.T) { put(t, t.TempDir() + "/x") }
+`},
+		{"a relative path out of a directory of the run", "os path/filepath", `
+func TestX(t *testing.T) {
+	here, _ := os.Getwd()
+	dir := t.TempDir()
+	back, err := filepath.Rel(dir, here)
+	if err != nil { t.Fatal(err) }
+	_, _ = os.ReadFile(filepath.Join(dir, back + "/testdata", "a.txt"))
+}
+`},
+		{"a relative path that is one of two values", "os path/filepath", `
+func TestX(t *testing.T) {
+	here, _ := os.Getwd()
+	dir := t.TempDir()
+	back := os.Args[0]
+	if testing.Short() { back, _ = filepath.Rel(dir, here) }
+	_, _ = os.ReadFile(filepath.Join(dir, back, "testdata", "a.txt"))
+}
+`},
+		{"a link out of a directory of the run", "os path/filepath", `
+func TestX(t *testing.T) {
+	here, _ := os.Getwd()
+	link := filepath.Join(t.TempDir(), "link")
+	_ = os.Symlink(here, link)
+	_, _ = os.ReadFile(filepath.Join(link, "testdata", "a.txt"))
+}
+`},
 		{"an environment variable that a test sets", "os", `
 func TestX(t *testing.T) { t.Setenv("MADE_UP_SET", os.Args[0]); _, _ = os.ReadFile(os.Getenv("MADE_UP_SET")) }
 `},
@@ -353,13 +469,14 @@ func Load() { read("testdata/a.txt") }
 	}
 }
 
-// TestAnEnvironmentVariableThatIsSet names its file.
+// TestAnEnvironmentVariableThatIsSet: the run of the tests may have another
+// value than the plan, so the value of now says nothing.
 func TestAnEnvironmentVariableThatIsSet(t *testing.T) {
 	t.Setenv("MADE_UP_PATH", "testdata/b.txt")
 	g := mustAnalyze(t, readsModule(t, "os", `
 func TestX(t *testing.T) { _, _ = os.ReadFile(os.Getenv("MADE_UP_PATH")) }
 `))
-	if got := filesReached(g, "TestX"); strings.Join(got, " ") != fileB {
+	if got := filesReached(g, "TestX"); len(got) == 0 || got[0] != "*" {
 		t.Errorf("reads %q", got)
 	}
 }

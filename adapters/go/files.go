@@ -171,6 +171,7 @@ func (a *analyzer) followRead(v *values, chdir map[string]bool, r reading, bound
 	pos := a.fset.Position(mention)
 	owners := a.ownersAt(outer.rel, pos.Offset)
 	for _, path := range found.texts {
+		path = strings.TrimPrefix(path, runDir)
 		if path == "" {
 			continue // names nothing: the reader fails
 		}

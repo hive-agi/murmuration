@@ -10,6 +10,10 @@ import (
 var uncertainReaders = map[string]bool{
 	"os.OpenRoot":                true,
 	"os.CopyFS":                  true,
+	"os.Symlink":                 true, // a temporary directory then leads elsewhere
+	"os.Link":                    true,
+	"syscall.Symlink":            true,
+	"syscall.Link":               true,
 	"os.Readlink":                true,
 	"path/filepath.EvalSymlinks": true,
 	"io/fs.WalkDir":              true,

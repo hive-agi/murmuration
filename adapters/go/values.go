@@ -5,7 +5,6 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -79,9 +78,7 @@ type values struct {
 	variables map[types.Object]*variable
 	params    map[types.Object]parameter
 	functions map[string]*function
-	setenv    map[string]bool // environment variables the module sets
-	setsAny   bool            // or one whose name is computed
-	steps     int             // what is left to do before a question is given up
+	steps     int // what is left to do before a question is given up
 }
 
 func newValues(a *analyzer, paths []string) *values {
@@ -94,7 +91,6 @@ func newValues(a *analyzer, paths []string) *values {
 		variables: map[types.Object]*variable{},
 		params:    map[types.Object]parameter{},
 		functions: map[string]*function{},
-		setenv:    map[string]bool{},
 	}
 	for _, path := range paths {
 		p := a.pkgs[path]
@@ -259,8 +255,6 @@ func (v *values) readFile(at *place) {
 					v.change(at, x.X)
 				}
 			}
-		case *ast.CallExpr:
-			v.readSetenv(at, x)
 		}
 		return true
 	})
@@ -327,25 +321,6 @@ func (v *values) change(at *place, e ast.Expr) {
 		default:
 			return
 		}
-	}
-}
-
-func (v *values) readSetenv(at *place, call *ast.CallExpr) {
-	fn := calledFunc(at.p, call)
-	if fn == nil || fn.Pkg() == nil {
-		return
-	}
-	switch fn.Pkg().Path() + "." + fn.Name() {
-	case "os.Setenv", "os.Unsetenv", "testing.Setenv":
-		if len(call.Args) > 0 {
-			if name, ok := constantText(at.p, call.Args[0]); ok {
-				v.setenv[name] = true
-				return
-			}
-		}
-		v.setsAny = true
-	case "os.Clearenv", "syscall.Setenv", "syscall.Unsetenv", "syscall.Clearenv":
-		v.setsAny = true
 	}
 }
 
@@ -431,9 +406,15 @@ type answer struct {
 	fresh     bool
 	needs     *function
 	unbounded token.Pos
+	climbs    bool // what is unbounded may lead up, out of any directory
 }
 
 func (r answer) known() bool { return r.needs == nil && r.unbounded == token.NoPos }
+
+// unknown is the answer without the texts: what it says of a part of a path.
+func (r answer) unknown() answer {
+	return answer{needs: r.needs, unbounded: r.unbounded, climbs: r.climbs || anyClimbs(r.texts)}
+}
 
 func text(s string) answer { return answer{texts: []string{s}} }
 
@@ -441,6 +422,8 @@ func text(s string) answer { return answer{texts: []string{s}} }
 const mostTexts = 2000
 
 func either(r, s answer) answer {
+	r.climbs = r.climbs || s.climbs
+	s.climbs = r.climbs
 	if r.unbounded != token.NoPos || (r.needs != nil && s.unbounded == token.NoPos) {
 		return r
 	}
@@ -485,6 +468,8 @@ func (v *values) of(at *place, e ast.Expr, part []string, bound bindings, open m
 		if s != nil && s.Kind() == types.FieldVal && len(s.Index()) == 1 && !s.Indirect() {
 			return v.of(at, x.X, append([]string{"." + x.Sel.Name}, part...), bound, open)
 		}
+	case *ast.IndexExpr:
+		return v.ofIndex(at, x, part, bound, open)
 	case *ast.CompositeLit:
 		return v.ofLiteral(at, x, part, bound, open)
 	case *ast.CallExpr:
@@ -493,9 +478,38 @@ func (v *values) of(at *place, e ast.Expr, part []string, bound bindings, open m
 	return unbounded
 }
 
+// ofIndex: list[i] is any element of the list. A key that a map does not have
+// gives the zero value.
+func (v *values) ofIndex(at *place, x *ast.IndexExpr, part []string, bound bindings, open map[types.Object]bool) answer {
+	t := at.p.TypesInfo.TypeOf(x.X)
+	if t == nil {
+		return answer{unbounded: x.Pos()}
+	}
+	switch t.Underlying().(type) {
+	case *types.Slice, *types.Array, *types.Map:
+	default:
+		return answer{unbounded: x.Pos()}
+	}
+	out := v.of(at, x.X, append([]string{element}, part...), bound, open)
+	if isMap(t) {
+		out = either(out, zero(x, part))
+	}
+	return out
+}
+
+// zero is `part` of a value that the source does not write.
+func zero(at ast.Expr, part []string) answer {
+	for _, step := range part {
+		if step == element || step == mapKey {
+			return answer{unbounded: at.Pos()}
+		}
+	}
+	return text("")
+}
+
 func (v *values) sum(e ast.Expr, x, y answer) answer {
 	if !x.known() || !y.known() {
-		return either(answer{unbounded: x.unbounded, needs: x.needs}, answer{unbounded: y.unbounded, needs: y.needs})
+		return either(x.unknown(), y.unknown())
 	}
 	if y.fresh || (x.fresh && anyClimbs(y.texts)) || len(x.texts)*len(y.texts) > mostTexts {
 		return answer{unbounded: e.Pos()}
@@ -503,7 +517,11 @@ func (v *values) sum(e ast.Expr, x, y answer) answer {
 	out := answer{fresh: x.fresh}
 	for _, s := range x.texts {
 		for _, t := range y.texts {
-			out.texts = append(out.texts, s+t)
+			added, ok := addTexts(s, t)
+			if !ok {
+				return answer{unbounded: e.Pos()}
+			}
+			out.texts = append(out.texts, added)
 		}
 	}
 	return out
@@ -566,8 +584,13 @@ func (v *values) ofGiven(at *place, obj types.Object, value given, part []string
 	if value.result < 0 {
 		return v.of(at, value.expr, part, bound, open)
 	}
-	if call, ok := unparen(value.expr).(*ast.CallExpr); ok {
-		return v.ofCall(at, call, value.result, false, part, bound, open)
+	switch x := unparen(value.expr).(type) {
+	case *ast.CallExpr:
+		return v.ofCall(at, x, value.result, false, part, bound, open)
+	case *ast.IndexExpr:
+		if value.result == 0 { // x, ok := m[key]
+			return v.ofIndex(at, x, part, bound, open)
+		}
 	}
 	return answer{unbounded: value.expr.Pos()}
 }
@@ -634,8 +657,10 @@ func (v *values) ofLiteral(at *place, lit *ast.CompositeLit, part []string, boun
 			return unbounded
 		}
 		_, isMap := under.(*types.Map)
+		_, gaps := under.(*types.Array) // elements that the literal leaves out
 		for _, item := range lit.Elts {
 			if kv, ok := item.(*ast.KeyValueExpr); ok {
+				gaps = gaps || !isMap
 				item = kv.Value
 				if part[0] == mapKey {
 					item = kv.Key
@@ -643,8 +668,8 @@ func (v *values) ofLiteral(at *place, lit *ast.CompositeLit, part []string, boun
 			}
 			out = either(out, v.of(at, item, part[1:], bound, open))
 		}
-		if _, isArray := under.(*types.Array); isArray && !isMap && len(part) == 1 {
-			out = either(out, text("")) // the elements that the literal leaves out
+		if gaps {
+			out = either(out, zero(lit, part[1:]))
 		}
 		return out
 	case *types.Struct:
@@ -692,13 +717,17 @@ func (v *values) ofCall(at *place, call *ast.CallExpr, result int, only bool, pa
 		}
 		return unbounded
 	case name == "path/filepath.Abs" && result == 0 && !only:
-		return arg(0)
-	case name == "os.Getenv":
-		// the environment of the plan is that of the run, unless a test sets it
-		if s, ok := constantText(at.p, call.Args[0]); ok && !v.setsAny && !v.setenv[s] {
-			return text(os.Getenv(s))
+		r := arg(0)
+		if !r.known() {
+			return r
 		}
-		return unbounded
+		out := answer{fresh: r.fresh}
+		for _, s := range r.texts {
+			out.texts = append(out.texts, absolute(s))
+		}
+		return out
+	case name == "path/filepath.Rel":
+		return answer{unbounded: call.Pos(), climbs: true}
 	case pathJoins[name] && call.Ellipsis == token.NoPos:
 		return v.join(call, arg)
 	case pathChanges[name] != nil:
@@ -711,7 +740,11 @@ func (v *values) ofCall(at *place, call *ast.CallExpr, result int, only bool, pa
 		}
 		out := answer{fresh: r.fresh}
 		for _, s := range r.texts {
-			out.texts = append(out.texts, pathChanges[name](s))
+			changed, ok := changePath(name, s)
+			if !ok {
+				return unbounded
+			}
+			out.texts = append(out.texts, changed)
 		}
 		return out
 	}
@@ -748,13 +781,13 @@ func (v *values) join(call *ast.CallExpr, arg func(int) answer) answer {
 			if next.needs != nil {
 				return next
 			}
-			if anyClimbs(next.texts) || next.fresh {
+			if next.climbs || anyClimbs(next.texts) || next.fresh {
 				return answer{unbounded: call.Args[i].Pos()}
 			}
 			continue
 		}
 		if !out.known() || !next.known() {
-			return either(answer{unbounded: out.unbounded, needs: out.needs}, answer{unbounded: next.unbounded, needs: next.needs})
+			return either(out.unknown(), next.unknown())
 		}
 		if next.fresh || (out.fresh && anyClimbs(next.texts)) || len(out.texts)*len(next.texts) > mostTexts {
 			return answer{unbounded: call.Args[i].Pos()}
@@ -762,7 +795,11 @@ func (v *values) join(call *ast.CallExpr, arg func(int) answer) answer {
 		var texts []string
 		for _, s := range out.texts {
 			for _, t := range next.texts {
-				texts = append(texts, filepath.Join(s, t))
+				joined, ok := joinPaths(s, t)
+				if !ok {
+					return answer{unbounded: call.Args[i].Pos()}
+				}
+				texts = append(texts, joined)
 			}
 		}
 		out.texts = texts
