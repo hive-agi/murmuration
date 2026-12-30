@@ -72,6 +72,25 @@
                 "modules/one/src/a/new.clj"}
                names))))))
 
+(deftest current-tree-sees-an-edit-of-the-same-size-in-the-same-second
+  (let [top (repo! files)
+        version (io/file top "VERSION")
+        index (io/file top ".git" "index")
+        second-of-both 1700000000000
+        write! (fn [text]
+                 (spit version text)
+                 (.setLastModified version second-of-both))]
+    ;; the time of the last change of the inode cannot be set
+    (git! top "config" "core.trustctime" "false")
+    (write! "2")
+    (git! top "add" "VERSION")
+    (.setLastModified index second-of-both)
+    (let [before (baseline/current-tree top)]
+      (write! "3")
+      (let [after (baseline/current-tree top)]
+        (is (not= before after))
+        (is (= "3" (:out (shell/sh "git" "-C" (str top) "show" (str after ":VERSION")))))))))
+
 (deftest the-users-index-head-and-stash-stay
   (let [top (repo! files)
         root (io/file top "modules/one")
