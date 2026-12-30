@@ -424,27 +424,37 @@ exit code is 1, whatever the reason.
 | Outcome | Exit code | |
 |---|---|---|
 | green | 0 | every selected test ran and passed |
-| failed | 1 | a test failed, or the project does not compile or load |
+| failed | 1 | a test failed, or the project does not compile or load (2 for a Go syntax error: no plan can be made) |
 | not run: a program is missing | 2 | `go`, `git`, the analyzer, or the C compiler that `-race` and cgo need |
 | not run: a program does not fit | 2 | an analyzer of another version, or a `go` older than `go.mod` asks for |
 | not run: a dependency is missing | 2 | a Go module that cannot be fetched, or a namespace or class that is not on the classpath |
 
 - A run that ends as not run is never recorded. It says what is missing and what
   to do, and quotes the line of the tool.
-- When other tests failed, both are said and the code is 1.
+- When other tests failed, or the project does not compile either, both are said
+  and the code is 1. `cognitect` differs, see below.
 - A package or namespace of the project itself that is not there, after a rename
-  for example, is no missing dependency: failed. In Clojure a namespace counts as
-  the project's own when it shares its first segment with one of the project, or
-  the first two behind `com`, `org`, `net`, `io` and `clojure`.
+  for example, is no missing dependency: failed. In Clojure a namespace or class
+  counts as the project's own when it shares its first segment with a namespace of
+  the project, or the first two behind `com`, `org`, `net`, `io` and `clojure`.
 - A message that murmuration does not know is not guessed: failed, with the lines
   of the tool.
-- When a Go module is missing for a tested package, the packages without tests
-  are not compiled in that run, so an error in one of them shows in the next.
+- When a Go module is missing for a tested package, neither that package nor the
+  packages without tests are compiled in that run, so a type error in one of them
+  shows in the next.
 
 `murmuration.run` and `murmuration.adapter.cognitect` end with these codes. When
 `cognitect` cannot make a plan, because `git` is missing for example, it runs
-everything instead. kaocha names a missing dependency too and keeps its own exit
-code, 1.
+everything instead.
+
+`cognitect` and kaocha load the test namespaces themselves:
+
+- `cognitect` stops at the first one that does not load, before any test runs,
+  and only that one is said. When it lacks a library the code is 2, also when
+  another namespace does not compile or a test would fail.
+- kaocha stops a suite at the first one that does not load, so more namespaces
+  may not have run than murmuration names. The exit code stays its own, the
+  number of errors and failures: 2 when two suites each lack a library.
 
 ## How it decides
 

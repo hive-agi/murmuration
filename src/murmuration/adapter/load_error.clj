@@ -18,19 +18,25 @@
   (> (in-a-test-run (.getStackTrace t))
      (in-a-test-run (.getStackTrace (Thread/currentThread)))))
 
+(defn- error-data
+  "What the compiler says of the place where `t` was thrown, or nil."
+  [t]
+  (last (filter :clojure.error/source (map ex-data (chain t)))))
+
 (defn- place
   "The file and line that the compiler names for `t`, or nil."
   [t]
-  (when-let [{:clojure.error/keys [source line]}
-             (last (filter :clojure.error/source (map ex-data (chain t))))]
+  (when-let [{:clojure.error/keys [source line]} (error-data t)]
     (str source (when line (str ":" line)))))
 
 (defn text
   "The messages of `t` and of what it wraps, on one line: the compiler's own
-  exception only says where."
+  exception only says where, and the one of a class that is not found holds only
+  its name."
   [t]
   (reduce (fn [said message] (if (str/includes? said message) said (str said " " message)))
-          (map #(str/trim (str/replace (or (ex-message %) (str %)) #"\s+" " "))
+          (map #(str/trim (str/replace (if (instance? ClassNotFoundException %) (str %) (or (ex-message %) (str %)))
+                                       #"\s+" " "))
                (chain t))))
 
 (defn- not-there
@@ -39,10 +45,33 @@
   []
   (set (remove find-ns (loaded-libs))))
 
+(defn- from-file-of?
+  "Was `t` thrown by the file of the namespace `lib`: at a place in it, or below
+  one of its forms, which may load another file?"
+  [lib t]
+  (let [class-name (munge (str lib))
+        file (str/replace class-name "." "/")]
+    (or (contains? #{(str file ".clj") (str file ".cljc")} (:clojure.error/source (error-data t)))
+        (boolean (some #(str/starts-with? (.getClassName ^StackTraceElement %) (str class-name "$"))
+                       (.getStackTrace ^Throwable (last (chain t))))))))
+
+(defn- wants?
+  "Does `t` say that the namespace `lib`, or a class that it defines, is not
+  there? Clojure says it in another way for :as, for :refer, and for a name such
+  as lib/f, which it then takes for a class."
+  [t lib]
+  (when t
+    (let [root (last (chain t))
+          message (str (ex-message root))]
+      (if (instance? ClassNotFoundException root)
+        (or (= message (str lib)) (str/starts-with? message (str (munge (str lib)) ".")))
+        (contains? #{(str "namespace '" lib "' not found") (str "No namespace: " lib)} message)))))
+
 (defn load-all
   "Require `names`, one after the other: [name error] of those that did not load,
   in that order. A namespace whose body failed is not loaded again, so what fails
-  later for want of it gets the error of that first time."
+  later for want of it gets the error of that first time, when that one is known:
+  a test namespace may have caught it."
   [names]
   (loop [[n & more] names, before (not-there), first-errors {}, failed []]
     (if (nil? n)
@@ -50,12 +79,13 @@
       (let [thrown (try (require n)
                         (when-not (find-ns n) (ex-info (str "namespace '" n "' not found") {}))
                         (catch Throwable t t))
-            [_ gone] (when thrown
-                       (re-find #"^namespace '(\S+)' not found$" (str (ex-message (last (chain thrown))))))
-            error (get first-errors (some-> gone symbol) thrown)
+            error (or (some (fn [[lib error]] (when (wants? thrown lib) error)) first-errors)
+                      thrown)
             now (not-there)]
         (recur more now
-               (into first-errors (for [lib now :when (not (before lib))] [lib error]))
+               (into first-errors (for [lib now
+                                        :when (and (not (before lib)) thrown (from-file-of? lib thrown))]
+                                    [lib thrown]))
                (cond-> failed error (conj [n error])))))))
 
 (defn- compiler-threw
@@ -63,27 +93,41 @@
   code of the project, such as a macro, threw another one around it."
   [t]
   (let [[found & deeper] (drop-while #(instance? clojure.lang.Compiler$CompilerException %) (chain t))]
-    (when (empty? deeper) found)))
+    (when (or (empty? deeper)
+              ;; Java puts the class loader's exception inside this one
+              (and (instance? NoClassDefFoundError found)
+                   (instance? ClassNotFoundException (last deeper))))
+      found)))
+
+(defn- what-is-missing
+  "[kind name] of the namespace or the class that is not on the classpath when
+  `root` says so, or nil."
+  [root]
+  (let [text (str (some-> root ex-message))]
+    (condp instance? root
+      java.io.FileNotFoundException
+      (when-let [[_ path] (re-find #"^Could not locate (\S+)__init\.class, .* on classpath\." text)]
+        ["namespace" (str/replace path "/" ".")])
+      ClassNotFoundException
+      (when (seq text) ["class" text])
+      ;; any other text is of a class that is there and cannot be used
+      NoClassDefFoundError
+      (when (re-find #"^[^\s:]+$" text) ["class" (str/replace text "/" ".")])
+      nil)))
 
 (defn cause
   "The cause when `t`, thrown while test namespaces were loaded, says that a
   namespace or a class is not on the classpath; else nil, also when a test had
-  begun to run, and for a namespace for which `own?` is true: no library has it."
+  begun to run, and for a name for which `own?` is true, asked with - for _: no
+  library has it."
   [t own?]
   (let [root (compiler-threw t)
-        text (str (some-> root ex-message))
-        missing (condp instance? root
-                  java.io.FileNotFoundException
-                  (when-let [[_ path] (re-find #"^Could not locate (\S+)__init\.class, .* on classpath\." text)]
-                    (let [ns-name (-> path (str/replace "/" ".") (str/replace "_" "-"))]
-                      (when-not (own? ns-name) (str "the namespace " ns-name))))
-                  ClassNotFoundException
-                  (when (seq text) (str "the class " text))
-                  nil)]
-    (when (and missing (not (while-testing? t)))
+        [kind nm] (what-is-missing root)
+        ns-name (some-> nm (str/replace "_" "-"))]
+    (when (and kind (not (own? ns-name)) (not (while-testing? t)))
       (let [at (place t)]
         {:category :dependency-missing
-         :missing (str missing " is not on the classpath")
+         :missing (str "the " kind " " (if (= "class" kind) nm ns-name) " is not on the classpath")
          :todo (str "add the library that has it to the aliases of the test run, or correct the name"
                     (when at (str " in " at)))
-         :said (if (instance? ClassNotFoundException root) (str root) text)}))))
+         :said (if (= "class" kind) (str root) (ex-message root))}))))

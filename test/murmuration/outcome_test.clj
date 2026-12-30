@@ -106,6 +106,34 @@
     (testing "an error in the source wins over what is missing"
       (is (= [] (read-text "a.go:3:8: undefined: X\nb.go:3:8: no required module provides package a.b/c; to add it:"))))))
 
+(deftest a-module-that-does-not-compile-and-lacks-a-dependency
+  (let [root (shop/temp-dir "murmuration-both")
+        compile-text (fn [text]
+                       (let [err (java.io.StringWriter.)
+                             r (with-redefs [shell/sh (fn [& _] {:exit 1 :out "" :err text})]
+                                 (binding [*err* err] (go-build/compile-module {:root root :settings {}})))]
+                         [(:outcome r) (subs (str err) (count text))]))
+        lookup "cmd/main.go:3:8: module lookup disabled by GOPROXY=off\n"
+        no-cc "# runtime/cgo\ncgo: C compiler \"/nowhere/cc\" not found: exec: \"/nowhere/cc\": stat /nowhere/cc: no such file or directory\n"]
+    (shop/put-file! root "go.mod" "module m\n\nrequire example.invalid/x v1.0.0\n")
+    (shop/put-file! root "cmd/main.go" "package main\n\nimport \"example.invalid/x\"\n")
+    (doseq [[label broken] {"assembly" "# m/d\nd/d_amd64.s:2: unrecognized instruction \"NOSUCHOP\"\nasm: assembly of d/d_amd64.s failed\n"
+                            "C" "# m/d\nf.c: In function 'f':\nf.c:1:9: warning: unused variable 'x'\nf.c:1:22: error: 'undefined_name' undeclared (first use in this function)\n"
+                            "generated code" "# m/d\nd/grammar.y:12: cannot use \"s\" (untyped string constant) as int value in variable declaration\n"
+                            "Go" "# m/d\nd/d.go:3:13: cannot use \"s\" (untyped string constant) as int value in variable declaration\n"
+                            "no file for this system" "package m/use\n\timports m/a: build constraints exclude all Go files in /m/a\n"}
+            [missing text] {"the module of example.invalid/x" lookup, "the C compiler /nowhere/cc" no-cc}
+            order [str #(str %2 %1)]]
+      (testing (str label ", " missing)
+        (let [[ended said] (compile-text (str "go: downloading example.invalid/x v1.0.0\n" (order broken text)))]
+          (is (= :failed ended))
+          (is (str/starts-with? said "murmuration: the module does not compile"))
+          (is (str/includes? said missing) "both are said"))))
+    (testing "only what is missing"
+      (doseq [text [lookup no-cc (str no-cc lookup)
+                    (str "# m/c\nf.c: In function 'f':\nf.c:1:5: warning: unused variable 'x' [-Wunused-variable]\n" lookup)]]
+        (is (= :not-run (first (compile-text text))) text)))))
+
 (deftest a-package-of-the-project-is-no-dependency
   (let [top (shop/temp-dir "murmuration-own")
         root (io/file top "one")
@@ -129,6 +157,19 @@
       (is (= 1 (count (causes path))) path)
       (is (= 2 (count (proxy-off path))) path))
     (is (some? (go/outside-build? root {"GOWORK" "off"})) "a replace with an absolute path can be read")))
+
+(deftest the-longest-module-path-owns-a-package
+  (let [root (shop/temp-dir "murmuration-longest")
+        missing (fn [path] (mapv :missing (go-cause/causes root (str "a.go:3:8: no required module provides package " path "; to add it:"))))]
+    (doseq [[path text] {"go.mod" (str "module corp.example/one\n\nrequire (\n\tcorp.example/one/api v1.0.0\n\tcorp.example/one/local v1.0.0\n"
+                                       "\tother.example v1.0.0\n)\n\nreplace corp.example/one/local => ./local\n")
+                         "go.work" "go 1.24\n\nuse (\n\t.\n\t./two\n)\n"
+                         "two/go.mod" "module other.example/two\n\nrequire corp.example/one/deep/er v1.0.0\n"}]
+      (shop/put-file! root path text))
+    (doseq [path ["corp.example/one/api" "corp.example/one/api/v" "corp.example/one/deep/er/x" "other.example/three"]]
+      (is (= [(str "no module of go.mod has the package " path)] (missing path))))
+    (doseq [path ["corp.example/one/apis" "corp.example/one/old" "corp.example/one/local/old" "corp.example/one/deep" "other.example/two/old"]]
+      (is (= [] (missing path)) path))))
 
 (deftest a-package-that-vendor-lacks
   (let [root (shop/temp-dir "murmuration-vendor")
@@ -292,6 +333,27 @@
       (is (str/includes? text "or correct the name in ns3/core.clj:2"))
       (is (= 3 (count (str/split-lines text)))))))
 
+(deftest a-shared-namespace-in-every-form-of-require
+  (doseq [[form requires uses] [["refer" " [%s :refer [f]]" "(deftest t (is (= 1 (f))))"]
+                                ["plain" " [%s]" "(deftest t (is (= 1 (%s/f))))"]
+                                ["da-sh" " [%s]" "(import '(%m Thing))"]]
+          [kind body ended-as said] [["lib" "(def driver (no.such.Driver.))" :not-run "the class no.such.Driver is not on the classpath\n"]
+                                     ["bad" "(def x undefined-name)" :failed "Unable to resolve symbol: undefined-name"]]]
+    (testing (str form " " kind)
+      (let [prefix (str "ns8" kind "." form)
+            core (str prefix ".core")
+            path (fn [n] (str (str/replace (munge n) "." "/") ".clj"))
+            fill (fn [s] (-> s (str/replace "%s" core) (str/replace "%m" (munge core))))
+            names (for [n ["a" "b" "c"]] (str prefix "." n "-test"))
+            root (namespaces! (into {(path core) (str "(ns " core ")\n" body "\n(defn f [] 1)\n(defrecord Thing [])\n")}
+                                    (for [n names] [(path n) (test-ns-text n (fill requires) (fill uses))])))
+            [ended text] (apply load-and-run root (map symbol names))]
+        (is (= ended-as ended) text)
+        (is (= 1 (times-in text said)) text)
+        (is (not (str/includes? text " more)")) "no namespace of the project is counted as missing")
+        (is (= (if (= :failed ended-as) 1 0) (times-in text "(2 more test namespaces with the same error)")) text)
+        (is (not (str/includes? text "No namespace")))))))
+
 (deftest what-did-not-load-is-said-before-the-tests-run
   (let [root (namespaces! {"ns4/red_test.clj" (test-ns-text "ns4.red-test" "" "(deftest t (is false))")
                            "ns4/lib_test.clj" (test-ns-text "ns4.lib-test" " [no.such-lib]")
@@ -311,6 +373,49 @@
         (is (str/includes? text "murmuration: ns4.bad-test does not load: "))
         (is (str/includes? text "murmuration: 1 of 2 selected test namespaces not run, "))))))
 
+(deftest an-error-that-a-test-namespace-caught
+  (let [guard (fn [lib] (str "(def ok? (try (require '" lib ") true (catch Throwable _ false)))"))
+        passes "\n(deftest t (is true))"
+        no-url "\n(def url (throw (ex-info \"DB_URL is not set\" {})))\n"]
+    (testing "the one that needs the lib was only named by :as-alias: it did not load"
+      (let [root (namespaces! {"rd/cfg.clj" (str "(ns rd.cfg)" no-url)
+                               "rd/a_test.clj" (test-ns-text "rd.a-test" " [rd.b-test :as-alias b]" (str (guard "rd.cfg") passes))
+                               "rd/b_test.clj" (test-ns-text "rd.b-test" " [rd.cfg :as cfg]" "(deftest t (is false))")})
+            [ended text] (load-and-run root 'rd.a-test 'rd.b-test)]
+        (is (= :failed ended))
+        (is (str/includes? text "murmuration: rd.b-test does not load: "))
+        (is (str/includes? text "namespace 'rd.cfg' not found"))
+        (is (not (str/includes? text "Testing rd.b-test")))))
+    (testing "the namespace is named, and the ones behind it run"
+      (let [root (namespaces! {"qd/cfg.clj" (str "(ns qd.cfg)" no-url)
+                               "qd/a_test.clj" (test-ns-text "qd.a-test" "" (str (guard "qd.cfg") passes))
+                               "qd/b_test.clj" (test-ns-text "qd.b-test" " [qd.cfg :as cfg]" "(deftest t (is false))")
+                               "qd/c_test.clj" (test-ns-text "qd.c-test" "" "(deftest t (is false))")})
+            [ended text] (load-and-run root 'qd.a-test 'qd.b-test 'qd.c-test)]
+        (is (= :failed ended))
+        (is (str/includes? text "murmuration: qd.b-test does not load: "))
+        (is (str/includes? text "FAIL in ("))
+        (is (str/includes? text "Testing qd.c-test"))
+        (is (not (str/includes? text "the test run raised")))))
+    (testing "a later error of the one that caught it is not the error of the lib"
+      (let [root (namespaces! {"pi/x.clj" "(ns pi.x)\n(def x undefined-name)\n"
+                               "pi/a_test.clj" (test-ns-text "pi.a-test" "" (str (guard "pi.x") "\n(require 'no.such-lib)" passes))
+                               "pi/b_test.clj" (test-ns-text "pi.b-test" " [pi.x :as x]" passes)})
+            [ended text] (load-and-run root 'pi.a-test 'pi.b-test)]
+        (is (= :failed ended))
+        (is (str/includes? text "murmuration: pi.b-test does not load: "))
+        (is (str/includes? text "namespace 'pi.x' not found"))
+        (is (str/includes? text "murmuration: 1 of 2 selected test namespaces not run, a dependency of the project is missing: the namespace no.such-lib"))))))
+
+(deftest a-lib-whose-body-loads-the-one-that-fails
+  (let [root (namespaces! {"ns7/deep.clj" "(ns ns7.deep)\n(def x (no.such.Thing.))\n"
+                           "ns7/core.clj" "(ns ns7.core)\n(require 'ns7.deep)\n"
+                           "ns7/a_test.clj" (test-ns-text "ns7.a-test" " [ns7.core :as c]")
+                           "ns7/b_test.clj" (test-ns-text "ns7.b-test" " [ns7.core :as c]")})
+        [ended text] (load-and-run root 'ns7.a-test 'ns7.b-test)]
+    (is (= :not-run ended))
+    (is (= 3 (count (str/split-lines text))) text)))
+
 (deftest a-namespace-of-the-project-is-no-dependency
   (let [root (namespaces! {"ns5/a_test.clj" (test-ns-text "ns5.a-test" " [ns5.renamed :as r]")
                            "ns5/b_test.clj" (test-ns-text "ns5.b-test" " [com.ns5app.renamed :as r]")
@@ -326,6 +431,63 @@
     (let [[ended text] (load-and-run root 'ns5.d-test)]
       (is (= :not-run ended))
       (is (str/includes? text "or correct the name in ns5/d_test.clj:2")))))
+
+(deftest a-class-name-of-the-project-is-no-dependency
+  (let [root (namespaces! {"ns9/core.clj" "(ns ns9.core)\n(defrecord Purchase [x])\n(defn f [] 1)\n"
+                           "ns9/user.clj" "(ns ns9.user)\n(defn g [] (ns9.util/f))\n"
+                           "ns9/bad.clj" "(ns ns9.bad)\n(def url undefined-name)\n"
+                           "n_9/core.clj" "(ns n-9.core)\n(deftype Purchase [x])\n"
+                           "ns9/a_test.clj" (test-ns-text "ns9.a-test" "" "(deftest t (is (= 1 (ns9.other/f))))")
+                           "ns9/b_test.clj" (test-ns-text "ns9.b-test" " [ns9.user :as u]")
+                           "ns9/c_test.clj" (test-ns-text "ns9.c-test" " [ns9.core]" "(import '(ns9.core Order))")
+                           "ns9/d_test.clj" (test-ns-text "ns9.d-test" "" "(try (require 'ns9.bad) (catch Throwable _expected nil))\n(deftest t (is true))")
+                           "ns9/e_test.clj" (test-ns-text "ns9.e-test" " [ns9.bad]" "(deftest t (is (= 1 ns9.bad/url)))")
+                           "n_9/a_test.clj" (test-ns-text "n-9.a-test" " [n-9.core]" "(import '(n_9.core Order))")
+                           "ns9/z_test.clj" (test-ns-text "ns9.z-test" "" "(defn f [] java.util.Dat)")})]
+    (doseq [[nm said] '{ns9.a-test "ClassNotFoundException: ns9.other" ns9.b-test "ClassNotFoundException: ns9.util"
+                        ns9.c-test "ClassNotFoundException: ns9.core.Order" n-9.a-test "ClassNotFoundException: n_9.core.Order"}]
+      (let [[ended text] (load-and-run root nm)]
+        (is (= :failed ended) nm)
+        (is (str/includes? text (str "murmuration: " nm " does not load: ")))
+        (is (str/includes? text said) text)
+        (is (not (str/includes? text "is missing")))))
+    (testing "one that a test needs and another test caught"
+      (let [[ended text] (load-and-run root 'ns9.d-test 'ns9.e-test)]
+        (is (= :failed ended))
+        (is (str/includes? text "murmuration: ns9.e-test does not load: "))))
+    (is (= :not-run (first (load-and-run root 'ns9.z-test))) "a class of Java, misspelt")))
+
+(defn- half-a-library!
+  "Compile the class <package>.Uses into test/ of `root` and leave out its
+  superclass <package>.Dep, as when a jar behind a jar is not there."
+  [root package]
+  (let [sources (shop/temp-dir "murmuration-javac")
+        out (io/file root "test")
+        java-file (fn [nm text]
+                    (shop/put-file! sources (str nm ".java") (str "package " package "; public class " text))
+                    (str (io/file sources (str nm ".java"))))]
+    (.run (javax.tools.ToolProvider/getSystemJavaCompiler) nil nil nil
+          (into-array String ["-d" (str out)
+                              (java-file "Dep" "Dep { }")
+                              (java-file "Uses" "Uses extends Dep { public static int m() { return 2; } }")]))
+    (io/delete-file (io/file out (str/replace package "." "/") "Dep.class"))))
+
+(deftest a-class-whose-superclass-is-missing
+  (let [uses (fn [nm package] (test-ns-text nm "" (str "(import '(" package " Uses))\n(deftest t (is (= 2 (Uses/m))))")))
+        root (namespaces! {"ns10/a_test.clj" (uses "ns10.a-test" "nolib10")
+                           "ns10/b_test.clj" (uses "ns10.b-test" "ns10.model")
+                           "ns10/c_test.clj" (test-ns-text "ns10.c-test" "" "(throw (NoClassDefFoundError. \"Could not initialize class nolib10.Uses\"))")})]
+    (run! #(half-a-library! root %) ["nolib10" "ns10.model"])
+    (testing "of a library"
+      (let [[ended text] (load-and-run root 'ns10.a-test)]
+        (is (= :not-run ended))
+        (is (str/includes? text "a dependency of the project is missing: the class nolib10.Dep is not on the classpath\n") text)
+        (is (str/includes? text "ns10/a_test.clj:2"))
+        (is (str/includes? text "NoClassDefFoundError: nolib10/Dep"))))
+    (testing "of the project"
+      (is (= :failed (first (load-and-run root 'ns10.b-test)))))
+    (testing "a class that is there and whose own start failed"
+      (is (= :failed (first (load-and-run root 'ns10.c-test)))))))
 
 (deftest a-macro-that-throws-its-own-exception
   (let [root (namespaces! {"ns6/m_test.clj" (test-ns-text "ns6.m-test" "" "(defmacro m [] (throw (ex-info \"macro m: bad table\" {} (ClassNotFoundException. \"orders\"))))\n(m)")})

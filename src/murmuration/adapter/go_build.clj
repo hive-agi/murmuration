@@ -127,14 +127,16 @@
         ok? (= 0 exit)
         ;; what goes to stdout is an empty line for each package
         text (str (when-not (str/blank? out) out) err)
-        causes (when-not ok? (go-cause/causes root text))]
+        {:keys [causes broken?]} (when-not ok? (go-cause/findings root text))
+        failed? (or broken? (empty? causes))]
     (when-not ok?
-      (let [packages (distinct (map second (re-seq #"(?m)^# ([^\s\[]+)" text)))]
+      (let [packages (distinct (map second (re-seq #"(?m)^# ([^\s\[]+)" text)))
+            what (if failed? "another package could not be compiled" "the module could not be compiled")]
         (binding [*out* *err*]
           (print text)
-          (if (seq causes)
-            (run! println (outcome/lines (map #(assoc % :what "the module could not be compiled") causes)))
+          (when failed?
             (println (str "murmuration: the module does not compile"
                           (when (seq packages) (str ": " (str/join ", " packages))))))
+          (run! println (outcome/lines (map #(assoc % :what what) causes)))
           (flush))))
-    {:ok? ok? :outcome (cond ok? :green (seq causes) :not-run :else :failed)}))
+    {:ok? ok? :outcome (cond ok? :green failed? :failed :else :not-run)}))
