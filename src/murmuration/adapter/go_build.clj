@@ -2,7 +2,8 @@
   "The build that the flags of go test ask for: which flags are refused because
   the analyzer would see another build, which build tags they set, and whether
   the whole module compiles."
-  (:require [clojure.java.shell :as shell]
+  (:require [cheshire.core :as json]
+            [clojure.java.shell :as shell]
             [clojure.string :as str]
             [murmuration.adapter.go-cause :as go-cause]
             [murmuration.outcome :as outcome]))
@@ -172,6 +173,19 @@
                        :todo "install go 1.21 or later, or put -vet=off in :go-flags and run go vet yourself"
                        :said said}]))))
 
+(defn- goflags
+  "GOFLAGS as go reads it in `root`, from the environment or a settings file:
+  {:goflags text}, or the answer of go when it cannot be read. As JSON, since
+  flags in GOFLAGS itself change the printed form."
+  [root]
+  (let [{:keys [exit out] :as answer} (go! "go" "env" "-json=true" "-u=false" "-w=false" "GOFLAGS" :dir (str root))
+        text (when (= 0 exit)
+               (try (get (json/parse-string out) "GOFLAGS")
+                    (catch com.fasterxml.jackson.core.JsonProcessingException _ nil)))]
+    (if (string? text)
+      {:goflags text}
+      (assoc answer :exit 1 :sentence "murmuration: go env GOFLAGS failed, so the vet checks did not run"))))
+
 (defn- vet-module
   "Run over the whole module the vet checks that go test runs on a package: the
   answer of go, or nil with -vet=off. The last -vet of :go-flags counts, else
@@ -179,16 +193,15 @@
   cannot be read, go test itself vets."
   [{:keys [root settings]}]
   (let [{:keys [tags go-flags]} settings
-        at-root [:dir (str root)]
-        {:keys [exit out] :as asked} (apply go! "go" "env" "-json=false" "-u=false" "-w=false" "GOFLAGS" at-root)]
-    (if (not= 0 exit)
-      (assoc asked :sentence "murmuration: go env GOFLAGS failed, so the vet checks did not run")
-      (let [words (goflags-words out)
+        {text :goflags :as asked} (goflags root)]
+    (if-not text
+      asked
+      (let [words (goflags-words text)
             flag (or (vet-flag go-flags)
                      (some-> (last (filter #(= "vet" (:name %)) words)) :word vector))
             env (environment-with (map :written (filter (comp build-flags :name) words)))
             build (concat ["-buildvcs=false"] (tag-args tags) (build-args go-flags))
-            in-module (concat ["./..."] at-root [:env env])]
+            in-module ["./..." :dir (str root) :env env]]
         (when-not (re-find #"(?:=|^)off$" (str (last flag)))
           (if-let [checks (vet-checks root flag env)]
             (apply go! (concat ["go" "vet"] build checks in-module))

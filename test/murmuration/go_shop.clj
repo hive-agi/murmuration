@@ -101,7 +101,8 @@
                              (cond
                                (contains? #{"git" "tar"} (first args)) (apply real args)
                                (= ["go" "version"] (take 2 args)) {:exit 0 :out version :err ""}
-                               (contains? #{["go" "env"] ["go" "vet"]} (take 2 args)) {:exit 0 :out "" :err ""}
+                               (= ["go" "env"] (take 2 args)) {:exit 0 :out "{\"GOFLAGS\": \"\"}\n" :err ""}
+                               (= ["go" "vet"] (take 2 args)) {:exit 0 :out "" :err ""}
                                (= ["go" "test" "-n"] (take 3 args))
                                {:exit 0 :out "" :err "/go/tool/vet -printf $WORK/b001/vet.cfg\n"}
                                (= ["go" "test"] (take 2 args))

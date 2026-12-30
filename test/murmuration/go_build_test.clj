@@ -1,7 +1,8 @@
 (ns murmuration.go-build-test
   "The command lines that compile the module and of a long go test, with the
   shell stood in."
-  (:require [clojure.java.shell :as shell]
+  (:require [cheshire.core :as json]
+            [clojure.java.shell :as shell]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [murmuration.adapter.go-project :as go]
@@ -10,14 +11,16 @@
 (defn- compiling
   "Compile the module /repo with `settings`, each go command answered by
   `answer`, a function of its arguments: {:result :err :calls :options}, the
-  calls without their options."
+  calls without their options. GOFLAGS is empty unless `answer` says otherwise."
   [settings answer]
   (let [calls (atom [])
         err (java.io.StringWriter.)
         result (with-redefs [shell/sh (fn [& args]
                                         (let [[argv options] (split-with string? args)]
                                           (swap! calls conj [(vec argv) (apply hash-map options)])
-                                          (merge {:exit 0 :out "" :err ""} (answer (vec argv)))))]
+                                          (merge {:exit 0 :err ""
+                                                  :out (if (= "env" (second argv)) "{\"GOFLAGS\": \"\"}\n" "")}
+                                                 (answer (vec argv)))))]
                  (binding [*err* err]
                    ((:compile go/adapter) {:root "/repo" :settings settings})))]
     {:result result :err (str err) :calls (map first @calls) :options (map second @calls)}))
@@ -100,8 +103,10 @@
         (is (= {:ok? false :outcome :not-run} result))
         (is (str/includes? err "murmuration: go vet could not check the module, a dependency of the project is missing"))))
     (testing "GOFLAGS cannot be read"
-      (is (= [{:ok? false :outcome :failed} ["list" "env"]]
-             ((juxt :result :commands) (run [] {"env" {:exit 1 :err "go: no\n"}})))))
+      (doseq [answer [{:exit 1 :err "go: no\n"} {:out "-tags=y\n"} {:out "{}"} {:out ""}]]
+        (let [{:keys [result commands err]} (run [] {"env" answer})]
+          (is (= [{:ok? false :outcome :failed} ["list" "env"]] [result commands]))
+          (is (str/includes? err "murmuration: go env GOFLAGS failed, so the vet checks did not run")))))
     (testing "a go whose list cannot be read: go test itself vets, and runs no test"
       (doseq [unread [{:err "vet, in words of another go\n"} {:exit 2 :err vet-line}]]
         (let [{:keys [commands calls]} (run ["-race" "-vet=printf" "-short"] {"test -n" unread})]
@@ -117,14 +122,14 @@
   (let [run (fn [go-flags goflags & [unread?]]
               (let [r (compiling {:tags [] :go-flags go-flags}
                                  #(case (command %)
-                                    "env" {:out (str goflags "\n")}
+                                    "env" {:out (json/generate-string {:GOFLAGS goflags})}
                                     "test -n" {:err (if unread? "" vet-line)}
                                     nil))
                     by-command (zipmap (map command (:calls r)) (map vector (:calls r) (:options r)))]
                 (assoc r :by by-command :commands (map command (:calls r)))))
         given (fn [r nm] (get-in r [:by nm 1 :env "GOFLAGS"]))]
     (testing "build flags stay as they are written, quotes too"
-      (doseq [flags ["-tags=a,b -mod=mod --race -trimpath"
+      (doseq [flags ["-tags=a,b -mod=mod --race -trimpath -compiler=gc -buildvcs=false"
                      "'-gcflags=all=-N -l' \"-ldflags=-X 'm.V=1'\" -modfile=x.mod -overlay=o.json"]
               nm ["test -n" "vet"]]
         (is (= flags (given (run [] flags) nm)))))
@@ -144,10 +149,10 @@
       (is (= ["list" "env"] (:commands (run [] "-race --vet=off"))))
       (is (= ["list" "env"] (:commands (run ["-vet=off"] "-vet=printf"))))
       (let [asked #(get-in % [:by "test -n" 0])]
-        (is (some #{"-vet=printf"} (asked (run [] "-vet=off -vet=printf"))))
+        (is (some #{"-vet=printf"} (asked (run [] "-vet=off '-vet=printf'"))))
         (is (= ["-vet=slog"] (filter #(str/starts-with? % "-vet") (asked (run ["-vet=slog"] "-vet=off")))))))
     (testing "the question itself is not changed by GOFLAGS, nor changes the settings of go"
-      (is (= ["go" "env" "-json=false" "-u=false" "-w=false" "GOFLAGS"] (get-in (run [] "") [:by "env" 0]))))))
+      (is (= ["go" "env" "-json=true" "-u=false" "-w=false" "GOFLAGS"] (get-in (run [] "") [:by "env" 0]))))))
 
 (deftest the-tags-of-goflags-stay-beside-that-of-race
   (let [tags (fn [settings]
