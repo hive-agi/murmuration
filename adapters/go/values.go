@@ -812,6 +812,11 @@ func (v *values) ofResult(at *place, call *ast.CallExpr, fn *types.Func, result 
 	unbounded := answer{unbounded: call.Pos()}
 	id, ok := v.idOf(fn)
 	if !ok || v.functions[id] == nil {
+		for _, arg := range call.Args { // it may hand on a part of what it gets
+			if v.of(at, arg, nil, bound, open).unknown().climbs {
+				unbounded.climbs = true
+			}
+		}
 		return unbounded
 	}
 	callee := v.functions[id]

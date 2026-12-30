@@ -422,6 +422,14 @@ func TestX(t *testing.T) {
 	_, _ = os.ReadFile(filepath.Join(dir, back + "/testdata", "a.txt"))
 }
 `},
+		{"a relative path that a library changes", "os path/filepath strings", `
+func TestX(t *testing.T) {
+	here, _ := os.Getwd()
+	dir := t.TempDir()
+	back, _ := filepath.Rel(dir, here)
+	_, _ = os.ReadFile(filepath.Join(dir, strings.TrimSpace(back), "testdata", "a.txt"))
+}
+`},
 		{"a relative path that is one of two values", "os path/filepath", `
 func TestX(t *testing.T) {
 	here, _ := os.Getwd()
