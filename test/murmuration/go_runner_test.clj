@@ -139,6 +139,78 @@
                                         :answer (fn [_] {:exit 1 :out "" :err "go: -race requires cgo\n"}))]
         (is (= [:not-run ["m/a.TestA" "m/b.TestB"]] ((juxt :outcome :missing) result)))))))
 
+(deftest an-error-of-the-project-that-no-package-claims
+  (let [no-cc (concat (build-output "runtime/cgo" "# runtime/cgo" "cgo: C compiler \"/nowhere/cc\" not found: exec: \"/nowhere/cc\": stat /nowhere/cc: no such file or directory")
+                      [{:Action "fail" :Package "m/b" :FailedBuild "runtime/cgo"}])
+        no-module (concat (build-output "m/b" "# m/b" "b/b_test.go:3:8: no required module provides package example.invalid/x; to add it:" "\tgo get example.invalid/x")
+                          [{:Action "fail" :Package "m/b" :FailedBuild "m/b"}])]
+    (doseq [[what missing said] [["compiler" no-cc "a program is missing: the C compiler /nowhere/cc"]
+                                 ["module" no-module "a dependency of the project is missing: no module of go.mod has the package example.invalid/x"]]
+            [kind line] {"type error" "d/d.go:5:13: cannot use \"s\" (untyped string constant) as int value in variable declaration"
+                         "assembler error" "d/d_amd64.s:2: unrecognized instruction \"NOSUCHOP\""}
+            beside? [true false]
+            first? [true false]]
+      (testing (str what ", " kind (when beside? ", beside a package that passed"))
+        (let [broken (build-output "m/d" "# m/d" line)
+              {:keys [result err]}
+              (run-tests (cond-> {"m/b" ["TestB"]} beside? (assoc "m/p" ["TestP"]))
+                         :answer (fn [_] {:exit 1 :err ""
+                                          :out (apply events (concat (when first? broken) missing (when-not first? broken)
+                                                                     (when beside? (passed "m/p" "TestP"))))}))]
+          (is (= [:failed ["m/b.TestB"]] ((juxt :outcome :missing) result)))
+          (is (str/includes? err (str "did not run the selected test: m/b.TestB\n  # m/d\n  " line "\n")) "the error is quoted")
+          (is (str/includes? err said) "and what is missing is said"))))
+    (testing "go names the error of the project, and no package claims what is missing"
+      (let [{:keys [result err]}
+            (run-tests {"m/b" ["TestB"] "m/p" ["TestP"]}
+                       :answer (fn [_] {:exit 1 :err ""
+                                        :out (apply events (concat (butlast no-cc) (build-output "m/d" "# m/d" "d/d.go:5:13: undefined: x")
+                                                                   [{:Action "fail" :Package "m/b" :FailedBuild "m/d"}]
+                                                                   (passed "m/p" "TestP")))}))]
+        (is (= :failed (:outcome result)))
+        (is (str/includes? err "m/b.TestB\n  # m/d\n  d/d.go:5:13: undefined: x\nmurmuration: "))
+        (is (str/includes? err "a program is missing: the C compiler /nowhere/cc"))))
+    (testing "a go before 1.24 writes both to stderr: only the error is quoted"
+      (let [{:keys [result err]}
+            (run-tests {"m/b" ["TestB"] "m/p" ["TestP"]}
+                       :answer (fn [_] {:exit 1
+                                        :err (str (str/join (map :Output (butlast no-cc))) "# m/d\nd/d.go:5:13: undefined: x\n")
+                                        :out (apply events (concat [{:Action "output" :Package "m/b" :Output "FAIL\tm/b [build failed]\n"}
+                                                                    {:Action "fail" :Package "m/b"}]
+                                                                   (passed "m/p" "TestP")))}))]
+        (is (= :failed (:outcome result)))
+        (is (str/includes? err "m/b.TestB\n  # m/d\n  d/d.go:5:13: undefined: x\nmurmuration: "))
+        (is (str/includes? err "a program is missing: the C compiler /nowhere/cc"))))
+    (testing "an unknown error that go names stays one, whatever else is missing"
+      (let [{:keys [result err]}
+            (run-tests {"m/b" ["TestB"] "m/p" ["TestP"]}
+                       :answer (fn [_] {:exit 1 :err ""
+                                        :out (apply events (concat (butlast no-cc) (build-output "m/d" "something new")
+                                                                   [{:Action "fail" :Package "m/b" :FailedBuild "m/d"}]
+                                                                   (passed "m/p" "TestP")))}))]
+        (is (= :failed (:outcome result)))
+        (is (str/includes? err "m/b.TestB\n  something new\n"))))))
+
+(deftest a-package-that-fails-by-itself-does-not-lack-what-its-neighbour-lacks
+  (let [says (fn [pkg text] {:Action "output" :Package pkg :Output (str text "\n")})
+        a-left [(says "m/a" "no database") (says "m/a" "exit status 3") (says "m/a" "FAIL\tm/a\t0.003s") {:Action "fail" :Package "m/a"}]
+        no-module "# m/b\nb/b_test.go:3:8: no required module provides package example.invalid/x; to add it:\n\tgo get example.invalid/x\n"
+        no-cc "# runtime/cgo\ncgo: C compiler \"/nowhere/cc\" not found: exec: \"/nowhere/cc\": stat /nowhere/cc: no such file or directory\n"]
+    (doseq [[label err b-left] [["a module, the line of go no event" no-module ["FAIL\tm/b [setup failed]"]]
+                                ["the C compiler" no-cc [(says "m/b" "FAIL\tm/b [build failed]") {:Action "fail" :Package "m/b"}]]
+                                ["the build output as text" no-module [{:Action "start" :Package "m/b"} (says "m/b" "FAIL\tm/b [setup failed]")
+                                                                       {:Action "fail" :Package "m/b" :FailedBuild "m/b"}]]
+                                ["go says nothing of the neighbour" no-module []]]]
+      (testing label
+        (let [{:keys [result err]}
+              (run-tests {"m/a" ["TestA"] "m/b" ["TestB"]}
+                         :answer (fn [_] {:exit 1 :err err :out (apply events (concat b-left a-left))}))]
+          (is (= [:failed ["m/a.TestA" "m/b.TestB"]] ((juxt :outcome :missing) result)))
+          (is (str/includes? err "murmuration: go test did not run the selected test: m/a.TestA\nmurmuration: 1 of 2 selected tests not run, "))))
+      (testing (str label ", and the neighbour passed")
+        (is (= :not-run (:outcome (:result (run-tests {"m/p" ["TestP"] "m/b" ["TestB"]}
+                                                      :answer (fn [_] {:exit 1 :err err :out (apply events (concat b-left (passed "m/p" "TestP")))}))))))))))
+
 (deftest the-output-of-a-package-is-not-mixed-with-that-of-another
   (let [says (fn [pkg text] {:Action "output" :Package pkg :Output (str text "\n")})
         {:keys [out]}

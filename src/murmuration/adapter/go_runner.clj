@@ -149,26 +149,49 @@
           {:ran #{} :skipped #{} :failed #{} :red? false}
           events))
 
-(defn- go-lines
-  "The lines go itself wrote about `pkg`, not those of a test: what the build
-  said that go names as the one that failed. Without such a build, and in a call
-  for one package, also those that no package claims."
-  [pkg several? events err]
-  (let [failed-builds #(set (keep :FailedBuild %))
-        own (failed-builds (filter #(= pkg (:Package %)) events))
-        claimed (failed-builds events)
-        said (fn [whose?] (->> events
-                               (filter #(and (= "build-output" (:Action %)) (whose? (:ImportPath %))))
-                               (map :Output)
-                               str/join
-                               str/split-lines
-                               (remove str/blank?)))
-        mine (said #(contains? own %))]
-    (if (and several? (seq mine))
-      mine
-      (concat mine
-              (said #(not (contains? claimed %)))
-              (remove str/blank? (str/split-lines (str err)))))))
+(defn- built?
+  "Did go build the tests of `pkg`, whose events are `own`, so that it failed by
+  itself? A go before 1.24 says only in a line of text that it did not."
+  [pkg own]
+  (let [not-built (re-pattern (str "FAIL\t" (java.util.regex.Pattern/quote pkg) " \\[(?:build|setup) failed\\]\\s*"))]
+    (and (boolean (some #(= "fail" (:Action %)) own))
+         (not-any? #(or (:FailedBuild %) (re-matches not-built (str (:Output %)))) own))))
+
+(defn- blocks
+  "The lines of `text` that are not blank, in groups: each \"# <package>\" begins
+  a new one."
+  [text]
+  (reduce (fn [found line]
+            (if (or (empty? found) (str/starts-with? line "# "))
+              (conj found [line])
+              (conj (pop found) (conj (peek found) line))))
+          []
+          (remove str/blank? (str/split-lines (str text)))))
+
+(defn- why-not-run
+  "Why no test of `pkg`, whose events are `own`, ran in a call that said `events`
+  and `err`: {:causes [cause] :failed? bool :said [line]}. What go names as the
+  failed build of the package counts, and what no package claims, unless the
+  package was built. An error in the source makes it failed, whatever else is
+  missing, and so does a failed build that go names and nobody here knows."
+  [root pkg several? events own err]
+  (when-not (and several? (built? pkg own))
+    (let [failed-builds #(set (keep :FailedBuild %))
+          [named claimed] (map failed-builds [own events])
+          output (filter #(= "build-output" (:Action %)) events)
+          said (fn [whose?]
+                 (for [path (distinct (map :ImportPath output)) :when (whose? path)
+                       block (blocks (str/join (map :Output (filter #(= path (:ImportPath %)) output))))]
+                   block))
+          judge (fn [found] (map #(assoc (go-cause/findings root (str/join "\n" %)) :lines %) found))
+          mine (judge (said #(contains? named %)))
+          judged (concat mine (judge (concat (said #(not (contains? claimed %))) (blocks err))))
+          causes (vec (distinct (mapcat :causes judged)))
+          broken (or (seq (filter :broken? judged))
+                     (when (every? (comp empty? :causes) mine) (seq mine)))]
+      {:causes causes
+       :failed? (boolean (or broken (empty? causes)))
+       :said (mapcat :lines (or broken (when (empty? causes) judged)))})))
 
 (defn- run-call
   "Run `packages` (package -> tests) in one call and compare them with what go
@@ -176,7 +199,8 @@
   [names] :skipped [names] :failed [names]}, the names with their package. The
   exit code of the call counts for a package, unless go says that this one passed
   and another did not. When no test of a package ran at all, :causes are what go
-  says is missing, and without one :said are its lines."
+  says is missing, :said its lines about any other error, and :stopped? is true
+  when there is no other error."
   [seam packages]
   (let [{:keys [exit out err]} (go-test seam packages)
         several? (some? (next packages))
@@ -187,17 +211,17 @@
         found (for [[pkg tests] packages
                     :let [own (get by-owner pkg)
                           reported (outcome pkg (concat own (get by-owner nil)))]]
-                (assoc reported :pkg pkg :tests tests
+                (assoc reported :pkg pkg :tests tests :own own
                        :passed? (and (not (:red? reported))
                                      (some #(and (nil? (:Test %)) (contains? #{"pass" "skip"} (:Action %))) own))))
         blamed? (not-every? :passed? found)]
-    (vec (for [{:keys [pkg tests ran skipped failed red? passed?]} found
+    (vec (for [{:keys [pkg tests own ran skipped failed red? passed?]} found
                :let [full (partial map #(str pkg "." %))
                      exit (if (and passed? blamed?) 0 exit)
-                     said (when (and (empty? ran) (not (zero? exit))) (go-lines pkg several? events err))
-                     causes (go-cause/causes (:root seam) (str/join "\n" said))]]
+                     {:keys [causes failed? said]} (when (and (empty? ran) (not (zero? exit)))
+                                                     (why-not-run (:root seam) pkg several? events own err))]]
            {:exit exit :red? red? :pkg pkg
-            :causes causes :said (when (empty? causes) said)
+            :causes causes :said said :stopped? (boolean (and (seq causes) (not failed?)))
             :missing (full (remove ran tests)) :skipped (full skipped) :failed (full failed)}))))
 
 ;; -------------------------------------------------------------- the whole run
@@ -244,7 +268,7 @@
                              (calls (by-package names) (by-package (:skip plan))
                                     (build/for-one-package? (:go-flags settings)))))
         all (fn [k rs] (vec (sort (distinct (mapcat k rs)))))
-        {stopped true others false} (group-by (comp boolean seq :causes) results)
+        {stopped true others false} (group-by :stopped? results)
         not-missing (only-compiled plan)
         missing (vec (remove not-missing (all :missing others)))
         left-out (vec (remove not-missing (all :missing stopped)))
@@ -253,6 +277,7 @@
         hidden (filter #(and (:red? %) (zero? (:exit %))) others)
         total (count (distinct names))
         what (cond
+               (empty? stopped) "another package could not be compiled"
                (empty? left-out) "an example could not be compiled"
                (< (count left-out) total) (str (count left-out) " of " total " selected tests not run"))
         errors (cond-> []
@@ -264,9 +289,9 @@
                  (seq hidden)
                  (conj (str "murmuration: failed, although go test left with exit code 0: "
                             (str/join ", " (mapcat #(or (seq (sort (:failed %))) [(:pkg %)]) hidden))))
-                 (seq stopped)
+                 true
                  (into (outcome/lines (map #(cond-> % what (assoc :what what))
-                                           (mapcat :causes stopped)))))]
+                                           (mapcat :causes (concat stopped others))))))]
     (binding [*out* *err*]
       (run! println errors)
       (flush))

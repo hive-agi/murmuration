@@ -222,6 +222,36 @@
           (is (str/includes? (:err r) (str "murmuration: 1 of 2 selected tests not run, " missing)))
           (is (nil? (baseline/load root))))))))
 
+(deftest an-error-of-the-project-beside-something-missing
+  (when-let [analyzer (shop/build-analyzer!)]
+    (let [b-test (fn [imports body] {"b/b_test.go" (test-file "b" imports (str "func TestB(t *testing.T) { " body " }"))})
+          module-1-23 {"go.mod" "module m\n\ngo 1.23\n"}
+          no-cc {"GOPROXY" "off" "CGO_ENABLED" "1" "CC" "/nowhere/cc"}
+          compiler "a program is missing: the C compiler /nowhere/cc"
+          module "a dependency of the project is missing: the module of example.invalid/x"
+          uses-cgo (assoc module-1-23 "c/c.go" "package c\n\n// int f() { return 1; }\nimport \"C\"\n\nfunc F() int { return int(C.f()) }\n")
+          leaves {"a/a_test.go" (test-file "a" ["os"] "func TestMain(m *testing.M) { println(\"no database\"); os.Exit(3) }\n" "func TestA(t *testing.T) {}")}
+          b-x (merge (update needs-x "go.mod" str/replace "go 1.24" "go 1.23") (b-test ["example.invalid/x"] "x.F()"))
+          b-c (merge uses-cgo (b-test ["m/c"] "c.F()"))
+          b-cd (merge uses-cgo (b-test ["m/c" "m/d"] "c.F(); d.G()"))]
+      (doseq [[label files env missing said]
+              [["a type error" (assoc b-cd "d/d.go" "package d\n\nfunc G() {}\n\nvar X int = \"s\"\n") no-cc compiler "  d/d.go:5:13: "]
+               ["an error of the assembler" (assoc b-cd "d/d.go" "package d\n\nfunc G()\n" "d/d.s" "TEXT ·G(SB),4,$0\n\tNOSUCHOP\n\tRET\n")
+                no-cc compiler "NOSUCHOP"]
+               ["a TestMain that leaves, and a module" (merge b-x leaves) {"GOPROXY" "off"} module "did not run the selected test: m/a.TestA\n"]
+               ["a TestMain that leaves, and the C compiler" (merge b-c leaves) no-cc compiler "did not run the selected test: m/a.TestA\n"]
+               ["the same with the build output as text" (merge b-x leaves) {"GOPROXY" "off" "GODEBUG" "gotestjsonbuildtext=1"}
+                module "did not run the selected test: m/a.TestA\n"]]
+              beside? [true false]]
+        (testing (str label (when beside? ", beside a package that passed"))
+          (let [root (module! analyzer (cond-> files beside? (assoc "p/p_test.go" (str/replace passes "package lib" "package p"))))
+                r (go-run root env)
+                own (str/join "\n" (own-words (:err r)))]
+            (is (= 1 (:code r)) (:err r))
+            (is (str/includes? own said) own)
+            (is (str/includes? own missing) own)
+            (is (nil? (baseline/load root)))))))))
+
 (def ^:private two
   "A module of the project beside m, whose package old was renamed to new."
   {"two/go.mod" "module corp.example/two\n\ngo 1.24\n"
