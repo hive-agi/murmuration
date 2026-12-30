@@ -42,6 +42,8 @@ type Graph struct {
 	Edges         []Edge              `json:"edges"`
 	Unresolved    []string            `json:"unresolved"`
 	Bounds        map[string][]string `json:"bounds"`
+	// Uncertain says for each subject with an edge to "*" why it has one.
+	Uncertain map[string][]string `json:"uncertain,omitempty"`
 }
 
 // Subject is one unit a change can move. Interface and Body are texts the
@@ -86,26 +88,25 @@ type span struct {
 }
 
 type analyzer struct {
-	root            string
-	modPath         string
-	fset            *token.FileSet
-	pkgs            map[string]*packages.Package
-	texts           map[string]string
-	subjects        []Subject
-	edges           []Edge
-	tests           []string
-	unresolved      map[string]bool // subject ids that are uncertain lookups
-	covered         map[string][]span
-	owners          map[string][]span
-	fileMod         map[string]string
-	illTyped        map[string]bool
-	unresolvedEdges []string
-	pkgMembers      map[string][]string
-	fileSubjects    map[string]bool
-	dirFailed       map[string]bool // directories whose walk or file read failed (T1)
-	subjectIDs      map[string]bool
-	bounds          map[string][]string
-	textErr         error
+	root         string
+	modPath      string
+	fset         *token.FileSet
+	pkgs         map[string]*packages.Package
+	texts        map[string]string
+	subjects     []Subject
+	edges        []Edge
+	tests        []string
+	reasons      map[string]map[string]bool // why a subject is an uncertain lookup
+	covered      map[string][]span
+	owners       map[string][]span
+	fileMod      map[string]string
+	illTyped     map[string]bool // packages that are uncertain as a whole
+	pkgMembers   map[string][]string
+	fileSubjects map[string]bool
+	dirFailed    map[string]bool // directories whose walk or file read failed (T1)
+	subjectIDs   map[string]bool
+	bounds       map[string][]string
+	textErr      error
 }
 
 func (a *analyzer) addSubject(s Subject, rel string, from, to int) {
@@ -118,8 +119,19 @@ func (a *analyzer) addSubject(s Subject, rel string, from, to int) {
 
 func (a *analyzer) addEdge(e Edge) { a.edges = append(a.edges, e) }
 
-// addUnresolved marks a subject as an uncertain lookup: it depends on "*".
-func (a *analyzer) addUnresolved(id string) { a.unresolved[id] = true }
+// uncertain marks a subject as an uncertain lookup: it depends on "*", and why,
+// with the place in the source when there is one.
+func (a *analyzer) uncertain(id string, at token.Pos, why string) {
+	a.addEdge(unresolvedEdge(id))
+	if at.IsValid() {
+		pos := a.fset.Position(at)
+		why += ", " + a.rel(pos.Filename) + ":" + strconv.Itoa(pos.Line)
+	}
+	if a.reasons[id] == nil {
+		a.reasons[id] = map[string]bool{}
+	}
+	a.reasons[id][why] = true
+}
 
 // ownersAt answers every subject whose span covers off: a whole ValueSpec of
 // several names belongs to each of its non-blank names (S10), so an offset in
@@ -199,7 +211,7 @@ func analyzeRevision(dir string, tags []string, tolerant bool) (*Graph, error) {
 		fset:         fset,
 		pkgs:         map[string]*packages.Package{},
 		texts:        map[string]string{},
-		unresolved:   map[string]bool{},
+		reasons:      map[string]map[string]bool{},
 		covered:      map[string][]span{},
 		owners:       map[string][]span{},
 		fileMod:      map[string]string{},
@@ -244,9 +256,10 @@ func analyzeRevision(dir string, tags []string, tolerant bool) (*Graph, error) {
 	a.typeShapeEdges()
 	a.testMainEdges()
 	a.testBinaryEdges()
-	a.fileReadEdges(paths)
+	v := newValues(a, paths)
+	a.fileReadEdges(paths, v)
 	a.fuzzCorpusEdges(paths)
-	a.stringPathEdges(paths)
+	a.stringPathEdges(paths, v)
 	a.uncertainReaderEdges(paths)
 	a.embedEdges(paths)
 	a.uncertainEdges(paths)
@@ -284,7 +297,7 @@ func within(root, dir string) bool {
 func (a *analyzer) processPackage(pkgPath string, p *packages.Package) {
 	modID := "go:" + pkgPath
 	if len(p.Errors) > 0 || p.IllTyped || len(p.TypeErrors) > 0 {
-		a.illTyped[pkgPath] = true
+		a.uncertainPackage(pkgPath, "the package does not type-check")
 	}
 	files := make([]string, 0, len(p.Syntax))
 	stripped := map[string]string{}
@@ -552,18 +565,12 @@ func (a *analyzer) graph() *Graph {
 	// every test whose binary links it always runs. The rest of the module is
 	// not marked: :unresolved stays empty.
 	for pkgPath := range a.illTyped {
-		a.unresolved["go:"+pkgPath] = true
-	}
-	for id := range a.unresolved {
-		a.edges = append(a.edges, unresolvedEdge(id))
-		pkgPath := strings.TrimPrefix(id, "go:")
 		binary := testBinary(pkgPath) + ".test"
-		for _, s := range a.subjects {
-			if s.Module != pkgPath && s.Module != binary {
-				continue
-			}
-			if s.ID != id {
-				a.edges = append(a.edges, unresolvedEdge(s.ID))
+		for why := range a.reasons["go:"+pkgPath] {
+			for _, s := range a.subjects {
+				if s.Module == pkgPath || s.Module == binary {
+					a.uncertain(s.ID, token.NoPos, why)
+				}
 			}
 		}
 	}
@@ -595,6 +602,13 @@ func (a *analyzer) graph() *Graph {
 	if bounds == nil {
 		bounds = map[string][]string{}
 	}
+	uncertain := make(map[string][]string, len(a.reasons))
+	for id, whys := range a.reasons {
+		for why := range whys {
+			uncertain[id] = append(uncertain[id], why)
+		}
+		sort.Strings(uncertain[id])
+	}
 	return &Graph{
 		FormatVersion: 1,
 		Lang:          lang,
@@ -603,6 +617,7 @@ func (a *analyzer) graph() *Graph {
 		Edges:         edges,
 		Unresolved:    []string{},
 		Bounds:        bounds,
+		Uncertain:     uncertain,
 	}
 }
 

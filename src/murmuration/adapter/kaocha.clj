@@ -31,7 +31,10 @@
             [kaocha.plugin :refer [defplugin]]
             [kaocha.result :as result]
             [kaocha.testable :as testable]
-            [murmuration.adapter.selection :as selection]))
+            [murmuration.adapter.load-error :as load-error]
+            [murmuration.adapter.project-names :as project-names]
+            [murmuration.adapter.selection :as selection]
+            [murmuration.outcome :as outcome]))
 
 (defn- root-of [config]
   (or (:murmuration/root config) (System/getProperty "user.dir")))
@@ -181,6 +184,20 @@
          (zero? (+ (or (:kaocha.result/error totals) 0)
                    (or (:kaocha.result/fail totals) 0))))))
 
+(defn- not-run-lines
+  "What to say when test namespaces did not load because a dependency is missing.
+  kaocha counts each as an error, and its exit code stays its own."
+  [result-map]
+  (let [own? (project-names/own-namespace?
+              (root-of result-map)
+              (mapcat #(concat (:kaocha/source-paths %) (:kaocha/test-paths %)) (:kaocha.result/tests result-map))
+              [])
+        causes (keep #(some-> (:kaocha.testable/load-error %) (load-error/cause own?))
+                     (all-testables result-map))
+        n (count causes)]
+    (outcome/lines (map #(assoc % :what (str n " test " (if (= 1 n) "namespace" "namespaces") " not run"))
+                        causes))))
+
 (defn- focused-line [keys]
   (str "murmuration: nothing recorded, a :kaocha.filter/focus-meta key ("
        (str/join " " keys) ") selected tests and the rest did not run"))
@@ -257,6 +274,7 @@
              hit (when (seq focus-keys)
                    (filter #(meta-marked? result-map [%]) focus-keys))
              dropped (unexplained result-map (:murmuration/decision result-map))]
+         (run! println (not-run-lines result-map))
          (cond
            (seq hit)
            (println (focused-line (vec hit)))

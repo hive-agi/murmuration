@@ -122,11 +122,11 @@ func TestAssets(t *testing.T) {
 	g := mustAnalyze(t, dir)
 	tid := "test:go:shop-go/cart.TestAssets"
 	for _, id := range []string{"file:cart/assets/", "file:assets/"} {
-		if !hasEdge(g, tid, id, "reads-resource") {
-			t.Errorf("TestAssets has no reads-resource edge to %s", id)
+		if !hasEdge(g, "go:shop-go/cart.assets", id, "reads-resource") {
+			t.Errorf("assets has no reads-resource edge to %s", id)
 		}
 	}
-	if hasEdge(g, tid, "*", "names-at-run-time") {
+	if testReaches(g, tid, "*") {
 		t.Errorf("the bare directory name is still an uncertain lookup")
 	}
 	got := reachAfterEditIn(t, setup, "cart/assets/local.txt", "local", "near")
@@ -160,13 +160,14 @@ func TestRuleNonDirectoryStringsStayUncertain(t *testing.T) {
 			write(t, dir, "report/testdata/notes/a.txt", "alpha\n")
 			write(t, dir, "report/fileword_test.go", `package report_test
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func TestWord(t *testing.T) {
 	word := "`+c.lit+`"
-	if word == "" {
-		t.Fatal("word")
-	}
+	_ = os.Setenv("WORD", word)
 }
 `)
 			g := mustAnalyze(t, dir)

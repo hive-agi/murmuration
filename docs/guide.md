@@ -184,8 +184,11 @@ M='{:deps {io.github.hive-agi/murmuration {:mvn/version "0.1.2"}}}'
 clojure -Sdeps "$M" -M -m murmuration.run
 ```
 
-This calls `go test` for each package that has a selected test, always with
-`-count=1`, so a cached result never stands for a run. The exit code is 1
+This calls `go test` for the packages that have a selected test, always with
+`-count=1`, so a cached result never stands for a run. As with `go test ./...`,
+tests of different packages run at the same time. When packages share something,
+such as one database, put `-p=1` in `:go-flags`. The output of a package is
+printed when the package ends. The exit code is 1
 
 - when a test fails, also when a `TestMain` hides that from `go test`,
 - when a selected test did not run, for example because another test of its
@@ -195,7 +198,8 @@ This calls `go test` for each package that has a selected test, always with
   It links no program and writes no file.
 
 It is 2 when no plan can be made, for example because of a syntax error or a
-package with tests that does not load.
+package with tests that does not load, and when the tests could not run because
+something is [missing](#when-the-tests-cannot-run).
 Running tests needs 0.1.1 or later; 0.1.0 only makes the plan.
 
 - The first run runs everything. A green run is recorded, and the next one
@@ -230,7 +234,8 @@ while read -r package tests; do
 done
 ```
 
-When everything has to run, the plan lists every test and `all?` says why.
+When everything has to run, the plan lists every test, `all?` says why and
+`because` names the files or settings that did it.
 
 | Option | |
 |---|---|
@@ -251,14 +256,17 @@ Settings are optional, in a `murmuration.edn` next to `go.mod`:
 
 - `:go-flags` go to `go test` as they are, after the package. Refused are
   `-tags` (use `:tags`), `-mod`, `-modfile` and `-compiler` (set them in
-  `GOFLAGS`), `-overlay`, and `-coverprofile`, which each package would
-  overwrite.
+  `GOFLAGS`), `-overlay`, and `-coverprofile`: `go test` may be called more than
+  once, and each call would overwrite the file. With a flag that `go test`
+  accepts for one package only, such as `-cpuprofile`, the packages run one
+  after the other.
 - `:aside` does not hide a file that a test reads by a literal path, that is
   embedded, or that the build reads.
-- A test file that reads a file by a literal path depends on that file. A
-  computed path, a file read by code outside the test files, a started program
-  or a changed working directory makes the test run on every change of a file
-  that git does not ignore.
+- A test file that reads a file depends on that file when the source says which
+  one it is, [see below](#which-files-a-go-test-reads). A computed path, a file
+  read by code outside the test files, a started program or a changed working
+  directory makes the test run on every change of a file that git does not
+  ignore. The plan [says which it was](#why-a-test-runs-on-every-change).
 - A change in `go.mod`, `go.sum`, `vendor`, a nested module or an assembly or C
   file runs everything.
 - Not seen: environment variables, databases and other services, and a file that
@@ -271,6 +279,65 @@ Settings are optional, in a `murmuration.edn` next to `go.mod`:
   compiled and not run, as `go test` does.
 - The output of a package is printed when its tests are done, not while they
   run.
+
+### Which files a Go test reads
+
+From 0.1.3 on. Before that only a path written as one literal counted.
+
+The analyzer follows a path through the source. All of these name their files:
+
+```go
+const cases = "../../docs/cases"
+
+func load(t *testing.T, name string) []byte {
+	b, err := os.ReadFile(filepath.Join(cases, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestOne(t *testing.T) { load(t, "one.json") } // depends on one.json only
+```
+
+- **Constants and variables.** A constant, `+`, `filepath.Join`, `Dir`, `Base`,
+  `Clean` and `Abs`, and a local variable with every value it is given. A
+  variable of a package is not followed.
+- **Lists.** An element of a list or a map, also in a table of cases, is any of
+  the elements that the source writes, as long as the list is not changed or
+  handed on.
+- **Helpers.** A function is followed to each of its callers, and to what it
+  returns. A method, a closure's own parameter, a named result, a function that
+  calls itself and one that is used as a value are not.
+- **Directories.** `os.ReadDir`, `filepath.WalkDir`, `filepath.Glob` and the like
+  depend on every file below the directory. One that reads the whole module runs
+  on every change.
+- **Temporary directories.** What lies in `t.TempDir()` or
+  `os.MkdirTemp("", ...)` is no file of the module. Its name has to be sure not
+  to lead out again: one the source writes, `t.Name()` in the test function
+  itself, the `Name()` of a directory entry, or one made with `strconv.Itoa` or
+  from integers with `fmt.Sprintf`. Any other computed name, and a use of
+  `os.Symlink`, makes the test run on every change.
+- **Environment variables.** The value is never used, also when it is set: the
+  tests may run with another one. A path that can come from `os.Getenv` makes the
+  test run on every change.
+
+### Why a test runs on every change
+
+From 0.1.3 on, the plan ends with the reason and the place in the source, and the
+tests behind it:
+
+```
+runs on every change:
+  os.ReadFile of a computed path, report/report_test.go:43
+    1 test: shop-go/report.TestReceiptComputed
+```
+
+One helper can hold many tests, so the causes with the most tests come first.
+With `--format json` they are in `always`, a list of `cause` and `tests`. When a
+test has several causes in different places, the plan names the nearest, and the
+next one after you change that. A cause that ends with "(before the change)" is
+gone from the working tree and counts for this plan only.
 
 ## Other dialects of Clojure
 
@@ -385,6 +452,46 @@ reads files or starts programs and is missing there can cost a miss.
   `bb.edn`), Basilisp, and whatever is on the classpath of the JVM that makes the
   plan. The dependencies in a `cljrs.edn` are not read.
 - A change of the runtime itself is not seen. Run everything after you update it.
+
+## When the tests cannot run
+
+From 0.1.3 on. Before that a selected Go test that could not start is named and the
+exit code is 1, whatever the reason.
+
+| Outcome | Exit code | |
+|---|---|---|
+| green | 0 | every selected test ran and passed |
+| failed | 1 | a test failed, or the project does not compile or load (2 for a Go syntax error: no plan can be made) |
+| not run: a program is missing | 2 | `go`, `git`, the analyzer, or the C compiler that `-race` and cgo need |
+| not run: a program does not fit | 2 | an analyzer of another version, or a `go` older than `go.mod` asks for |
+| not run: a dependency is missing | 2 | a Go module that cannot be fetched, or a namespace or class that is not on the classpath |
+
+- A run that ends as not run is never recorded. It says what is missing and what
+  to do, and quotes the line of the tool.
+- When other tests failed, or the project does not compile either, both are said
+  and the code is 1. `cognitect` differs, see below.
+- A package or namespace of the project itself that is not there, after a rename
+  for example, is no missing dependency: failed. In Clojure a namespace or class
+  counts as the project's own when it shares its first segment with a namespace of
+  the project, or the first two behind `com`, `org`, `net`, `io` and `clojure`.
+- A message that murmuration does not know is not guessed: failed, with the lines
+  of the tool.
+- When a Go module is missing for a tested package, neither that package nor the
+  packages without tests are compiled in that run, so a type error in one of them
+  shows in the next.
+
+`murmuration.run` and `murmuration.adapter.cognitect` end with these codes. When
+`cognitect` cannot make a plan, because `git` is missing for example, it runs
+everything instead.
+
+`cognitect` and kaocha load the test namespaces themselves:
+
+- `cognitect` stops at the first one that does not load, before any test runs,
+  and only that one is said. When it lacks a library the code is 2, also when
+  another namespace does not compile or a test would fail.
+- kaocha stops a suite at the first one that does not load, so more namespaces
+  may not have run than murmuration names. The exit code stays its own, the
+  number of errors and failures: 2 when two suites each lack a library.
 
 ## How it decides
 
