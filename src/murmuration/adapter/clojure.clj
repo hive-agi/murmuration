@@ -286,7 +286,9 @@
       (edges/edge v t :names-at-run-time))))
 
 (defn- usage-edges
-  [uncertain? owner definition-ids ids-by-name modules symbols-by-file u]
+  "`exported?` says of a [namespace name] that only an exported clj-kondo config
+  knows it: its text and what it uses are the module's."
+  [uncertain? exported? owner definition-ids ids-by-name modules symbols-by-file u]
   (let [v (owner u)
         target (definition-id (:to u) (:name u))
         qualified (if (:to u) (str (:to u) "/" (:name u)) (str (:name u)))]
@@ -299,8 +301,8 @@
       ;; a var of the project that the analysis has no definition for: an
       ;; unresolved var, possibly silenced by an inline ignore, so uncertain
       (contains? modules (:to u))
-      [(edges/edge v (module-id (:to u)) :uses)
-       (edges/unresolved-edge v)]
+      (cond-> [(edges/edge v (module-id (:to u)) :uses)]
+        (not (exported? [(:to u) (symbol (str (:name u)))])) (conj (edges/unresolved-edge v)))
 
       ;; an unknown name: every definition that has it
       (= :clj-kondo/unknown-namespace (:to u))
@@ -474,10 +476,16 @@
                  that names one is an uncertain lookup
     :names       optional, the :names of a murmuration.dialect: its :uncertain
                  names are uncertain lookups beside `file-vars`
+    :exported    optional, the :names and the :analysis of
+                 murmuration.adapter.kondo-exports/explain. They add edges and
+                 no subject: what an exported config says a macro defines stays
+                 text of its module
   A source file that gives no namespace is unresolved too."
-  [{:keys [analysis texts test-file? unresolved findings source-tool path? names]
+  [{:keys [analysis texts test-file? unresolved findings source-tool path? names exported]
     :or {path? (constantly false)}}]
-  (let [uncertain? (dialect/uncertain? (update names :uncertain (fnil into #{}) file-vars))
+  (let [both (fn [part] (concat (get analysis part) (get-in exported [:analysis part])))
+        exported? (set (:names exported))
+        uncertain? (dialect/uncertain? (update names :uncertain (fnil into #{}) file-vars))
         definitions (filter #(contains? texts (:filename %)) (:var-definitions analysis))
         namespaces (:namespace-definitions analysis)
         modules (set (map :name namespaces))
@@ -485,8 +493,11 @@
                                 (fn [ns] (vec (distinct (map :name ns)))))
         by-id (group-by #(definition-id (:ns %) (:name %)) definitions)
         definition-ids (set (keys by-id))
-        ids-by-name (update-vals (group-by (comp str :name) definitions)
-                                 (fn [ds] (distinct (map #(definition-id (:ns %) (:name %)) ds))))
+        ids-by-name (merge-with into
+                                (update-vals (group-by (comp str :name) definitions)
+                                             (fn [ds] (into #{} (map #(definition-id (:ns %) (:name %))) ds)))
+                                (update-vals (group-by (comp str second) exported?)
+                                             (fn [names] (into #{} (map (comp module-id first)) names))))
         ids-by-ns (update-vals (group-by :ns definitions)
                                (fn [ds] (distinct (map #(definition-id (:ns %) (:name %)) ds))))
         symbols-by-file (group-by :filename (:symbols analysis))
@@ -533,19 +544,16 @@
         unresolved-schema-edges
         (for [d definitions]
           (edges/edge (definition-id (:ns d) (:name d)) (module-id (:ns d)) :requires))
-        ;; a macro that only an exported config explains may do more on loading
-        ;; than define a name, such as register it: who loads the module has it
-        (for [d definitions :when (:exported? d)]
-          (edges/edge (module-id (:ns d)) (definition-id (:ns d) (:name d)) :uses))
-        (for [u (:namespace-usages analysis)
+        (for [u (both :namespace-usages)
               :when (and (contains? modules (:to u)) (not= (:from u) (:to u)))]
           (edges/edge (module-id (:from u)) (module-id (:to u)) :requires))
         (for [t tests] (edges/edge (test-id t) (module-id t) :uses))
         (for [d definitions :when (test-module? (:ns d))]
           (edges/edge (test-id (:ns d)) (definition-id (:ns d) (:name d)) :uses))
         (sibling-edges definitions)
-        (mapcat #(usage-edges uncertain? owner definition-ids ids-by-name modules symbols-by-file %)
-                (:var-usages analysis))
+        (mapcat #(usage-edges uncertain? exported? owner definition-ids ids-by-name modules
+                              symbols-by-file %)
+                (both :var-usages))
         (unresolved-findings-edges owner ns-by-file findings)
         (mapcat #(symbol-edges owner definition-ids modules %) (:symbols analysis))
         (for [[filename forms] (group-by :filename namespaces)
@@ -559,9 +567,9 @@
                                        :when (= (:name f) n)]
                                    f))]
           (edges/unresolved-edge (owner (assoc place :from (first nses)))))
-        (mapcat #(impl-edges owner definition-ids %) (:protocol-impls analysis))
-        (mapcat #(class-edges owner definition-ids modules %) (:java-class-usages analysis))
-        (mapcat #(host-edges uncertain? owner namespaces %) (:java-class-usages analysis))))})))
+        (mapcat #(impl-edges owner definition-ids %) (both :protocol-impls))
+        (mapcat #(class-edges owner definition-ids modules %) (both :java-class-usages))
+        (mapcat #(host-edges uncertain? owner namespaces %) (both :java-class-usages))))})))
 
 ;; ---------------------------------------------------------------- boundary
 
@@ -779,37 +787,38 @@
          (catch Exception _ false))))))
 
 (defn- lint
-  "clj-kondo's reading of `files`. With `exports` (see
+  "clj-kondo's reading of `files`, as {:plain reading}. With `exports` (see
   murmuration.adapter.kondo-exports) and a macro in the files that they explain,
-  the files are read a second time with them, and the two readings are made
-  one. What an exported hook prints is dropped; a hook that fails is one line to
-  `say`, and the names stay unresolved."
+  the files are read a second time with them, and :explained is what that
+  reading adds. A hook that fails is one line to `say`, and its names stay
+  unresolved; after one that does not end the exports are not used again."
   [root files exports say]
   (let [settings (kondo-settings root)
-        read-with (fn [config]
-                    (kondo/run! {:lint files
-                                 :config-dir (str (io/file root ".clj-kondo"))
-                                 :cache false
-                                 :repro true
-                                 :config config}))
-        plain (read-with settings)
-        exports (some-> exports (exports/under settings))
-        failed #(say (str "murmuration: an exported clj-kondo hook failed, its names stay unknown: " %))]
+        read-with (fn [config more]
+                    (kondo/run! (merge {:lint files
+                                        :config-dir (str (io/file root ".clj-kondo"))
+                                        :cache false
+                                        :repro true
+                                        :config config}
+                                       more)))
+        began (System/nanoTime)
+        plain (read-with settings nil)
+        plain-ms (quot (- (System/nanoTime) began) 1000000)
+        given-up (:given-up exports)
+        exports (when (and exports (not (some-> given-up deref)))
+                  (exports/under exports settings))]
     (if-not (and exports (exports/uses? exports settings plain))
-      plain
-      (let [with (try
-                   (let [nowhere (java.io.Writer/nullWriter)]
-                     (binding [*out* nowhere *err* nowhere]
-                       (read-with (-> (exports/add settings exports)
-                                      (assoc-in [:output :analysis :locals] true)))))
-                   ;; a hook is foreign code: one without end overflows the stack
-                   (catch Exception e (failed (or (ex-message e) (class e))))
-                   (catch StackOverflowError e (failed (class e)))
-                   (catch AssertionError e (failed (or (ex-message e) (class e)))))]
-        (if-not with
-          plain
-          (do (run! failed (exports/failures plain with))
-              (exports/explain plain with)))))))
+      {:plain plain}
+      (let [config (assoc-in (exports/add settings exports) [:output :analysis :locals] true)
+            {with :reading :keys [failed]}
+            (exports/reading #(read-with config {:file-analyzed-fn %}) (exports/limit-ms plain-ms))]
+        (if failed
+          (do (some-> given-up (reset! true))
+              (say (exports/unused failed))
+              {:plain plain})
+          (do (doseq [what (exports/failures plain with)]
+                (say (str "murmuration: an exported clj-kondo hook failed, its names stay unknown: " what)))
+              {:plain plain :explained (exports/explain plain with)}))))))
 
 (defn analyze
   "Analyse the source files under `paths` and `test-paths` of the checkout
@@ -854,21 +863,31 @@
                               (let [at (offsets text)]
                                 (known? (word-at at text finding)
                                         (head-of at text finding))))))
-            {:keys [analysis findings]} (lint root (map :lint given) exports (or say println))
+            say (or say println)
+            {:keys [plain explained]} (lint root (map :lint given) exports say)
             orig (fn [f] (get copies f f))
-            rename #(cond-> % (:filename %) (update :filename (comp rel orig)))]
-        (->graph {:analysis (update-vals analysis #(map rename %))
-                  :texts (update-keys texts rel)
-                  :test-file? (fn [f] (boolean (some #(str/starts-with? f (str % "/")) test-paths)))
-                  :unresolved (for [f findings :when (unread? names f)] (rel (orig (:filename f))))
-                  ;; a branch nobody can choose hides names like an unresolved one
-                  :findings (concat (map rename (remove vouched? findings))
-                                    (for [{:keys [file undecided]} given
-                                          [row col] undecided]
-                                      {:type :unresolved-symbol :filename (rel file)
-                                       :row row :col col}))
-                  :names names
-                  :path? (path-predicate root paths test-paths)
-                  :source-tool {:name "clj-kondo"}}))
+            rename #(cond-> % (:filename %) (update :filename (comp rel orig)))
+            graph-of
+            (fn [findings exported]
+              (->graph {:analysis (update-vals (:analysis plain) #(map rename %))
+                        :exported (some-> exported (update :analysis update-vals #(map rename %)))
+                        :texts (update-keys texts rel)
+                        :test-file? (fn [f] (boolean (some #(str/starts-with? f (str % "/")) test-paths)))
+                        :unresolved (for [f findings :when (unread? names f)] (rel (orig (:filename f))))
+                        ;; a branch nobody can choose hides names like an unresolved one
+                        :findings (concat (map rename (remove vouched? findings))
+                                          (for [{:keys [file undecided]} given
+                                                [row col] undecided]
+                                            {:type :unresolved-symbol :filename (rel file)
+                                             :row row :col col}))
+                        :names names
+                        :path? (path-predicate root paths test-paths)
+                        :source-tool {:name "clj-kondo"}}))]
+        (or (when explained
+              (try (graph-of (:findings explained) explained)
+                   (catch Exception e
+                     (say (exports/unused e))
+                     nil)))
+            (graph-of (:findings plain) nil)))
       (finally
         (delete-tree dir)))))

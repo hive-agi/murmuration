@@ -56,6 +56,13 @@
   (boolean (some #(if (= "." %) (not (str/starts-with? path ".")) (below? path %))
                  (dirs settings))))
 
+(defn- build-input?
+  "Is `path` part of a clj-kondo config that the project itself exports? Both
+  states are read with the export of now, hooks included, so a changed one runs
+  everything."
+  [_root path]
+  (str/includes? (str "/" path) "/clj-kondo.exports/"))
+
 (defn- prepare
   "What both states of the project are read with, taken from `classpath`, the
   classpath of the test run, and written under `dir`:
@@ -114,6 +121,7 @@
   {:settings settings
    :dirs dirs
    :ignored-input? ignored-input?
+   :build-input? build-input?
    :prepare prepare
    :analyze analyze
    :source? source?

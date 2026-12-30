@@ -123,6 +123,41 @@ Settings are optional, in a `murmuration.edn` next to `deps.edn`:
  :kondo-exports false}           ; do not use the clj-kondo configs of dependencies
 ```
 
+**clj-kondo configs of dependencies.** Many libraries ship a clj-kondo config
+that says what their macros define. murmuration reads these configs from the
+classpath of the test run, jars and directories, for both states it compares.
+You need no `--copy-configs`, and nothing is written into your project.
+
+- Without a config, a name that an unknown macro defines is unknown, and its
+  tests run on every change. A config takes away only that. Every dependency
+  that is found without the configs still counts, and what a config finds is
+  added.
+- Only `:lint-as` and the `:analyze-call` and `:macroexpand` hooks are used.
+  Linter levels, exclusions and ignores in an export are dropped.
+- Your own `.clj-kondo` wins, its `imports` included: when it says anything
+  about a macro, by its name or through `:ns-groups`, the exports are not used
+  for that macro.
+- **Hooks are code.** clj-kondo runs them in its interpreter, as it does after
+  `--copy-configs`. `:kondo-exports false` in `murmuration.edn` turns all
+  exported configs off; the hooks in your own `.clj-kondo` still run.
+- A config that cannot be read, or a hook that throws, is one line on the error
+  output, and the names it would explain stay unknown. When a hook does not end
+  within 30 seconds, or ten times what the reading without configs took if that
+  is longer, one line says so and no exported config is used in that run.
+- When an export outside the project changes, in a jar or in a `:local/root`
+  directory, the recorded baseline no longer applies and everything runs.
+  `murmuration.run --since` compares with a git revision and has no such
+  record: it does not see that change.
+- When your project exports a config itself, a change to any file of it, hooks
+  included, runs everything.
+
+A config is trusted in one point: that it does not say less than the macro does.
+When a macro makes a name that the text does not have, such as `core-price` for
+`a.core/price`, looks something up at run time, or defines something other code
+can extend, and its config presents that as a plain definition or a local, the
+dependency is not seen. Without the config such a test runs on every change; with
+`:kondo-exports false` it does so again.
+
 When a file on the classpath that git ignores is new, changed or gone since the
 last green run, everything runs and the output names it. Two cases differ: a
 source file, as long as it is there, runs the tests that reach it, and any other

@@ -12,17 +12,17 @@
            (java.nio.file.attribute FileAttribute)
            (java.util.zip ZipEntry ZipOutputStream)))
 
-(defn- temp-dir []
+(defn temp-dir []
   (.getCanonicalFile
    (.toFile (Files/createTempDirectory "murmuration-exports" (make-array FileAttribute 0)))))
 
-(defn- write! [root files]
+(defn write! [root files]
   (doseq [[path text] files :let [f (io/file root path)]]
     (io/make-parents f)
     (spit f text))
   root)
 
-(defn- jar! [files]
+(defn jar! [files]
   (let [f (io/file (temp-dir) "lib.jar")]
     (with-open [out (ZipOutputStream. (io/output-stream f))]
       (doseq [[path ^String text] files]
@@ -31,7 +31,7 @@
         (.closeEntry out)))
     f))
 
-(defn- git! [root & args]
+(defn git! [root & args]
   (let [{:keys [exit err]} (apply shell/sh "git" "-C" (str root)
                                   "-c" "user.name=t" "-c" "user.email=t@example.invalid"
                                   "-c" "commit.gpgsign=false" args)]
@@ -51,12 +51,12 @@
    :h ["src/a/core.clj" "(dec x)" "(- x 1)"]
    :elsewhere ["src/a/other.clj" "2" "(+ 1 1)"]})
 
-(defn- planned
+(defn planned
   "The plan after `edit` is made to the committed `files`, and what was said on
   the two outputs."
   [files classpath edit]
   (let [root (write! (temp-dir) files)
-        [path from to] (edits edit)]
+        [path from to] (get edits edit edit)]
     (git! root "init" "-q")
     (git! root "add" "-f" ".")
     (git! root "commit" "-q" "-m" "first")
@@ -68,7 +68,7 @@
       {:root root :plan plan :err (str err) :out (str out)
        :runs (set (map (comp str :ns) (:run plan)))})))
 
-(defn- runs [files classpath edit] (:runs (planned files classpath edit)))
+(defn runs [files classpath edit] (:runs (planned files classpath edit)))
 
 (def home "clj-kondo.exports/lib/mac/")
 
@@ -81,7 +81,7 @@
 (defn fails [_] (throw (ex-info \"no luck\" {})))
 (defn endless [x] (inc (endless x)))\n")
 
-(defn- export
+(defn export
   "The files of an export with this config."
   [config]
   {(str home "config.edn") (if (string? config) config (pr-str config))
@@ -233,19 +233,3 @@
       (is (baseline/usable? before (state)))
       (write! lib {(str home "config.edn") "{}"})
       (is (= [:classpath] (baseline/differing-keys before (state)))))))
-
-(deftest a-changed-hook-of-the-project-itself-reads-both-states
-  (let [files (merge project
-                     {"deps.edn" "{:paths [\"src\" \"resources\"] :aliases {:test {:extra-paths [\"test\"]}}}"}
-                     (update-keys (export good) #(str "resources/" %)))
-        {:keys [root]} (planned files [] nil)
-        hook (str "resources/" home "hooks/mac.clj")
-        runs-with (fn [text]
-                    (write! root {hook text})
-                    (set (map (comp str :ns)
-                              (:run (run/plan {:root root :since "HEAD"
-                                               :classpath [(str (io/file root "resources"))]})))))]
-    (testing "a change that explains the same names selects nothing"
-      (is (= #{} (runs-with (str hooks "(defn more [] 1)\n")))))
-    (testing "a change that leaves a name unknown selects the test that has it"
-      (is (= #{"a.let-test"} (runs-with (str/replace hooks "'let" "'do")))))))

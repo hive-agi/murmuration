@@ -13,7 +13,9 @@
   (:require [clj-kondo.impl.config :as kondo-config]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
-            [clojure.string :as str])
+            [clojure.string :as str]
+            [clj-kondo.impl.hooks :as hooks]
+            [sci.ctx-store :as store])
   (:import (java.io File)
            (java.util.zip ZipEntry ZipFile)))
 
@@ -72,6 +74,12 @@
 
 (defn- why [e] (str/replace (or (ex-message e) (str (class e))) #"\s+" " "))
 
+(defn unused
+  "The line that says that the exports are left out of a reading, and why."
+  [reason]
+  (str "murmuration: the clj-kondo configs of dependencies are not used, their macros stay unknown: "
+       (if (instance? Throwable reason) (why reason) reason)))
+
 (defn- read-export [[export-name ^File f]]
   (try
     (let [config (read-config f)
@@ -124,6 +132,7 @@
     :macroexpand   macro -> hook
     :classpath     directories clj-kondo loads the hooks from
     :broken        what could not be read, as text
+    :given-up      an atom: did a hook not end, so that they are not used again?
   Jars are unpacked below `dir`."
   [entries dir]
   (let [found (into [] (comp (map-indexed (fn [i entry] (exports-of entry (io/file dir (str i)))))
@@ -132,7 +141,13 @@
         good (remove :broken found)]
     (assoc (first-wins good)
            :classpath (mapv :dir good)
-           :broken (vec (keep :broken found)))))
+           :broken (vec (keep :broken found))
+           :given-up (atom false))))
+
+(defn- all-configs
+  "A resolved config and those it has for a namespace or a call."
+  [config]
+  (cons config (concat (vals (:config-in-ns config)) (vals (:config-in-call config)))))
 
 (defn- configured
   "The macros a resolved config says something about, in a namespace's or a
@@ -144,16 +159,33 @@
                     (concat (for [[k v] (:lint-as c) :when (not= v (get shipped k))] k)
                             (keys (get-in c [:hooks :analyze-call]))
                             (keys (get-in c [:hooks :macroexpand])))))
-          (cons config (concat (vals (:config-in-ns config))
-                               (vals (:config-in-call config)))))))
+          (all-configs config))))
+
+(defn- grouped?
+  "Does a namespace group of one of `configs` give `macro` a name that is in
+  `own`? A group that goes by file name may hold any namespace. A pattern that
+  cannot be read counts as one that matches."
+  [configs own macro]
+  (boolean
+   (some (fn [{:keys [pattern filename-pattern name]}]
+           (and (contains? own (symbol (str name) (clojure.core/name macro)))
+                (or (some? filename-pattern)
+                    (try (re-find (re-pattern pattern) (namespace macro))
+                         (catch Exception _ true)))))
+         (mapcat :ns-groups configs))))
 
 (defn under
   "The part of `exports` that `config`, a project's resolved config, leaves
-  open. The project wins macro by macro: an exported hook goes also when the
-  project has only a :lint-as for its macro."
+  open. The project wins macro by macro, also when it names the macro through one
+  of its :ns-groups: an exported hook goes also when the project has only a
+  :lint-as for its macro."
   [exports config]
-  (let [own (configured config)]
-    (reduce (fn [m k] (update m k #(apply dissoc % own))) exports kinds)))
+  (let [own (configured config)
+        configs (all-configs config)
+        open (fn [said] (into {} (remove (fn [[macro _]]
+                                           (or (contains? own macro) (grouped? configs own macro))))
+                              said))]
+    (reduce (fn [m k] (update m k open)) exports kinds)))
 
 (defn uses?
   "Does the reading `plain`, made with `config`, use a macro that `exports`
@@ -183,47 +215,80 @@
 
 (defn- unknown? [usage] (= :clj-kondo/unknown-namespace (:to usage)))
 
-(defn- known-places
-  "Where a reading says what a name is: a definition, a local, the use of a
-  local, or a var of a known namespace."
-  [{:keys [analysis]}]
-  (into #{} (map name-place)
-        (concat (:var-definitions analysis) (:locals analysis) (:local-usages analysis)
-                (remove unknown? (:var-usages analysis)))))
+(defn- spaces
+  "File name -> the set of namespaces a reading finds in it."
+  [reading]
+  (update-vals (group-by :filename (get-in reading [:analysis :namespace-definitions]))
+               #(into #{} (map :name) %)))
 
-(defn- and-more
-  "`xs`, and those of `ys` whose key no x has."
-  [key-of xs ys]
-  (let [seen (into #{} (map key-of) xs)]
-    (into (vec xs) (remove (comp seen key-of)) ys)))
+(defn- var-key [ns-name var-name] [ns-name (symbol (str var-name))])
+
+(defn- dispatching
+  "The names, as `var-key`s, that stand for code in other places: a protocol, its
+  methods and a multimethod, told by their definition or by an implementation."
+  [readings]
+  (let [dispatch? #(contains? #{"defprotocol" "definterface" "defmulti"} (some-> % name))]
+    (into #{}
+          (mapcat (fn [{:keys [analysis]}]
+                    (concat
+                     (for [d (:var-definitions analysis)
+                           :when (or (:protocol-name d)
+                                     (dispatch? (:defined-by d))
+                                     (dispatch? (:defined-by->lint-as d)))]
+                       (var-key (:ns d) (:name d)))
+                     (for [i (:protocol-impls analysis)
+                           n [(:protocol-name i) (:method-name i)]
+                           :when n]
+                       (var-key (:protocol-ns i) n))
+                     (for [u (:var-usages analysis) :when (:defmethod u)]
+                       (var-key (:to u) (:name u))))))
+          readings)))
 
 (defn explain
-  "Two readings of the same files by clj-kondo, `plain` without the exports and
-  `with` them (its :locals analysed), as one. An export may be wrong, and a hook
-  is free to drop a form, so the second reading only adds: definitions and
-  usages. An unresolved name of the first goes in one case only, when the second
-  does not report it and says what stands there.
-  A definition that only the second one has carries :exported? true: its macro
-  may do more on loading than define a name."
+  "What the reading `with` the exports (its :locals analysed) says beside the
+  `plain` one of the same files. An export may be wrong, and a hook may drop,
+  rename or move a form, so nothing that the plain reading found is replaced:
+    :findings  those of the plain reading, without the unresolved names that the
+               other one explains: it has the same name at the same place as a
+               definition, a local or a var it knows, and does not report it
+    :names     #{[namespace name]} that only the exports define
+    :analysis  the parts of the other reading that can only add a dependency
+  A name that stands for code in other places, such as a protocol, is never
+  explained: the plain graph has no edge to that code. A file in which a hook
+  makes other namespaces than the text has counts as not read again."
   [plain with]
-  (let [known (known-places with)
-        var-key (juxt :filename :ns :name)
+  (let [plain-spaces (spaces plain)
+        with-spaces (spaces with)
+        readable? (fn [{:keys [filename row col]}]
+                    (and (int? row) (int? col)
+                         (= (get plain-spaces filename) (get with-spaces filename))))
+        more (update-vals (:analysis with) #(filterv readable? %))
+        elsewhere (dispatching [plain with])
+        said (juxt :lang name-place (comp str :name))
+        known (into #{} (map said)
+                    (concat (remove #(contains? elsewhere (var-key (:ns %) (:name %)))
+                                    (:var-definitions more))
+                            (:locals more) (:local-usages more)
+                            (remove #(or (unknown? %)
+                                         (contains? elsewhere (var-key (:to %) (:name %))))
+                                    (:var-usages more))))
         still (into #{} (comp (filter (comp unresolved :type)) (map place)) (:findings with))
-        explained? (fn [p] (and (contains? known p) (not (contains? still p))))
-        parts [:var-definitions :var-usages]
-        a (:analysis plain)
-        b (dissoc (:analysis with) :locals :local-usages)]
+        written (group-by name-place (get-in plain [:analysis :var-usages]))
+        explained? (fn [p]
+                     (let [usages (get written p)]
+                       (and (seq usages)
+                            (every? (comp known said) usages)
+                            (not (contains? still p)))))
+        defined (map #(var-key (:ns %) (:name %)) (get-in plain [:analysis :var-definitions]))]
     {:findings (vec (remove #(and (unresolved (:type %)) (explained? (place %)))
                             (:findings plain)))
-     :analysis
-     (assoc (merge-with (partial and-more identity)
-                        (apply dissoc a parts) (apply dissoc b parts))
-            :var-definitions (and-more var-key (:var-definitions a)
-                                       (map #(assoc % :exported? true) (:var-definitions b)))
-            :var-usages (and-more (juxt name-place :to :name (comp boolean :defmethod))
-                                  (remove #(and (unknown? %) (explained? (name-place %)))
-                                          (:var-usages a))
-                                  (:var-usages b)))}))
+     :names (into #{}
+                  (comp (filter #(contains? (get plain-spaces (:filename %)) (:ns %)))
+                        (map #(var-key (:ns %) (:name %)))
+                        (remove (into elsewhere defined)))
+                  (:var-definitions more))
+     :analysis (select-keys more [:var-usages :namespace-usages :protocol-impls
+                                  :java-class-usages])}))
 
 (defn failures
   "What the hooks of the second reading said when they failed, as text."
@@ -232,3 +297,43 @@
                                          (map #(str/replace (str (:message %)) #"\s+" " ")))
                                (:findings r)))]
     (sort (remove (messages plain) (messages with)))))
+
+(defn limit-ms
+  "How long the reading with exports may take when the plain one took
+  `plain-ms`. Reached only by a hook that does not end."
+  [plain-ms]
+  (max 30000 (* 10 plain-ms)))
+
+(defn reading
+  "What `read-files`, a function of a clj-kondo :file-analyzed-fn, answers within
+  `ms` milliseconds: {:reading r}, or {:failed reason}. The hooks it runs are
+  foreign code: what they print is dropped, and they leave nothing behind in
+  clj-kondo's interpreter, which every reading of this JVM shares.
+  A reading that takes too long cannot be ended from outside, so its thread
+  stops for good at the next step of a hook or at the end of its file."
+  [read-files ms]
+  (let [late? (atom false)
+        answer (promise)
+        stop-when-late (fn [& _]
+                         (while @late?
+                           (try (Thread/sleep Long/MAX_VALUE)
+                                (catch InterruptedException _ nil))))
+        work (fn []
+               (let [nowhere (java.io.Writer/nullWriter)
+                     found (try
+                             (binding [*out* nowhere *err* nowhere]
+                               {:reading (read-files stop-when-late)})
+                             (catch Throwable e {:failed (why e)}))]
+                 (deliver answer found)))]
+    (hooks/reset-ctx!)
+    (store/swap-ctx! assoc :interrupt-fn stop-when-late)
+    (try
+      (doto (Thread. ^Runnable work "murmuration-kondo-exports")
+        (.setDaemon true)
+        (.start))
+      (let [found (deref answer ms nil)]
+        (or found
+            (do (reset! late? true)
+                {:failed (str "a hook did not end within " (quot ms 1000) " s")})))
+      (finally
+        (hooks/reset-ctx!)))))
