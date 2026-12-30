@@ -18,6 +18,19 @@ func Load(path string) string { b, _ := os.ReadFile(path); return string(b) }
 	return dir
 }
 
+// compiles fails a case whose module does not type-check: every test of such a
+// package runs on every change, whatever the case is about.
+func compiles(t *testing.T, g *Graph) {
+	t.Helper()
+	for id, whys := range g.Uncertain {
+		for _, why := range whys {
+			if why == "the package does not type-check" {
+				t.Fatalf("%s: %s", id, why)
+			}
+		}
+	}
+}
+
 func reaches(files []string, want string) bool {
 	for _, f := range files {
 		if f == want {
@@ -162,7 +175,7 @@ func TestX(t *testing.T) {
 }
 `},
 		{"the output of the process, which a library may read", "fmt", `
-func TestX(t *testing.T) { fmt.Print("testdata/a.txt") }
+func TestX(t *testing.T) { fmt.Print("testdata/a.txt"); lib.Load("") }
 `},
 		{"the characters of a text as a list", "bytes", `
 func TestX(t *testing.T) { lib.Load(string(bytes.Runes([]byte("testdata/a.txt")))) }
@@ -284,6 +297,7 @@ func TestX(t *testing.T) { lib.Load(golden()) }
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g := mustAnalyze(t, flowModule(t, c.imports, c.body))
+			compiles(t, g)
 			if got := filesReached(g, "TestX"); !reaches(got, "*") && !reaches(got, fileA) {
 				t.Errorf("reads only %q", got)
 			}
@@ -301,6 +315,7 @@ func TestReadersThatWereNotKnown(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g := mustAnalyze(t, readsModule(t, c.imports, "\n"+c.body+"\n"))
+			compiles(t, g)
 			if got := filesReached(g, "TestX"); len(got) == 0 || got[0] != "*" {
 				t.Errorf("reads only %q", got)
 			}
@@ -356,6 +371,7 @@ func TestX(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g := mustAnalyze(t, readsModule(t, c.imports, c.body))
+			compiles(t, g)
 			if got := filesReached(g, "TestX"); len(got) == 0 || got[0] != "*" {
 				t.Errorf("reads only %q", got)
 			}
@@ -380,6 +396,7 @@ func TestX(t *testing.T) { f, _ := os.Create(filepath.Join(t.TempDir(), "x")); _
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g := mustAnalyze(t, readsModule(t, c.imports, c.body))
+			compiles(t, g)
 			if got := filesReached(g, "TestX"); len(got) != 0 {
 				t.Errorf("reads %q\n%q", got, g.Uncertain)
 			}
