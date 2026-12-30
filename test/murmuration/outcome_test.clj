@@ -391,6 +391,63 @@
       (is (= :not-run ended))
       (is (str/includes? text "or correct the name in ns5/d_test.clj:2")))))
 
+(deftest a-class-name-of-the-project-is-no-dependency
+  (let [root (namespaces! {"ns9/core.clj" "(ns ns9.core)\n(defrecord Purchase [x])\n(defn f [] 1)\n"
+                           "ns9/user.clj" "(ns ns9.user)\n(defn g [] (ns9.util/f))\n"
+                           "ns9/bad.clj" "(ns ns9.bad)\n(def url undefined-name)\n"
+                           "n_9/core.clj" "(ns n-9.core)\n(deftype Purchase [x])\n"
+                           "ns9/a_test.clj" (test-ns-text "ns9.a-test" "" "(deftest t (is (= 1 (ns9.other/f))))")
+                           "ns9/b_test.clj" (test-ns-text "ns9.b-test" " [ns9.user :as u]")
+                           "ns9/c_test.clj" (test-ns-text "ns9.c-test" " [ns9.core]" "(import '(ns9.core Order))")
+                           "ns9/d_test.clj" (test-ns-text "ns9.d-test" "" "(try (require 'ns9.bad) (catch Throwable _expected nil))\n(deftest t (is true))")
+                           "ns9/e_test.clj" (test-ns-text "ns9.e-test" " [ns9.bad]" "(deftest t (is (= 1 ns9.bad/url)))")
+                           "n_9/a_test.clj" (test-ns-text "n-9.a-test" " [n-9.core]" "(import '(n_9.core Order))")
+                           "ns9/z_test.clj" (test-ns-text "ns9.z-test" "" "(defn f [] java.util.Dat)")})]
+    (doseq [[nm said] '{ns9.a-test "ClassNotFoundException: ns9.other" ns9.b-test "ClassNotFoundException: ns9.util"
+                        ns9.c-test "ClassNotFoundException: ns9.core.Order" n-9.a-test "ClassNotFoundException: n_9.core.Order"}]
+      (let [[ended text] (load-and-run root nm)]
+        (is (= :failed ended) nm)
+        (is (str/includes? text (str "murmuration: " nm " does not load: ")))
+        (is (str/includes? text said) text)
+        (is (not (str/includes? text "is missing")))))
+    (testing "one that a test needs and another test caught"
+      (let [[ended text] (load-and-run root 'ns9.d-test 'ns9.e-test)]
+        (is (= :failed ended))
+        (is (str/includes? text "murmuration: ns9.e-test does not load: "))))
+    (is (= :not-run (first (load-and-run root 'ns9.z-test))) "a class of Java, misspelt")))
+
+(defn- half-a-library!
+  "Compile the class <package>.Uses into test/ of `root` and leave out its
+  superclass <package>.Dep, as when a jar behind a jar is not there."
+  [root package]
+  (let [sources (shop/temp-dir "murmuration-javac")
+        out (io/file root "test")
+        java-file (fn [nm text]
+                    (shop/put-file! sources (str nm ".java") (str "package " package "; public class " text))
+                    (str (io/file sources (str nm ".java"))))]
+    (.run (javax.tools.ToolProvider/getSystemJavaCompiler) nil nil nil
+          (into-array String ["-d" (str out)
+                              (java-file "Dep" "Dep { }")
+                              (java-file "Uses" "Uses extends Dep { public static int m() { return 2; } }")]))
+    (io/delete-file (io/file out (str/replace package "." "/") "Dep.class"))))
+
+(deftest a-class-whose-superclass-is-missing
+  (let [uses (fn [nm package] (test-ns-text nm "" (str "(import '(" package " Uses))\n(deftest t (is (= 2 (Uses/m))))")))
+        root (namespaces! {"ns10/a_test.clj" (uses "ns10.a-test" "nolib10")
+                           "ns10/b_test.clj" (uses "ns10.b-test" "ns10.model")
+                           "ns10/c_test.clj" (test-ns-text "ns10.c-test" "" "(throw (NoClassDefFoundError. \"Could not initialize class nolib10.Uses\"))")})]
+    (run! #(half-a-library! root %) ["nolib10" "ns10.model"])
+    (testing "of a library"
+      (let [[ended text] (load-and-run root 'ns10.a-test)]
+        (is (= :not-run ended))
+        (is (str/includes? text "a dependency of the project is missing: the class nolib10.Dep is not on the classpath\n") text)
+        (is (str/includes? text "ns10/a_test.clj:2"))
+        (is (str/includes? text "NoClassDefFoundError: nolib10/Dep"))))
+    (testing "of the project"
+      (is (= :failed (first (load-and-run root 'ns10.b-test)))))
+    (testing "a class that is there and whose own start failed"
+      (is (= :failed (first (load-and-run root 'ns10.c-test)))))))
+
 (deftest a-macro-that-throws-its-own-exception
   (let [root (namespaces! {"ns6/m_test.clj" (test-ns-text "ns6.m-test" "" "(defmacro m [] (throw (ex-info \"macro m: bad table\" {} (ClassNotFoundException. \"orders\"))))\n(m)")})
         [ended text] (load-and-run root 'ns6.m-test)]

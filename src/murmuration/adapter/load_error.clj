@@ -31,10 +31,12 @@
 
 (defn text
   "The messages of `t` and of what it wraps, on one line: the compiler's own
-  exception only says where."
+  exception only says where, and the one of a class that is not found holds only
+  its name."
   [t]
   (reduce (fn [said message] (if (str/includes? said message) said (str said " " message)))
-          (map #(str/trim (str/replace (or (ex-message %) (str %)) #"\s+" " "))
+          (map #(str/trim (str/replace (if (instance? ClassNotFoundException %) (str %) (or (ex-message %) (str %)))
+                                       #"\s+" " "))
                (chain t))))
 
 (defn- not-there
@@ -91,27 +93,41 @@
   code of the project, such as a macro, threw another one around it."
   [t]
   (let [[found & deeper] (drop-while #(instance? clojure.lang.Compiler$CompilerException %) (chain t))]
-    (when (empty? deeper) found)))
+    (when (or (empty? deeper)
+              ;; Java puts the class loader's exception inside this one
+              (and (instance? NoClassDefFoundError found)
+                   (instance? ClassNotFoundException (last deeper))))
+      found)))
+
+(defn- what-is-missing
+  "[kind name] of the namespace or the class that is not on the classpath when
+  `root` says so, or nil."
+  [root]
+  (let [text (str (some-> root ex-message))]
+    (condp instance? root
+      java.io.FileNotFoundException
+      (when-let [[_ path] (re-find #"^Could not locate (\S+)__init\.class, .* on classpath\." text)]
+        ["namespace" (str/replace path "/" ".")])
+      ClassNotFoundException
+      (when (seq text) ["class" text])
+      ;; any other text is of a class that is there and cannot be used
+      NoClassDefFoundError
+      (when (re-find #"^[^\s:]+$" text) ["class" (str/replace text "/" ".")])
+      nil)))
 
 (defn cause
   "The cause when `t`, thrown while test namespaces were loaded, says that a
   namespace or a class is not on the classpath; else nil, also when a test had
-  begun to run, and for a namespace for which `own?` is true: no library has it."
+  begun to run, and for a name for which `own?` is true, asked with - for _: no
+  library has it."
   [t own?]
   (let [root (compiler-threw t)
-        text (str (some-> root ex-message))
-        missing (condp instance? root
-                  java.io.FileNotFoundException
-                  (when-let [[_ path] (re-find #"^Could not locate (\S+)__init\.class, .* on classpath\." text)]
-                    (let [ns-name (-> path (str/replace "/" ".") (str/replace "_" "-"))]
-                      (when-not (own? ns-name) (str "the namespace " ns-name))))
-                  ClassNotFoundException
-                  (when (seq text) (str "the class " text))
-                  nil)]
-    (when (and missing (not (while-testing? t)))
+        [kind nm] (what-is-missing root)
+        ns-name (some-> nm (str/replace "_" "-"))]
+    (when (and kind (not (own? ns-name)) (not (while-testing? t)))
       (let [at (place t)]
         {:category :dependency-missing
-         :missing (str missing " is not on the classpath")
+         :missing (str "the " kind " " (if (= "class" kind) nm ns-name) " is not on the classpath")
          :todo (str "add the library that has it to the aliases of the test run, or correct the name"
                     (when at (str " in " at)))
-         :said (if (instance? ClassNotFoundException root) (str root) text)}))))
+         :said (if (= "class" kind) (str root) (ex-message root))}))))
