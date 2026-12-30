@@ -454,6 +454,22 @@
       (is (= :green ended) text)
       (is (str/includes? text "Ran 2 tests")))))
 
+(deftest a-namespace-below-the-one-that-did-not-load
+  (let [root (namespaces! {"hl4/db.clj" "(ns hl4.db)\n(def driver (no.such.Driver.))\n(defrecord Pool [])\n"
+                           "hl4/db/pool.clj" "(ns hl4.db.pool)\n(defn f [] 1)\n(defrecord Conn [])\n"
+                           "hl4/a_test.clj" (test-ns-text "hl4.a-test" " [hl4.db :as db]" "(deftest t (is true))")
+                           "hl4/b_test.clj" (test-ns-text "hl4.b-test" "" "(deftest t (is (= 1 (hl4.db.pool/f))))")
+                           "hl4/c_test.clj" (test-ns-text "hl4.c-test" "" "(import '(hl4.db.pool Conn))\n(deftest t (is true))")})]
+    (doseq [[nm said] '{hl4.b-test "ClassNotFoundException: hl4.db.pool" hl4.c-test "ClassNotFoundException: hl4.db.pool.Conn"}]
+      (testing nm
+        (run! remove-ns ['hl4.a-test 'hl4.db])
+        (dosync (alter @#'clojure.core/*loaded-libs* disj 'hl4.a-test 'hl4.db))
+        (let [[ended text] (load-and-run root 'hl4.a-test nm)]
+          (is (= :failed ended) text)
+          (is (str/includes? text (str "murmuration: " nm " does not load: ")) text)
+          (is (str/includes? text said) text)
+          (is (str/includes? text "1 of 2 selected test namespaces not run, a dependency of the project is missing: the class no.such.Driver") text))))))
+
 (deftest a-lib-whose-body-loads-the-one-that-fails
   (let [root (namespaces! {"ns7/deep.clj" "(ns ns7.deep)\n(def x (no.such.Thing.))\n"
                            "ns7/core.clj" "(ns ns7.core)\n(require 'ns7.deep)\n"

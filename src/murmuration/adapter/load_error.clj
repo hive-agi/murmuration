@@ -55,6 +55,16 @@
         (boolean (some #(str/starts-with? (.getClassName ^StackTraceElement %) (str class-name "$"))
                        (.getStackTrace ^Throwable (last (chain t))))))))
 
+(defn- defined-by?
+  "Can the namespace `lib` define the class `class-name`? Not one of a deeper
+  package, nor what is the name of another namespace on the classpath."
+  [lib class-name]
+  (let [prefix (str (munge (str lib)) ".")
+        path (str/replace (munge class-name) "." "/")]
+    (and (str/starts-with? class-name prefix)
+         (not (str/includes? (subs class-name (count prefix)) "."))
+         (not-any? #(.getResource (clojure.lang.RT/baseLoader) (str path %)) [".clj" ".cljc"]))))
+
 (defn- wants?
   "Does `t` say that the namespace `lib`, or a class that it defines, is not
   there? Clojure says it in another way for :as, for :refer, and for a name such
@@ -64,7 +74,7 @@
     (let [root (last (chain t))
           message (str (ex-message root))]
       (if (instance? ClassNotFoundException root)
-        (or (= message (str lib)) (str/starts-with? message (str (munge (str lib)) ".")))
+        (or (= message (str lib)) (defined-by? lib message))
         (contains? #{(str "namespace '" lib "' not found") (str "No namespace: " lib)} message)))))
 
 (defn watch-loads
