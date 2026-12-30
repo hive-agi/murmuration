@@ -458,6 +458,7 @@ func (a *analyzer) genDecl(p *packages.Package, pkgPath, module, rel, text strin
 			}
 		}
 	case token.VAR, token.CONST:
+		var above []string // the names whose values a constant without one repeats
 		for _, spec := range decl.Specs {
 			vs, ok := spec.(*ast.ValueSpec)
 			if !ok {
@@ -480,12 +481,20 @@ func (a *analyzer) genDecl(p *packages.Package, pkgPath, module, rel, text strin
 					File: rel, Interface: a.valueInterface(pkgPath, obj, vs, rel, text), Body: "",
 				}, rel, from, to)
 				a.addEdge(edge(id, "go:"+pkgPath, "requires"))
+				if decl.Tok == token.CONST && len(vs.Values) == 0 && isString(obj.Type()) {
+					for _, from := range above {
+						a.addEdge(edge(id, from, "uses"))
+					}
+				}
 				// a package depends on a member of its own only when declaring
 				// it runs code: a constant never, and a variable only when its
 				// initializer is not pure
 				if decl.Tok == token.VAR && !a.pureInit(p, vs, nm) {
 					a.pkgMembers[pkgPath] = append(a.pkgMembers[pkgPath], id)
 				}
+			}
+			if len(vs.Values) > 0 {
+				above = specIDs
 			}
 			// the span of the whole spec belongs to every non-blank name of it
 			// (S10): every use in the spec moves every name, whatever its

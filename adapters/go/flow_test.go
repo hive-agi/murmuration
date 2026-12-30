@@ -1,9 +1,6 @@
 package main
 
-import (
-	"strings"
-	"testing"
-)
+import "testing"
 
 // flowModule is readsModule with a vendored library that reads the file it is
 // given, which the analyzer does not follow.
@@ -19,6 +16,15 @@ import "os"
 func Load(path string) string { b, _ := os.ReadFile(path); return string(b) }
 `)
 	return dir
+}
+
+func reaches(files []string, want string) bool {
+	for _, f := range files {
+		if f == want {
+			return true
+		}
+	}
+	return false
 }
 
 // TestATextThatLeavesTheSight: a text that names a file comes back by a way the
@@ -144,19 +150,95 @@ func TestX(t *testing.T) {
 	lib.Load(string(b))
 }
 `},
-		{"the error output of the process, through its address", "io os", `
+		{"the output of the process, through its address", "fmt io os", `
 func TestX(t *testing.T) {
 	r, w, _ := os.Pipe()
-	out := &os.Stderr
+	out := &os.Stdout
 	*out = w
-	print("testdata/a.txt")
+	fmt.Print("testdata/a.txt")
 	w.Close()
 	b, _ := io.ReadAll(r)
 	lib.Load(string(b))
 }
 `},
+		{"the output of the process, which a library may read", "fmt", `
+func TestX(t *testing.T) { fmt.Print("testdata/a.txt") }
+`},
+		{"the characters of a text as a list", "bytes", `
+func TestX(t *testing.T) { lib.Load(string(bytes.Runes([]byte("testdata/a.txt")))) }
+`},
+		{"a named result that a deferred closure reads", "", `
+func golden() (path string) { defer func() { lib.Load(path) }(); return "testdata/a.txt" }
+func TestX(t *testing.T) { golden() }
+`},
+		{"the report of the tests, which TestMain reads", "io os", `
+func TestMain(m *testing.M) {
+	r, w, _ := os.Pipe()
+	os.Stdout = w
+	m.Run()
+	w.Close()
+	b, _ := io.ReadAll(r)
+	lib.Load(string(b))
+}
+func TestX(t *testing.T) { t.Log("testdata/a.txt") }
+`},
+		{"a character that is a new key", "", `
+func TestX(t *testing.T) {
+	seen := map[rune]bool{}
+	for _, c := range "testdata/a.txt" { seen[c] = true }
+	p := ""
+	for c := range seen { p += string(c) }
+	lib.Load(p)
+}
+`},
+		{"a test of the module's own that keeps its messages", "fmt", `
+type keeper struct { testing.TB; said string }
+func (k *keeper) Log(args ...any) { k.said += fmt.Sprint(args...) }
+func say(t testing.TB) { t.Log("testdata/a.txt") }
+func TestX(t *testing.T) { k := &keeper{TB: t}; say(k); lib.Load(k.said) }
+`},
+		{"structures that are compared", "", `
+type golden struct{ path string }
+func same(g golden) bool { if g == (golden{"testdata/a.txt"}) { lib.Load(g.path); return true }; return false }
+func TestX(t *testing.T) { same(golden{}) }
+`},
+		{"a character that is changed and changed back", "unicode", `
+func TestX(t *testing.T) {
+	p := ""
+	for _, c := range "testdata/a.txt" { p += string(unicode.ToLower(c)) }
+	lib.Load(p)
+}
+`},
+		{"a character in a sum of numbers", "", `
+func TestX(t *testing.T) {
+	p := ""
+	for _, c := range "testdata/a.txt" { p += string(c - 0) }
+	lib.Load(p)
+}
+`},
+		{"a reader of a text that gets another text", "io strings", `
+func TestX(t *testing.T) {
+	r := strings.NewReader("")
+	r.Reset("testdata/a.txt")
+	b, _ := io.ReadAll(r)
+	lib.Load(string(b))
+}
+`},
+		{"the name of a source whose text is given", "go/parser go/token", `
+func TestX(t *testing.T) {
+	set := token.NewFileSet()
+	f, _ := parser.ParseFile(set, "testdata/a.txt", "package x", 0)
+	lib.Load(set.Position(f.Pos()).Filename)
+}
+`},
 		{"a text that is compared", "os", `
 func TestX(t *testing.T) { if os.Args[0] != "testdata/a.txt" { lib.Load(os.Args[0]) } }
+`},
+		{"a result that is compared", "os", `
+func TestX(t *testing.T) { if os.Getenv("P") == "testdata/a.txt" { lib.Load(os.Getenv("P")) } }
+`},
+		{"a text that a function compares", "os strings", `
+func TestX(t *testing.T) { if p := os.Args[0]; strings.EqualFold(p, "testdata/a.txt") { lib.Load(p) } }
 `},
 		{"a text in a case", "os", `
 func TestX(t *testing.T) { switch p := os.Args[0]; p { case "testdata/a.txt": lib.Load(p) } }
@@ -202,7 +284,7 @@ func TestX(t *testing.T) { lib.Load(golden()) }
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g := mustAnalyze(t, flowModule(t, c.imports, c.body))
-			if got := filesReached(g, "TestX"); !strings.Contains(" "+strings.Join(got, " ")+" ", " * ") {
+			if got := filesReached(g, "TestX"); !reaches(got, "*") && !reaches(got, fileA) {
 				t.Errorf("reads only %q", got)
 			}
 		})
@@ -214,6 +296,7 @@ func TestReadersThatWereNotKnown(t *testing.T) {
 	for _, c := range []struct{ name, imports, body string }{
 		{"os.OpenInRoot", "os", `func TestX(t *testing.T) { _, _ = os.OpenInRoot("testdata", os.Args[0]) }`},
 		{"os.Rename", "os", `func TestX(t *testing.T) { _ = os.Rename(os.Args[0], os.Args[1]) }`},
+		{"os.Chmod", "os", `func TestX(t *testing.T) { _ = os.Chmod(os.Args[0], 0o600) }`},
 		{"os.Truncate", "os", `func TestX(t *testing.T) { _ = os.Truncate(os.Args[0], 0) }`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -249,6 +332,17 @@ type info struct{ fs.FileInfo }
 func (info) Name() string { return os.Args[0] }
 func TestX(t *testing.T) { var i fs.FileInfo = info{}; _, _ = os.ReadFile(filepath.Join(t.TempDir(), i.Name())) }
 `},
+		{"a test of the module's own with a directory of its own", "os path/filepath", `
+type inside struct{ testing.TB }
+func (inside) TempDir() string { return "testdata" }
+func read(t testing.TB) { _, _ = os.ReadFile(filepath.Join(t.TempDir(), "a.txt")) }
+func TestX(t *testing.T) { read(inside{t}) }
+`},
+		{"an entry of a walk, which can be the way up", "io/fs os path/filepath", `
+func TestX(t *testing.T) {
+	_ = filepath.WalkDir("..", func(_ string, d fs.DirEntry, _ error) error { _, _ = os.ReadFile(filepath.Join(t.TempDir(), d.Name())); return nil })
+}
+`},
 		{"a scratch directory as the second part of a name", "os path/filepath", `
 func TestX(t *testing.T) { _, _ = os.ReadFile(filepath.Join(t.TempDir(), t.TempDir())) }
 `},
@@ -276,8 +370,12 @@ func TestATextThatStaysInSight(t *testing.T) {
 const path = "testdata/a.txt"
 func TestX(t *testing.T) { t.Logf("see %s", path); t.Log(path); if len(path) == 0 { t.Fatal(path) } }
 `},
-		{"a message on the output", "fmt", `
-func TestX(t *testing.T) { fmt.Println("testdata/a.txt") }
+		{"a message of a helper for all tests", "", `
+func say(t testing.TB) { t.Helper(); t.Log("testdata/a.txt") }
+func TestX(t *testing.T) { say(t) }
+`},
+		{"a file that is cut by its handle", "os path/filepath", `
+func TestX(t *testing.T) { f, _ := os.Create(filepath.Join(t.TempDir(), "x")); _ = f.Truncate(int64(len(os.Args))) }
 `},
 	} {
 		t.Run(c.name, func(t *testing.T) {

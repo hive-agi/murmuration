@@ -9,6 +9,7 @@ import (
 // the source does not bound.
 var uncertainReaders = map[string]bool{
 	"os.OpenRoot":                true,
+	"os.OpenInRoot":              true,
 	"os.CopyFS":                  true,
 	"os.Symlink":                 true, // a temporary directory then leads elsewhere
 	"os.Link":                    true,

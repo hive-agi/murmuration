@@ -77,7 +77,11 @@ type values struct {
 	variables map[types.Object]*variable
 	params    map[types.Object]parameter
 	functions map[string]*function
-	steps     int // what is left to do before a question is given up
+	results   map[types.Object]bool // named results, of closures and methods too
+	steps     int                   // what is left to do before a question is given up
+
+	otherTests   bool // see findOtherTests
+	outputIsRead bool // see findOutput
 }
 
 func newValues(a *analyzer, paths []string) *values {
@@ -90,6 +94,7 @@ func newValues(a *analyzer, paths []string) *values {
 		variables: map[types.Object]*variable{},
 		params:    map[types.Object]parameter{},
 		functions: map[string]*function{},
+		results:   map[types.Object]bool{},
 	}
 	for _, path := range paths {
 		p := a.pkgs[path]
@@ -100,6 +105,8 @@ func newValues(a *analyzer, paths []string) *values {
 			at := &place{p: p, path: path, file: f, rel: a.rel(a.fset.Position(f.Pos()).Filename)}
 			v.places[a.fset.File(f.Pos())] = at
 			v.readFile(at)
+			v.findOtherTests(at)
+			v.findOutput(at)
 		}
 	}
 	for _, path := range paths {
@@ -196,6 +203,16 @@ func (v *values) readFile(at *place) {
 	}
 	ast.Inspect(at.file, func(n ast.Node) bool {
 		switch x := n.(type) {
+		case *ast.FuncType:
+			if x.Results != nil {
+				for _, field := range x.Results.List {
+					for _, name := range field.Names {
+						if obj := info.Defs[name]; obj != nil {
+							v.results[obj] = true
+						}
+					}
+				}
+			}
 		case *ast.AssignStmt:
 			for i, left := range x.Lhs {
 				value := given{result: -1}
@@ -694,7 +711,7 @@ func (v *values) ofCall(at *place, call *ast.CallExpr, result int, only bool, pa
 	}
 	name := fn.Pkg().Path() + "." + fn.Name()
 	switch {
-	case name == "testing.TempDir":
+	case name == "testing.TempDir" && v.isTestsOwn(at, call):
 		return answer{fresh: true}
 	case (name == "os.MkdirTemp" || name == "io/ioutil.TempDir") && result == 0 && !only:
 		if s, ok := constantText(at.p, call.Args[0]); ok && s == "" {

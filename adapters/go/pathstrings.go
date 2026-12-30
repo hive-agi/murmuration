@@ -203,10 +203,8 @@ var nonPathPackages = map[string]bool{
 }
 
 // skippedLiterals are the string literals that name no file: import paths,
-// struct tags, a direct argument of a function or method whose result carries
-// no text (T3), and an operand of a comparison or of a case clause. A call
-// returning a string, []byte, []string or any type holding them can pass the
-// literal on, so it does not hide the literal.
+// struct tags, and the arguments that are never a path by their position. Where
+// any other literal goes is for `values.harmless` to answer.
 func (a *analyzer) skippedLiterals(p *packages.Package, f *ast.File) map[*ast.BasicLit]bool {
 	skip := map[*ast.BasicLit]bool{}
 	for _, imp := range f.Imports {
@@ -253,43 +251,18 @@ func (a *analyzer) skippedLiterals(p *packages.Package, f *ast.File) map[*ast.Ba
 				mark(unparen(x.Args[0]))
 				return true
 			}
-			if !a.nonPathFunc(p, x.Fun) || a.callCarriesText(p, x) {
-				return true
-			}
-			for _, arg := range x.Args {
-				mark(unparen(arg))
-			}
 		case *ast.BinaryExpr:
 			switch x.Op {
-			case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
-				mark(x.X)
-				mark(x.Y)
 			case token.ADD:
 				// a bare "." that is an operand of + is a key separator:
 				// schema + "." + table
 				markBareDot(x.X)
 				markBareDot(x.Y)
 			}
-		case *ast.CaseClause:
-			for _, e := range x.List {
-				mark(e)
-			}
 		}
 		return true
 	})
 	return skip
-}
-
-// callCarriesText answers whether the result of a call can carry text: a
-// string, a []byte, a []string or any type that holds them (T3). A call whose
-// result carries text may hand the literal to a library that reads it, so it
-// hides no literal.
-func (a *analyzer) callCarriesText(p *packages.Package, call *ast.CallExpr) bool {
-	tv, ok := p.TypesInfo.Types[call]
-	if !ok || tv.Type == nil {
-		return true
-	}
-	return typeCarriesText(tv.Type, map[types.Type]bool{})
 }
 
 // typeCarriesText is the structural test of "carries no text": a string, a
@@ -379,24 +352,4 @@ func (a *analyzer) isModuleNamedString(t types.Type) bool {
 	}
 	basic, ok := n.Underlying().(*types.Basic)
 	return ok && basic.Kind() == types.String
-}
-
-// nonPathFunc: does the expression name a function or a method of one of the
-// string packages?
-func (a *analyzer) nonPathFunc(p *packages.Package, fun ast.Expr) bool {
-	var obj types.Object
-	switch x := unparen(fun).(type) {
-	case *ast.SelectorExpr:
-		obj = p.TypesInfo.Uses[x.Sel]
-	case *ast.Ident:
-		obj = p.TypesInfo.Uses[x]
-	}
-	fn, ok := obj.(*types.Func)
-	if !ok {
-		return false
-	}
-	if fn.Pkg() == nil {
-		return false
-	}
-	return nonPathPackages[fn.Pkg().Path()]
 }
