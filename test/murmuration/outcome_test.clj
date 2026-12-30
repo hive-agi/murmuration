@@ -128,7 +128,8 @@
         (let [[ended said] (compile-text (str "go: downloading example.invalid/x v1.0.0\n" (order broken text)))]
           (is (= :failed ended))
           (is (str/starts-with? said "murmuration: the module does not compile"))
-          (is (str/includes? said missing) "both are said"))))
+          (is (str/includes? said missing) "both are said")
+          (is (not (str/includes? (first (str/split-lines said)) "runtime/cgo")) "that is no package of the project"))))
     (testing "only what is missing"
       (doseq [text [lookup no-cc (str no-cc lookup)
                     (str "# m/c\nf.c: In function 'f':\nf.c:1:5: warning: unused variable 'x' [-Wunused-variable]\n" lookup)]]

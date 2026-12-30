@@ -130,7 +130,7 @@
         {:keys [causes broken?]} (when-not ok? (go-cause/findings root text))
         failed? (or broken? (empty? causes))]
     (when-not ok?
-      (let [packages (distinct (map second (re-seq #"(?m)^# ([^\s\[]+)" text)))
+      (let [packages (distinct (remove #{"runtime/cgo"} (map second (re-seq #"(?m)^# ([^\s\[]+)" text))))
             what (if failed? "another package could not be compiled" "the module could not be compiled")]
         (binding [*out* *err*]
           (print text)

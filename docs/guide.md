@@ -416,6 +416,7 @@ reads files or starts programs and is missing there can cost a miss.
   `bb.edn`), Basilisp, and whatever is on the classpath of the JVM that makes the
   plan. The dependencies in a `cljrs.edn` are not read.
 - A change of the runtime itself is not seen. Run everything after you update it.
+
 ## When the tests cannot run
 
 From 0.1.3 on. Before that a selected Go test that could not start is named and the
@@ -425,7 +426,7 @@ exit code is 1, whatever the reason.
 |---|---|---|
 | green | 0 | every selected test ran and passed |
 | failed | 1 | a test failed, or the project does not compile or load (2 for a Go syntax error: no plan can be made) |
-| not run: a program is missing | 2 | `go`, `git`, the analyzer, or the C compiler that `-race` and cgo need |
+| not run: a program is missing | 2 | `go`, `git`, the analyzer, or the C compiler that `-race` needs, or cgo when it is switched on (see below) |
 | not run: a program does not fit | 2 | an analyzer of another version, or a `go` older than `go.mod` asks for |
 | not run: a dependency is missing | 2 | a Go module that cannot be fetched, or a namespace or class that is not on the classpath |
 
@@ -439,6 +440,10 @@ exit code is 1, whatever the reason.
   the project, or the first two behind `com`, `org`, `net`, `io` and `clojure`.
 - A message that murmuration does not know is not guessed: failed, with the lines
   of the tool.
+- When go finds no C compiler on the `PATH` it switches cgo off by itself and
+  leaves the files that need it out ("build constraints exclude all Go files"):
+  failed. The compiler is named as missing for `-race`, with `CGO_ENABLED=1`, and
+  when `CC` names one that is not there.
 - When a Go module is missing for a tested package, neither that package nor the
   packages without tests are compiled in that run, so a type error in one of them
   shows in the next.
