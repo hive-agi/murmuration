@@ -237,8 +237,11 @@ Settings are optional, in a `murmuration.edn` next to `go.mod`:
   git ignores when it is read by a computed path or by code outside the test
   files. Run everything when one of them changes, for example with another
   `--key`.
-- `go test` also runs a part of `go vet`. A vet error in a package without a
-  selected test is not seen; run `go vet ./...` for that.
+- `go test` also runs a part of `go vet`. The same checks run over the whole
+  module after the tests, so a vet error in a package without a selected test
+  makes the run red too. `-vet` in `:go-flags` counts, then `-vet` in `GOFLAGS`;
+  `-vet=off` switches the checks off. Of `GOFLAGS` this step uses only `-vet`
+  and the build flags. The oldest go tested with it is 1.19.
 - Benchmarks are not selected. An example without an `Output` comment is
   compiled and not run, as `go test` does.
 - The output of a package is printed when its tests are done, not while they

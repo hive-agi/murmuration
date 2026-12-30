@@ -88,7 +88,8 @@
   "Run `f` with the shell stood in: git and tar reach the real shell, `go
   version` answers `:version`, a go test call answers `:go-test` (a function
   of argv returning {:exit :out :err}), a go list call, which compiles the
-  module, `:go-build` (the same, one that passes unless given), and any other call is the analyzer,
+  module, `:go-build` (the same, one that passes unless given), the calls that
+  vet the module pass, and any other call is the analyzer,
   which answers `:new-text` (the fixture unless given) on the working tree and
   the recorded fixture on the old checkout (`-dir` under a `/old` directory)."
   [{:keys [new-text version go-test go-build]} f]
@@ -100,6 +101,10 @@
                              (cond
                                (contains? #{"git" "tar"} (first args)) (apply real args)
                                (= ["go" "version"] (take 2 args)) {:exit 0 :out version :err ""}
+                               (= ["go" "env"] (take 2 args)) {:exit 0 :out "{\"GOFLAGS\": \"\"}\n" :err ""}
+                               (= ["go" "vet"] (take 2 args)) {:exit 0 :out "" :err ""}
+                               (= ["go" "test" "-n"] (take 3 args))
+                               {:exit 0 :out "" :err "/go/tool/vet -printf $WORK/b001/vet.cfg\n"}
                                (= ["go" "test"] (take 2 args))
                                (go-test (vec (take-while #(not (keyword? %)) args)))
                                (= ["go" "list"] (take 2 args))

@@ -135,6 +135,23 @@
                     (str "# m/c\nf.c: In function 'f':\nf.c:1:5: warning: unused variable 'x' [-Wunused-variable]\n" lookup)]]
         (is (= :not-run (first (compile-text text))) text)))))
 
+(deftest what-is-missing-is-said-of-the-other-package-or-of-the-module
+  (let [said (fn [text]
+               (let [err (java.io.StringWriter.)
+                     r (with-redefs [shell/sh (fn [& _] {:exit 1 :out "" :err text})]
+                         (binding [*err* err] (go-build/compile-module {:root "/repo" :settings {}})))]
+                 [(:outcome r) (filter #(str/starts-with? % "murmuration: ") (str/split-lines (str err)))]))
+        lacks "a/a.go:3:8: no required module provides package example.invalid/x; to add it:\n\tgo get example.invalid/x\n"
+        broken "# m/b\nb/b.go:3:15: declared and not used: x\n"
+        cause "a dependency of the project is missing: no module of go.mod has the package example.invalid/x"]
+    (is (= [:failed ["murmuration: the module does not compile: m/b"
+                     (str "murmuration: another package could not be compiled, " cause)]]
+           (said (str lacks broken))))
+    (is (= [:not-run [(str "murmuration: the module could not be compiled, " cause)]]
+           (said lacks)))
+    (is (= [:failed ["murmuration: the module does not compile: m/b"]]
+           (said broken)))))
+
 (deftest a-package-of-the-project-is-no-dependency
   (let [top (shop/temp-dir "murmuration-own")
         root (io/file top "one")
