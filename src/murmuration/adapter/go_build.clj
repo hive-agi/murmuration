@@ -110,31 +110,88 @@
 
 (def windows? (str/starts-with? (System/getProperty "os.name") "Windows"))
 
-(defn compile-module
-  "Does every package of the module in `root` compile, those without a selected
-  test too? {:ok? bool :outcome keyword}: :failed when one does not, :not-run
-  when go says that something it needs is missing. go list -export compiles them
-  with the tags and the build flags of go test and writes no file. It links
-  nothing, as go test links no main package: a plugin without a func main, or a
-  library that is missing only for the program, is no error here. When it fails
-  its errors are printed, and one line names the packages."
+(defn- go!
+  "Run a go command: {:exit :out :err}, also when go cannot be started."
+  [& args]
+  (try (apply shell/sh args)
+       (catch java.io.IOException e
+         {:exit 1 :out "" :err (str (one-line e) "\n")})))
+
+(defn- vet-flag
+  "The words of the last -vet of `flags`, or nil."
+  [flags]
+  (:words (last (filter #(= "vet" (:name %)) (parse flags)))))
+
+(defn vet-checks
+  "The flags of the vet checks that go test runs in `root`, as the go in use
+  names them: go test -n prints the vet command and runs nothing. Empty when vet
+  runs all its checks, nil when the command cannot be read, as with -vet=off in
+  GOFLAGS."
   [{:keys [root settings]}]
-  (let [argv (concat ["go" "list" "-buildvcs=false" "-export"] (tag-args (:tags settings))
-                     (build-args (:go-flags settings)) ["-f" "{{\"\"}}" "./..."])
-        {:keys [exit out err]} (try (apply shell/sh (concat argv [:dir (str root)]))
-                                    (catch java.io.IOException e
-                                      {:exit 1 :err (str (one-line e) "\n")}))
-        ok? (= 0 exit)
-        ;; what goes to stdout is an empty line for each package
+  (let [file (java.io.File/createTempFile "murmuration" ".go")]
+    (try
+      (spit file "package p\n")
+      (let [{:keys [exit err]} (apply go! (concat ["go" "-C" (str root) "test" "-n"]
+                                                  (vet-flag (:go-flags settings)) [(str file)]))
+            [_ flags] (when (= 0 exit)
+                        (re-find #"(?m)[/\\]vet(?:\.exe)?\"?((?: -\S+)*) \"?\$WORK\S*vet\.cfg\"?\r?$" err))]
+        (when flags
+          (vec (remove str/blank? (str/split flags #" ")))))
+      (finally (.delete file)))))
+
+(defn- vet-module
+  "Run over the whole module the vet checks that go test runs on a package: the
+  answer of go, or nil with -vet=off. When the checks cannot be read, go test
+  builds every test binary, which vets, keeps none and runs none."
+  [{:keys [root settings] :as seam}]
+  (let [{:keys [tags go-flags]} settings
+        flag (vet-flag go-flags)
+        build (concat (tag-args tags) (build-args go-flags))]
+    (when-not (re-find #"(?:=|^)off$" (str (last flag)))
+      (if-let [checks (vet-checks seam)]
+        (apply go! (concat ["go" "vet" "-buildvcs=false"] build checks ["./..." :dir (str root)]))
+        (apply go! (concat ["go" "-C" (str root) "test" "-c" "-o" (if windows? "NUL" "/dev/null") "-buildvcs=false"]
+                           build flag ["./..."]))))))
+
+(defn- judge
+  "The outcome of a go command over the whole module, from its answer. When it
+  failed, what go says is printed, and then the causes, begun with `what`, or
+  the line that `sentence` makes of the text."
+  [root {:keys [exit out err]} what sentence]
+  (let [ok? (= 0 exit)
+        ;; go list writes an empty line to stdout for each package
         text (str (when-not (str/blank? out) out) err)
         causes (when-not ok? (go-cause/causes root text))]
     (when-not ok?
-      (let [packages (distinct (map second (re-seq #"(?m)^# ([^\s\[]+)" text)))]
-        (binding [*out* *err*]
-          (print text)
-          (if (seq causes)
-            (run! println (outcome/lines (map #(assoc % :what "the module could not be compiled") causes)))
-            (println (str "murmuration: the module does not compile"
-                          (when (seq packages) (str ": " (str/join ", " packages))))))
-          (flush))))
+      (binding [*out* *err*]
+        (print text)
+        (if (seq causes)
+          (run! println (outcome/lines (map #(assoc % :what what) causes)))
+          (println (sentence text)))
+        (flush)))
     {:ok? ok? :outcome (cond ok? :green (seq causes) :not-run :else :failed)}))
+
+(defn compile-module
+  "Does every package of the module in `root` compile and pass the vet checks of
+  go test, those without a selected test too? {:ok? bool :outcome keyword}:
+  :failed when one does not, :not-run when go says that something it needs is
+  missing. go list -export compiles them with the tags and the build flags of go
+  test and writes no file. It links nothing, as go test links no main package: a
+  plugin without a func main, or a library that is missing only for the program,
+  is no error here. When a step fails its errors are printed; one line names the
+  packages that do not compile."
+  [{:keys [root settings] :as seam}]
+  (let [compiled (judge root
+                        (apply go! (concat ["go" "list" "-buildvcs=false" "-export"] (tag-args (:tags settings))
+                                           (build-args (:go-flags settings))
+                                           ["-f" "{{\"\"}}" "./..." :dir (str root)]))
+                        "the module could not be compiled"
+                        (fn [text]
+                          (let [packages (distinct (map second (re-seq #"(?m)^# ([^\s\[]+)" text)))]
+                            (str "murmuration: the module does not compile"
+                                 (when (seq packages) (str ": " (str/join ", " packages)))))))
+        vetted (when (:ok? compiled) (vet-module seam))]
+    (if vetted
+      (judge root vetted "go vet could not check the module"
+             (constantly "murmuration: the vet checks that go test runs do not pass"))
+      compiled)))

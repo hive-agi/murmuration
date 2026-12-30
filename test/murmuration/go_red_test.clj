@@ -8,6 +8,7 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [murmuration.adapter.baseline :as baseline]
+            [murmuration.adapter.go-build :as go-build]
             [murmuration.go-shop :as shop :refer [module! test-file]]
             [murmuration.run :as run])
   (:import (java.net InetAddress ServerSocket)))
@@ -246,6 +247,49 @@
           (is (str/includes? (:err r) "murmuration: the module does not compile"))
           (is (not (recorded? root)))
           (is (go-test-is-red? root)))))))
+
+(deftest a-vet-error-in-a-package-without-a-selected-test
+  (when-let [analyzer (shop/build-analyzer!)]
+    (let [sound {"lib/lib_test.go" passes
+                 "app/app.go" "package app\n\nfunc F() {}\n"
+                 ;; a second package named lib: their test binaries share a name
+                 "x/lib/lib_test.go" passes}
+          finding {"printf" "package app\n\nimport \"fmt\"\n\nfunc F() { fmt.Printf(\"%d\\n\", \"x\") }\n"
+                   "slog" "package app\n\nimport \"log/slog\"\n\nfunc F() { slog.Info(\"x\", \"key\") }\n"
+                   "assign" "package app\n\nfunc F(x int) int {\n\tx = x\n\treturn x\n}\n"}
+          with-finding #(assoc sound "app/app.go" (finding %))]
+      (testing "a check of go test, after a green run"
+        (let [root (module! analyzer sound)]
+          (is (= 0 (:code (go-run root))))
+          (shop/put-file! root "app/app.go" (finding "printf"))
+          (dotimes [_ 2]
+            (let [r (go-run root)]
+              (is (= 1 (:code r)))
+              (is (str/includes? (:err r) "app/app.go:5:"))
+              (is (str/includes? (:err r) "the vet checks that go test runs do not pass"))))
+          (is (go-test-is-red? root))))
+      (testing "one that go help test does not list"
+        (let [root (module! analyzer (with-finding "slog"))]
+          (is (= (go-test-is-red? root) (= 1 (:code (go-run root)))))))
+      (testing "-vet=off, in the go flags or in GOFLAGS"
+        (is (= 0 (:code (go-run (module! analyzer (with-finding "printf") {:go-flags ["-vet=off"]})))))
+        (is (= 0 (:code (go-run (module! analyzer (with-finding "printf")) :env {"GOFLAGS" "-vet=off"})))))
+      (testing "a check that go test does not run"
+        (let [root (module! analyzer (with-finding "assign"))
+              r (go-run root)]
+          (is (not (go-test-is-red? root)))
+          (is (= 0 (:code r)) (:err r))
+          (is (recorded? root)))
+        (is (= 1 (:code (go-run (module! analyzer (with-finding "assign") {:go-flags ["-vet=assign"]}))))
+            "unless -vet names it"))
+      (testing "a go whose list of checks cannot be read"
+        (with-redefs [go-build/vet-checks (constantly nil)]
+          (doseq [[files code] [[sound 0] [(with-finding "printf") 1] [(with-finding "assign") 0]]]
+            (let [root (module! analyzer files)
+                  before (set (.list root))
+                  r (go-run root)]
+              (is (= code (:code r)) (:err r))
+              (is (= before (set (.list root))) "no test binary is left"))))))))
 
 (deftest a-package-that-does-not-load
   (when-let [analyzer (shop/build-analyzer!)]
