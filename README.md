@@ -30,7 +30,7 @@ Put murmuration in front of the test runner in your `:test` alias:
  {:test {:extra-paths ["test"]
          :extra-deps {io.github.cognitect-labs/test-runner
                       {:git/tag "v0.5.1" :git/sha "dfb30dd"}
-                      io.github.hive-agi/murmuration {:mvn/version "0.1.2"}}
+                      io.github.hive-agi/murmuration {:mvn/version "0.1.3"}}
          :main-opts ["-m" "murmuration.adapter.cognitect"]}}}
 ```
 
@@ -53,14 +53,14 @@ You need Go, the [Clojure CLI](https://clojure.org/guides/install_clojure) and
 the analyzer, which is built from this repository:
 
 ```bash
-git clone --branch v0.1.2 https://github.com/hive-agi/murmuration.git
+git clone --branch v0.1.3 https://github.com/hive-agi/murmuration.git
 (cd murmuration/adapters/go && go build -o ~/.local/bin/murmuration-go .)
 ```
 
 In your module, with `~/.local/bin` on the `PATH`:
 
 ```bash
-M='{:deps {io.github.hive-agi/murmuration {:mvn/version "0.1.2"}}}'
+M='{:deps {io.github.hive-agi/murmuration {:mvn/version "0.1.3"}}}'
 clojure -Sdeps "$M" -M -m murmuration.run
 ```
 
