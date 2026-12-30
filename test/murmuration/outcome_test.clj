@@ -455,6 +455,17 @@
       (is (= :green ended) text)
       (is (str/includes? text "Ran 2 tests")))))
 
+(deftest a-half-loaded-namespace-that-wants-a-lib-that-failed-before
+  (let [root (namespaces! {"hl5/db.clj" "(ns hl5.db)\n(def driver (no.such.Driver.))\n"
+                           "hl5/a_test.clj" (test-ns-text "hl5.a-test" " [hl5.db :as db]" "(deftest t (is true))")
+                           "hl5/b_test.clj" (test-ns-text "hl5.b-test" " [hl5.c-test :as-alias c]"
+                                                          "(def ok? (try (require 'hl5.c-test) true (catch Throwable _ false)))\n(deftest t (is true))")
+                           "hl5/c_test.clj" (test-ns-text "hl5.c-test" "" "(deftest t (is true))\n(require '[hl5.db :as db])")})
+        [ended text] (load-and-run root 'hl5.a-test 'hl5.b-test 'hl5.c-test)]
+    (is (= :not-run ended) text)
+    (is (str/includes? text "2 of 3 selected test namespaces not run, a dependency of the project is missing: the class no.such.Driver is not on the classpath\n") text)
+    (is (str/includes? text "Ran 1 tests"))))
+
 (deftest a-namespace-below-the-one-that-did-not-load
   (let [root (namespaces! {"hl4/db.clj" "(ns hl4.db)\n(def driver (no.such.Driver.))\n(defrecord Pool [])\n"
                            "hl4/db/pool.clj" "(ns hl4.db.pool)\n(defn f [] 1)\n(defrecord Conn [])\n"
