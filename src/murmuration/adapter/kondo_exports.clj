@@ -249,8 +249,9 @@
   `plain` one of the same files. An export may be wrong, and a hook may drop,
   rename or move a form, so nothing that the plain reading found is replaced:
     :findings  those of the plain reading, without the unresolved names that the
-               other one explains: it has the same name at the same place as a
-               definition, a local or a var it knows, and does not report it
+               other one explains: it does not report the name, and has at the
+               same place that name as a definition, a local or a var it knows,
+               or a definition whose name begins or ends with it
     :names     #{[namespace name]} that only the exports define
     :analysis  the parts of the other reading that can only add a dependency
   A name that stands for code in other places, such as a protocol, is never
@@ -259,25 +260,30 @@
   [plain with]
   (let [plain-spaces (spaces plain)
         with-spaces (spaces with)
-        readable? (fn [{:keys [filename row col]}]
-                    (and (int? row) (int? col)
-                         (= (get plain-spaces filename) (get with-spaces filename))))
-        more (update-vals (:analysis with) #(filterv readable? %))
+        same-spaces? (fn [{:keys [filename]}]
+                       (= (get plain-spaces filename) (get with-spaces filename)))
+        more (update-vals (:analysis with) #(filterv same-spaces? %))
         elsewhere (dispatching [plain with])
         said (juxt :lang name-place (comp str :name))
+        definitions (remove #(contains? elsewhere (var-key (:ns %) (:name %)))
+                            (:var-definitions more))
         known (into #{} (map said)
-                    (concat (remove #(contains? elsewhere (var-key (:ns %) (:name %)))
-                                    (:var-definitions more))
-                            (:locals more) (:local-usages more)
+                    (concat definitions (:locals more) (:local-usages more)
                             (remove #(or (unknown? %)
                                          (contains? elsewhere (var-key (:to %) (:name %))))
                                     (:var-usages more))))
+        defined-at (group-by (juxt :lang name-place) definitions)
+        made-from? (fn [usage]
+                     (let [text (str (:name usage))]
+                       (some #(or (str/starts-with? (str (:name %)) text)
+                                  (str/ends-with? (str (:name %)) text))
+                             (get defined-at [(:lang usage) (name-place usage)]))))
         still (into #{} (comp (filter (comp unresolved :type)) (map place)) (:findings with))
         written (group-by name-place (get-in plain [:analysis :var-usages]))
         explained? (fn [p]
                      (let [usages (get written p)]
                        (and (seq usages)
-                            (every? (comp known said) usages)
+                            (every? #(or (contains? known (said %)) (made-from? %)) usages)
                             (not (contains? still p)))))
         defined (map #(var-key (:ns %) (:name %)) (get-in plain [:analysis :var-definitions]))]
     {:findings (vec (remove #(and (unresolved (:type %)) (explained? (place %)))
