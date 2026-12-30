@@ -7,7 +7,6 @@ import (
 	"go/types"
 	"path/filepath"
 	"sort"
-	"strings"
 
 	"golang.org/x/tools/go/packages"
 )
@@ -243,7 +242,8 @@ func (v *values) readFile(at *place) {
 			// a method with a pointer receiver takes the address of the variable
 			if s := info.Selections[x]; s != nil && s.Kind() != types.FieldVal {
 				if sig, ok := s.Obj().Type().(*types.Signature); ok && sig.Recv() != nil {
-					if _, pointer := sig.Recv().Type().(*types.Pointer); pointer {
+					_, pointer := sig.Recv().Type().(*types.Pointer)
+					if t := info.TypeOf(x.X); pointer && !(t != nil && isPointer(t)) {
 						v.change(at, x.X)
 					}
 				}
@@ -406,15 +406,10 @@ type answer struct {
 	fresh     bool
 	needs     *function
 	unbounded token.Pos
-	climbs    bool // what is unbounded may lead up, out of any directory
+	below     bool // what is unbounded is sure not to lead up, see stays
 }
 
 func (r answer) known() bool { return r.needs == nil && r.unbounded == token.NoPos }
-
-// unknown is the answer without the texts: what it says of a part of a path.
-func (r answer) unknown() answer {
-	return answer{needs: r.needs, unbounded: r.unbounded, climbs: r.climbs || anyClimbs(r.texts)}
-}
 
 func text(s string) answer { return answer{texts: []string{s}} }
 
@@ -422,8 +417,8 @@ func text(s string) answer { return answer{texts: []string{s}} }
 const mostTexts = 2000
 
 func either(r, s answer) answer {
-	r.climbs = r.climbs || s.climbs
-	s.climbs = r.climbs
+	below := r.stays() && s.stays()
+	r.below, s.below = below, below
 	if r.unbounded != token.NoPos || (r.needs != nil && s.unbounded == token.NoPos) {
 		return r
 	}
@@ -509,9 +504,11 @@ func zero(at ast.Expr, part []string) answer {
 
 func (v *values) sum(e ast.Expr, x, y answer) answer {
 	if !x.known() || !y.known() {
-		return either(x.unknown(), y.unknown())
+		out := either(x.unknown(), y.unknown())
+		out.below = out.below && !anyDot(x.texts) && !anyDot(y.texts)
+		return out
 	}
-	if y.fresh || (x.fresh && anyClimbs(y.texts)) || len(x.texts)*len(y.texts) > mostTexts {
+	if y.fresh || (x.fresh && (anyClimbs(y.texts) || anyDot(y.texts))) || len(x.texts)*len(y.texts) > mostTexts {
 		return answer{unbounded: e.Pos()}
 	}
 	out := answer{fresh: x.fresh}
@@ -525,15 +522,6 @@ func (v *values) sum(e ast.Expr, x, y answer) answer {
 		}
 	}
 	return out
-}
-
-func anyClimbs(texts []string) bool {
-	for _, t := range texts {
-		if strings.Contains(t, "..") {
-			return true
-		}
-	}
-	return false
 }
 
 func (v *values) ofName(at *place, id *ast.Ident, part []string, bound bindings, open map[types.Object]bool) answer {
@@ -726,8 +714,6 @@ func (v *values) ofCall(at *place, call *ast.CallExpr, result int, only bool, pa
 			out.texts = append(out.texts, absolute(s))
 		}
 		return out
-	case name == "path/filepath.Rel":
-		return answer{unbounded: call.Pos(), climbs: true}
 	case pathJoins[name] && call.Ellipsis == token.NoPos:
 		return v.join(call, arg)
 	case pathChanges[name] != nil:
@@ -736,6 +722,7 @@ func (v *values) ofCall(at *place, call *ast.CallExpr, result int, only bool, pa
 			if r.known() {
 				return unbounded
 			}
+			r.below = false
 			return r
 		}
 		out := answer{fresh: r.fresh}
@@ -769,7 +756,7 @@ var pathChanges = map[string]func(string) string{
 
 // join is what filepath.Join makes of its arguments. Below a directory that the
 // run makes a computed name is no matter: how far that directory is from the
-// module is nowhere in the source. A written ".." is not let through.
+// module is nowhere in the source. The name has to stay below, see scratch.go.
 func (v *values) join(call *ast.CallExpr, arg func(int) answer) answer {
 	if len(call.Args) == 0 {
 		return text("")
@@ -781,7 +768,7 @@ func (v *values) join(call *ast.CallExpr, arg func(int) answer) answer {
 			if next.needs != nil {
 				return next
 			}
-			if next.climbs || anyClimbs(next.texts) || next.fresh {
+			if !next.stays() {
 				return answer{unbounded: call.Args[i].Pos()}
 			}
 			continue
@@ -812,11 +799,7 @@ func (v *values) ofResult(at *place, call *ast.CallExpr, fn *types.Func, result 
 	unbounded := answer{unbounded: call.Pos()}
 	id, ok := v.idOf(fn)
 	if !ok || v.functions[id] == nil {
-		for _, arg := range call.Args { // it may hand on a part of what it gets
-			if v.of(at, arg, nil, bound, open).unknown().climbs {
-				unbounded.climbs = true
-			}
-		}
+		unbounded.below = len(part) == 0 && v.staysBelow(at, call, fn)
 		return unbounded
 	}
 	callee := v.functions[id]

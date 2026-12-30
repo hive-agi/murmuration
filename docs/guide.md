@@ -277,8 +277,11 @@ func TestOne(t *testing.T) { load(t, "one.json") } // depends on one.json only
   depend on every file below the directory. One that reads the whole module runs
   on every change.
 - **Temporary directories.** What lies in `t.TempDir()` or
-  `os.MkdirTemp("", ...)` is no file of the module, whatever its name. After
-  `os.Symlink`, or with a path from `filepath.Rel`, that is not certain.
+  `os.MkdirTemp("", ...)` is no file of the module. Its name has to be sure not
+  to lead out again: one the source writes, `t.Name()` in the test function
+  itself, the `Name()` of a directory entry, or one made with `strconv.Itoa` or
+  from integers with `fmt.Sprintf`. Any other computed name, and a use of
+  `os.Symlink`, makes the test run on every change.
 - **Environment variables.** The value is never used, also when it is set: the
   tests may run with another one. A path that can come from `os.Getenv` makes the
   test run on every change.

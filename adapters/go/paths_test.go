@@ -233,10 +233,16 @@ func TestX(t *testing.T) { put(t, t.TempDir(), "testdata") }
 func TestY(t *testing.T) { _ = os.MkdirAll(filepath.Join(t.TempDir(), "testdata", "sub"), 0o700) }
 `, map[string][]string{"TestX": nil, "TestY": nil}},
 
-		{"a computed name in a directory of the run", "os path/filepath", `
-func TestX(t *testing.T) { _, _ = os.ReadFile(filepath.Join(t.TempDir(), os.Args[0])) }
-func TestRel(t *testing.T) { name, _ := filepath.Rel("testdata", "testdata/a.txt"); _, _ = os.ReadFile(filepath.Join(t.TempDir(), name)) }
-`, map[string][]string{"TestX": nil}},
+		{"a computed name that stays in a directory of the run", "fmt os path/filepath strconv", `
+func TestNumber(t *testing.T) { _, _ = os.ReadFile(filepath.Join(t.TempDir(), "n" + strconv.Itoa(len(os.Args)) + ".txt")) }
+func TestFormat(t *testing.T) { _, _ = os.ReadFile(filepath.Join(t.TempDir(), fmt.Sprintf("sub/%03d.txt", len(os.Args)))) }
+func TestName(t *testing.T) { _, _ = os.ReadFile(filepath.Join(t.TempDir(), t.Name() + ".txt")) }
+func TestEntries(t *testing.T) {
+	dir := t.TempDir()
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries { _, _ = os.ReadFile(filepath.Join(dir, e.Name())) }
+}
+`, map[string][]string{"TestNumber": nil, "TestFormat": nil, "TestName": nil, "TestEntries": nil}},
 
 		{"a key that is only looked up", "", `
 func TestX(t *testing.T) { known := map[string]int{}; _ = known["testdata/a.txt"] }
@@ -422,6 +428,37 @@ func TestX(t *testing.T) {
 	_, _ = os.ReadFile(filepath.Join(dir, back + "/testdata", "a.txt"))
 }
 `},
+		{"a computed name in a directory of the run", "os path/filepath", `
+func TestX(t *testing.T) { _, _ = os.ReadFile(filepath.Join(t.TempDir(), os.Args[0])) }
+`},
+		{"the environment in a directory of the run", "os path/filepath", `
+func TestX(t *testing.T) { _, _ = os.ReadFile(filepath.Join(t.TempDir(), os.Getenv("MADE_UP_BACK"), "a.txt")) }
+`},
+		{"the name of a subtest in a directory of the run", "os path/filepath", `
+func TestX(t *testing.T) {
+	t.Run(os.Args[0], func(t *testing.T) { _, _ = os.ReadFile(filepath.Join(t.TempDir(), t.Name())) })
+}
+`},
+		{"the name of a subtest that is kept", "os path/filepath", `
+func TestX(t *testing.T) {
+	var sub *testing.T
+	t.Run(os.Args[0], func(s *testing.T) { sub = s })
+	_, _ = os.ReadFile(filepath.Join(t.TempDir(), sub.Name()))
+}
+`},
+		{"a test that is run as a subtest", "os path/filepath", `
+func TestX(t *testing.T) { _, _ = os.ReadFile(filepath.Join(t.TempDir(), t.Name())) }
+func TestY(t *testing.T) { t.Run(os.Args[0], TestX) }
+`},
+		{"two dots from two texts", "os path/filepath strconv", `
+func TestX(t *testing.T) { _, _ = os.ReadFile(filepath.Join(t.TempDir(), strconv.Itoa(1) + "/." + "./../../x")) }
+`},
+		{"a character by its number", "fmt os path/filepath", `
+func TestX(t *testing.T) { _, _ = os.ReadFile(filepath.Join(t.TempDir(), fmt.Sprintf("%c%c/x", 46, 46))) }
+`},
+		{"a format with a text", "fmt os path/filepath", `
+func TestX(t *testing.T) { _, _ = os.ReadFile(filepath.Join(t.TempDir(), fmt.Sprintf("%s/x", os.Args[0]))) }
+`},
 		{"a relative path that a library changes", "os path/filepath strings", `
 func TestX(t *testing.T) {
 	here, _ := os.Getwd()
@@ -429,6 +466,27 @@ func TestX(t *testing.T) {
 	back, _ := filepath.Rel(dir, here)
 	_, _ = os.ReadFile(filepath.Join(dir, strings.TrimSpace(back), "testdata", "a.txt"))
 }
+`},
+		{"a relative path from a function with a named result", "os path/filepath", `
+func back(dir string) (p string) { here, _ := os.Getwd(); p, _ = filepath.Rel(dir, here); return p }
+func TestX(t *testing.T) { dir := t.TempDir(); _, _ = os.ReadFile(filepath.Join(dir, back(dir), "testdata", "a.txt")) }
+`},
+		{"a relative path in a variable of the package", "os path/filepath", `
+var back string
+func TestX(t *testing.T) {
+	here, _ := os.Getwd()
+	dir := t.TempDir()
+	back, _ = filepath.Rel(dir, here)
+	_, _ = os.ReadFile(filepath.Join(dir, back, "testdata", "a.txt"))
+}
+`},
+		{"a relative path that a helper changes", "os path/filepath strings", `
+func read(dir, name string) { _, _ = os.ReadFile(filepath.Join(dir, strings.TrimSpace(name))) }
+func TestX(t *testing.T) { here, _ := os.Getwd(); dir := t.TempDir(); back, _ := filepath.Rel(dir, here); read(dir, back + "/testdata/a.txt") }
+`},
+		{"a way up that a helper changes", "os path/filepath strings", `
+func read(dir, name string) { _, _ = os.ReadFile(filepath.Join(dir, strings.TrimSpace(name))) }
+func TestX(t *testing.T) { read(t.TempDir(), "../../x") }
 `},
 		{"a relative path that is one of two values", "os path/filepath", `
 func TestX(t *testing.T) {
