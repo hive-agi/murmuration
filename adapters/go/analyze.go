@@ -19,6 +19,7 @@ package main
 
 import (
 	"go/ast"
+	"go/doc"
 	"go/token"
 	"go/types"
 	"os"
@@ -54,6 +55,9 @@ type Subject struct {
 	File      string `json:"file,omitempty"`
 	Interface string `json:"interface"`
 	Body      string `json:"body"`
+	// CompiledOnly marks an example without an Output comment: go test
+	// compiles it and never runs it.
+	CompiledOnly bool `json:"compiled_only,omitempty"`
 }
 
 // Edge is from -> to: a move of To can move From.
@@ -157,7 +161,14 @@ func modulePath(root string) (string, error) {
 }
 
 // analyze reads the module in dir under the build tags and returns its graph.
+// A package whose tests would be missing from it is an error.
 func analyze(dir string, tags []string) (*Graph, error) {
+	return analyzeRevision(dir, tags, false)
+}
+
+// analyzeRevision is analyze; `tolerant` goes on when a package does not load,
+// for an old revision, where the files git ignores are not there.
+func analyzeRevision(dir string, tags []string, tolerant bool) (*Graph, error) {
 	root, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
@@ -219,7 +230,11 @@ func analyze(dir string, tags []string) (*Graph, error) {
 	}
 	sort.Strings(paths)
 	for _, path := range paths {
+		a.pkgs[path].Syntax = dropUnplaced(a.pkgs[path].Syntax)
 		a.processPackage(path, a.pkgs[path])
+	}
+	if err := a.loadError(loaded); err != nil && !tolerant {
+		return nil, err
 	}
 	// bounds first: the binary membership it records is read by chdirBinaries
 	a.addBounds(loaded)
@@ -291,10 +306,17 @@ func (a *analyzer) processPackage(pkgPath string, p *packages.Package) {
 			module = testBinary(pkgPath) + ".test"
 		}
 		a.fileMod[rel] = modID
+		// what go test itself asks: it runs an example with an output only
+		compiledOnly := map[string]bool{}
+		if isTestFile {
+			for _, ex := range doc.Examples(f) {
+				compiledOnly["Example"+ex.Name] = ex.Output == "" && !ex.EmptyOutput
+			}
+		}
 		for _, d := range f.Decls {
 			switch decl := d.(type) {
 			case *ast.FuncDecl:
-				a.funcDecl(p, pkgPath, module, rel, text, isTestFile, decl)
+				a.funcDecl(p, pkgPath, module, rel, text, isTestFile, compiledOnly[decl.Name.Name], decl)
 			case *ast.GenDecl:
 				a.genDecl(p, pkgPath, module, rel, text, decl)
 			}
@@ -335,7 +357,7 @@ func (a *analyzer) isProject(path string) bool {
 	return ok
 }
 
-func (a *analyzer) funcDecl(p *packages.Package, pkgPath, module, rel, text string, isTestFile bool, decl *ast.FuncDecl) {
+func (a *analyzer) funcDecl(p *packages.Package, pkgPath, module, rel, text string, isTestFile, compiledOnly bool, decl *ast.FuncDecl) {
 	name := decl.Name.Name
 	obj, _ := p.TypesInfo.Defs[decl.Name].(*types.Func)
 	if obj == nil {
@@ -350,12 +372,15 @@ func (a *analyzer) funcDecl(p *packages.Package, pkgPath, module, rel, text stri
 		return
 	}
 	from, to := a.offset(decl.Pos()), a.offset(decl.End())
-	body := a.bodyText(rel, text, decl.Body)
+	body := ""
+	if decl.Body != nil { // none in a declaration of an assembly function
+		body = a.bodyText(rel, text, decl.Body)
+	}
 	if isTestFile && decl.Recv == nil && isTestFuncName(name) && isTestSignature(name, sig) {
 		id := "test:go:" + pkgPath + "." + name
 		a.addSubject(Subject{
 			ID: id, Kind: "test", Lang: lang, Module: module, Name: name, File: rel,
-			Interface: a.sigText(pkgPath, sig), Body: body,
+			Interface: a.sigText(pkgPath, sig), Body: body, CompiledOnly: compiledOnly,
 		}, rel, from, to)
 		a.tests = append(a.tests, id)
 		a.addEdge(edge(id, "go:"+pkgPath, "uses"))

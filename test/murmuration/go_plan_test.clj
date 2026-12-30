@@ -6,88 +6,18 @@
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [murmuration.adapter.baseline :as baseline]
-            [murmuration.run :as run]
-            [cheshire.core :as json]
-            [murmuration.adapter.go-project :as go])
+            [murmuration.adapter.go-project :as go]
+            [murmuration.go-shop :refer [add-subject build-analyzer! copy! edit-subject
+                                         files-of git! put-file! shop-go with-stub-shell]]
+            [murmuration.run :as run])
   (:import (java.nio.file Files)
            (java.nio.file.attribute FileAttribute)))
 
-(def shop-go (io/file "examples/shop-go"))
-
-(defn- files-of [dir]
-  (let [root (.toPath dir)]
-    (into {} (for [^java.io.File f (file-seq dir)
-                   :let [path (str (.relativize root (.toPath f)))]
-                   :when (and (.isFile f) (not (str/starts-with? path ".")))]
-               [path (slurp f)]))))
-
-(defn- git! [root & args]
-  (let [{:keys [exit err]} (apply shell/sh "git" "-C" (str root)
-                                  "-c" "user.name=t" "-c" "user.email=t@example.invalid"
-                                  "-c" "commit.gpgsign=false" args)]
-    (when-not (zero? exit) (throw (ex-info err {:args args})))))
-
-(defn- copy!
-  "examples/shop-go in a temporary git repository; returns {:root :files}."
-  []
-  (let [root (.toFile (Files/createTempDirectory "murmuration-go-plan" (make-array FileAttribute 0)))
-        files (files-of shop-go)]
-    (doseq [[p text] files :let [f (io/file root p)]]
-      (io/make-parents f)
-      (spit f text))
-    (git! root "init" "-q")
-    (git! root "add" ".")
-    (git! root "commit" "-q" "-m" "shop-go")
-    {:root root :files files}))
-
-(defn- fixture-map []
-  (json/parse-string (slurp "test/fixtures/shop-go-graph.json") false))
-
-(defn- edit-subject
-  "The fixture JSON text with the body of subject `id` replaced by `new-body`.
-  A nil `new-body` removes the subject (a deleted definition)."
-  [id new-body]
-  (let [data (fixture-map)
-        data (update data "subjects"
-                     (fn [ss]
-                       (mapv (fn [s]
-                               (if (= id (get s "id"))
-                                 (if (nil? new-body)
-                                   nil
-                                   (assoc s "body" new-body))
-                                 s))
-                             (remove nil? ss))))]
-    (json/generate-string data)))
-
-(defn- add-subject
-  "The fixture JSON text with one subject map (string keys) added."
-  [subject]
-  (json/generate-string (update (fixture-map) "subjects" conj subject)))
-
-(defn- put-file!
-  "Write `text` to `path` under `root`, making the parent directories."
-  [root path text]
-  (let [f (io/file root path)]
-    (io/make-parents f)
-    (spit f text)))
-
 (defn- with-analyzer
-  "Run `f` with the analyzer shell call stood in. A call whose command is git
-  reaches the real shell; an analyzer call on the old checkout (`-dir` under a
-  `/old` directory) answers the recorded fixture, and one on the working tree
-  answers `new-text` (the fixture unless a test differs it)."
+  "Run `f` with the analyzer stood in: the recorded fixture, and `new-text` for
+  the working tree when a test differs it."
   ([f] (with-analyzer f nil))
-  ([f new-text]
-   (let [real shell/sh
-         old-text (slurp "test/fixtures/shop-go-graph.json")
-         new-text (or new-text old-text)]
-     (with-redefs [shell/sh (fn [& args]
-                              (if (= "git" (first args))
-                                (apply real args)
-                                (let [dir (second (drop-while #(not= "-dir" %) args))
-                                      old-dir? (boolean (when dir (str/includes? dir "/old")))]
-                                  {:exit 0 :out (if old-dir? old-text new-text) :err ""})))]
-       (f)))))
+  ([f new-text] (with-stub-shell {:new-text new-text} f)))
 
 (defn- plan-of
   "The plan of `root`, with the analyzer answering the fixture and `new-text`
@@ -190,40 +120,6 @@
     (testing ":language in murmuration.edn wins over both"
       (spit (io/file root "murmuration.edn") "{:language :go}")
       (is (identical? (force (:go run/adapters)) (run/adapter-for root))))))
-
-(defn- build-analyzer!
-  "Build adapters/go into a temp binary with a private GOCACHE and return its
-  absolute path, or nil when the go program cannot be started: then the test
-  prints one line \"skipped: no go program\" and passes, unless CI is true,
-  where a missing go stays an error. A go build that starts and fails is an
-  error."
-  []
-  (let [dir (.toFile (Files/createTempDirectory "murmuration-go-build" (make-array FileAttribute 0)))
-        exe (io/file dir "murmuration-go")
-        cache (io/file dir "gocache")
-        home (System/getProperty "user.home")
-        env (assoc (into {} (map (fn [[k v]] [(str k) (str v)]) (System/getenv)))
-                   "GOCACHE" (.getAbsolutePath cache)
-                   "HOME" home
-                   "GOPATH" (str home "/go"))
-        result (try
-                 (shell/sh "go" "build" "-o" (.getAbsolutePath exe) "."
-                           :dir (.getAbsolutePath (io/file "adapters/go"))
-                           :env env)
-                 (catch java.io.IOException e
-                   (if (str/blank? (System/getenv "CI"))
-                     {:no-go true}
-                     (throw (ex-info (str "go build of the analyzer could not start (a go toolchain is required): "
-                                          (or (ex-message e) (str e)))
-                                     {})))))]
-    (if (:no-go result)
-      (do (println "skipped: no go program")
-          nil)
-      (let [{:keys [exit out err]} result]
-        (when-not (zero? exit)
-          (throw (ex-info (str "go build of the analyzer failed (a go toolchain is required): " err out)
-                          {:exit exit})))
-        (.getAbsolutePath exe)))))
 
 (deftest an-unchanged-tree-with-a-test-naming-git-selects-nothing
   (when-let [analyzer (build-analyzer!)]
@@ -545,14 +441,6 @@
         data (run/plan-data found)]
     (is (= ["a.core-test"] (mapv :package (:packages data))))
     (is (= ["a.core-test"] (get-in data [:packages 0 :tests])))))
-
-(deftest a-go-project-without-plan-stops-before-any-analysis
-  (let [go (force (:go run/adapters))
-        clj (force (:clojure run/adapters))]
-    (is (= "murmuration: for Go this version makes the plan only; add --plan"
-           (run/plan-only-error go (run/options []))))
-    (is (nil? (run/plan-only-error go (run/options ["--plan"]))))
-    (is (nil? (run/plan-only-error clj (run/options []))))))
 
 (deftest a-build-input-is-never-made-known-by-a-file-subject
   (testing "a changed vendored .go file runs everything, also when a file subject names it"

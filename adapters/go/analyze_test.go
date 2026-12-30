@@ -102,6 +102,16 @@ func mustAnalyze(t *testing.T, dir string, tags ...string) *Graph {
 	return g
 }
 
+// mustAnalyzeBroken reads a module go does not build, as far as it goes.
+func mustAnalyzeBroken(t *testing.T, dir string) *Graph {
+	t.Helper()
+	g, err := analyzeRevision(dir, nil, true)
+	if err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+	return g
+}
+
 // movedIDs is what a change of the given subjects moves, over the edges of
 // one graph: the backward closure of murmuration.graph/impact, with the same
 // two fail-open forms.

@@ -9,6 +9,7 @@
             [clojure.test :refer [deftest is testing]]
             [murmuration.adapter.go-project :as go]
             [murmuration.edges :as edges]
+            [murmuration.go-shop :as shop]
             [murmuration.graph :as graph]
             [murmuration.subject :as subject]
             [clojure.java.io :as io]))
@@ -92,11 +93,11 @@
         (is (= sel explained))))))
 
 (deftest settings-come-from-murmuration-edn
-  (testing "defaults: only the settings the plan part uses"
-    (is (= {:tags [] :analyzer ["murmuration-go"] :aside [] :key []}
+  (testing "defaults: tags, analyzer, aside, key and the go flags"
+    (is (= {:tags [] :analyzer ["murmuration-go"] :aside [] :key [] :go-flags []}
            ((:settings go/adapter) "." nil)))
     (is (= ["."] ((:dirs go/adapter) ((:settings go/adapter) "." nil)))))
-  (testing "values from murmuration.edn; :packages and :go-flags are not settings here"
+  (testing "values from murmuration.edn; :packages is not a setting here"
     (let [s ((:settings go/adapter) "." {:tags [:integration "firebird"]
                                          :packages ["./price" "./cart"]
                                          :go-flags ["-count=1" "-short"]
@@ -107,8 +108,8 @@
       (is (= ["/opt/bin/murmuration-go" "--fast"] (:analyzer s)))
       (is (= ["VERSION"] (:aside s)))
       (is (= ["db=abc" "go=1.27"] (:key s)))
-      (is (not (contains? s :packages)))
-      (is (not (contains? s :go-flags)))))
+      (is (= ["-count=1" "-short"] (:go-flags s)))
+      (is (not (contains? s :packages)))))
   (testing "the source predicate: .go files outside vendor"
     (let [source? (:source? go/adapter)]
       (is (true? (source? "price/price.go")))
@@ -124,6 +125,314 @@
       (is (nil? (namespace s)))
       (is (= "shop-go/report.TestRender"
              (str (test-name {:module "shop-go/report.test" :name "TestRender"})))))))
+
+(deftest go-flags-that-change-the-build
+  (let [settings #((:settings go/adapter) "." {:go-flags %})
+        refusal #(try (settings %) nil (catch Exception e (ex-message e)))]
+    (testing "a flag that the analyzer does not see is refused with one line"
+      (is (= "murmuration: -tags cannot stand in :go-flags of murmuration.edn: name the build tags in :tags"
+             (refusal ["-short" "-tags=integration"])
+             (refusal ["--tags" "integration"])))
+      (doseq [flag ["-mod=mod" "-modfile=other.mod" "-compiler=gccgo"]]
+        (is (str/includes? (str (refusal [flag])) "GOFLAGS") flag))
+      (is (str/includes? (str (refusal ["-overlay" "o.json"])) "reads the files themselves"))
+      (is (str/includes? (str (refusal ["-coverprofile=c.out"])) "each package would overwrite the file")))
+    (testing "what follows -args goes to the test binary"
+      (is (nil? (refusal ["-args" "-tags=x"]))))
+    (testing "-race, -msan and -asan set a build tag, which the analyzer gets"
+      (let [tags (fn [edn]
+                   (let [seen (atom nil)]
+                     (with-redefs [shell/sh (fn [& args]
+                                              (reset! seen (second (drop-while #(not= "-tags" %) args)))
+                                              {:exit 0 :out fixture-text :err ""})]
+                       ((:analyze go/adapter) {:root "/repo" :settings ((:settings go/adapter) "." edn)}))
+                     @seen))]
+        (is (= "race" (tags {:go-flags ["-race"]})))
+        (is (= "a,race" (tags {:tags ["a" "race"] :go-flags ["-race=true"]})))
+        (is (= "msan" (tags {:go-flags ["--msan"]})))
+        (is (= "asan" (tags {:go-flags ["-asan"]})))
+        (is (= "" (tags {:go-flags ["-race" "-race=false" "-args" "-race"]})))))
+    (testing "the tags of the run stay those of the settings"
+      (is (= [] (:tags (settings ["-race"])))))))
+
+(defn- json-lines
+  "JSON event lines, one per map, as go test -json prints them."
+  [& events]
+  (str (str/join "\n" (map json/generate-string events)) "\n"))
+
+(defn- ran-events
+  "The -json events of a package whose top-level tests `names` ran and
+  passed."
+  [pkg names]
+  (concat (mapcat (fn [n]
+                    [{:Action "run" :Package pkg :Test n}
+                     {:Action "pass" :Package pkg :Test n}])
+                  names)
+          [{:Action "pass" :Package pkg}]))
+
+(deftest run-tests-groups-selected-tests-by-package
+  (testing "one go test -json call per package, flags unchanged, tags and anchored -run"
+    (let [calls (atom [])
+          outputs {"shop-go/price" (apply json-lines
+                                         (ran-events "shop-go/price"
+                                                     ["TestWithTax" "TestLineTotal" "FuzzWithTax"
+                                                      "ExampleLineTotal"]))
+                   "shop-go/report" (apply json-lines (ran-events "shop-go/report" ["TestRender"]))}]
+      (with-redefs [shell/sh (fn [& args]
+                               (let [argv (vec (take-while #(not (keyword? %)) args))
+                                     kv (apply hash-map (drop (count argv) args))]
+                                 (swap! calls conj {:argv argv :dir (:dir kv)})
+                                 {:exit 0 :out (get outputs (shop/asked-package argv) "") :err ""}))]
+        (let [result ((:run-tests go/adapter)
+                      {:root "/repo"
+                       :settings {:go-flags ["-count=2" "-short"]
+                                  :tags ["integration" "firebird"]}
+                       :names [(symbol nil "shop-go/price.TestWithTax")
+                               (symbol nil "shop-go/price.TestLineTotal")
+                               (symbol nil "shop-go/price.FuzzWithTax")
+                               (symbol nil "shop-go/price.ExampleLineTotal")
+                               (symbol nil "shop-go/report.TestRender")]
+                       :plan {}})]
+          (is (true? (:ok? result)))
+          (is (= [{:argv ["go" "test" "-json" "-count=1" "-tags" "integration,firebird"
+                          "-run" "^(ExampleLineTotal|FuzzWithTax|TestLineTotal|TestWithTax)$"
+                          "shop-go/price" "-count=2" "-short"]
+                   :dir "/repo"}
+                  {:argv ["go" "test" "-json" "-count=1" "-tags" "integration,firebird"
+                          "-run" "^(TestRender)$"
+                          "shop-go/report" "-count=2" "-short"]
+                   :dir "/repo"}]
+                 @calls))))))
+  (testing "an empty selection calls go not at all"
+    (let [called (atom 0)]
+      (with-redefs [shell/sh (fn [& _] (swap! called inc) {:exit 0 :out "" :err ""})]
+        (is (true? (:ok? ((:run-tests go/adapter)
+                          {:root "/repo" :settings {:go-flags [] :tags []}
+                           :names [] :plan {}}))))
+        (is (zero? @called)))))
+  (testing "no tags is no -tags, so one in GOFLAGS counts for go test as for the analyzer"
+    (let [calls (atom [])]
+      (with-redefs [shell/sh (fn [& args]
+                               (swap! calls conj (vec (take-while #(not (keyword? %)) args)))
+                               {:exit 0 :out (apply json-lines (ran-events "shop-go/cart" ["TestTotal"]))
+                                :err ""})]
+        (is (true? (:ok? ((:run-tests go/adapter)
+                          {:root "/repo" :settings {:go-flags [] :tags []}
+                           :names [(symbol nil "shop-go/cart.TestTotal")] :plan {}}))))
+        (is (= [["go" "test" "-json" "-count=1" "-run" "^(TestTotal)$" "shop-go/cart"]]
+               @calls)))))
+  (testing "a non-zero exit makes the run fail and the output is passed through"
+    (let [result (atom nil)
+          printed (with-out-str
+                    (with-redefs [shell/sh (fn [& _]
+                                             {:exit 1
+                                              :out (json-lines {:Action "run" :Package "shop-go/cart"
+                                                                :Test "TestTotal"}
+                                                               {:Action "output" :Package "shop-go/cart"
+                                                                :Test "TestTotal"
+                                                                :Output "--- FAIL: TestTotal (0.00s)\n"}
+                                                               {:Action "fail" :Package "shop-go/cart"
+                                                                :Test "TestTotal"})
+                                              :err ""})]
+                      (reset! result ((:run-tests go/adapter)
+                                      {:root "/repo" :settings {:go-flags [] :tags []}
+                                       :names [(symbol nil "shop-go/cart.TestTotal")]
+                                       :plan {}}))))]
+      (is (false? (:ok? @result)))
+      (is (str/includes? printed "--- FAIL: TestTotal (0.00s)")))))
+
+(defn- run-with-outputs
+  "Call the adapter's :run-tests for `names` with the shell answering `outputs`
+  (package -> {:exit :out :err}); returns the result and what was printed."
+  [names outputs]
+  (let [printed (atom "")]
+    (with-redefs [shell/sh (fn [& args]
+                             (let [argv (vec (take-while #(not (keyword? %)) args))]
+                               (get outputs (shop/asked-package argv) {:exit 0 :out "" :err ""})))]
+      (let [r (atom nil)]
+        (reset! printed
+                (with-out-str
+                  (reset! r ((:run-tests go/adapter)
+                             {:root "/repo" :settings {:go-flags [] :tags []}
+                              :names names :plan {}}))))
+        {:result @r :printed @printed}))))
+
+(deftest run-tests-reports-a-selected-test-that-did-not-run
+  (testing "a wrong -run pattern or no tests run: exit 0, the test never ran"
+    (let [{:keys [result printed]}
+          (run-with-outputs [(symbol nil "shop-go/price.TestWithTax")]
+                            {"shop-go/price" {:exit 0
+                                              :out (json-lines {:Action "start" :Package "shop-go/price"}
+                                                               {:Action "output" :Package "shop-go/price"
+                                                                :Output "testing: warning: no tests to run\n"}
+                                                               {:Action "pass" :Package "shop-go/price"})
+                                              :err ""}})]
+      (is (false? (:ok? result)))
+      (is (= ["shop-go/price.TestWithTax"] (mapv str (:missing result)))
+          "the missing test is named")
+      (is (str/includes? (:error result) "shop-go/price.TestWithTax")
+          "the error names the test that did not run")
+      (is (str/includes? printed "no tests to run")
+          "go test output is passed through")))
+  (testing "a build failure fails the run and names every test that did not run"
+    (let [{:keys [result]}
+          (run-with-outputs [(symbol nil "shop-go/price.TestWithTax")
+                             (symbol nil "shop-go/price.TestLineTotal")]
+                            {"shop-go/price" {:exit 1
+                                              :out (json-lines {:Action "build-fail" :ImportPath "shop-go/price [shop-go/price.test]"}
+                                                               {:Action "fail" :Package "shop-go/price"
+                                                                :FailedBuild "shop-go/price [shop-go/price.test]"})
+                                              :err ""}})]
+      (is (false? (:ok? result)))
+      (is (= #{"shop-go/price.TestWithTax" "shop-go/price.TestLineTotal"}
+             (set (map str (:missing result)))))))
+  (testing "a panic ends the binary, so later selected tests of the package count as not run"
+    (let [{:keys [result]}
+          (run-with-outputs [(symbol nil "shop-go/cart.TestTotal")
+                             (symbol nil "shop-go/cart.TestPanicMe")
+                             (symbol nil "shop-go/cart.TestAfterPanic")]
+                            {"shop-go/cart" {:exit 1
+                                             :out (json-lines
+                                                   {:Action "run" :Package "shop-go/cart" :Test "TestTotal"}
+                                                   {:Action "pass" :Package "shop-go/cart" :Test "TestTotal"}
+                                                   {:Action "run" :Package "shop-go/cart" :Test "TestPanicMe"}
+                                                   {:Action "fail" :Package "shop-go/cart" :Test "TestPanicMe"}
+                                                   {:Action "fail" :Package "shop-go/cart"})
+                                             :err ""}})]
+      (is (false? (:ok? result)))
+      (is (= ["shop-go/cart.TestAfterPanic"] (mapv str (:missing result)))
+          "only the test after the panic is missing; the one that ran and failed is not")))
+  (testing "a skipped test has run and passed for the exit code, and is reported skipped"
+    (let [{:keys [result]}
+          (run-with-outputs [(symbol nil "shop-go/cart.TestTotal")
+                             (symbol nil "shop-go/cart.TestSkipMe")]
+                            {"shop-go/cart" {:exit 0
+                                             :out (json-lines
+                                                   {:Action "run" :Package "shop-go/cart" :Test "TestTotal"}
+                                                   {:Action "pass" :Package "shop-go/cart" :Test "TestTotal"}
+                                                   {:Action "run" :Package "shop-go/cart" :Test "TestSkipMe"}
+                                                   {:Action "skip" :Package "shop-go/cart" :Test "TestSkipMe"}
+                                                   {:Action "pass" :Package "shop-go/cart"})
+                                             :err ""}})]
+      (is (true? (:ok? result)))
+      (is (= ["shop-go/cart.TestSkipMe"] (mapv str (:skipped result)))
+          "a skipped test is reported so the baseline keeps it selected")
+      (is (= [] (:missing result)))))
+  (testing "a test that reported run and then could not run is missing"
+    (let [{:keys [result]}
+          (run-with-outputs [(symbol nil "shop-go/cart.TestTotal")]
+                            {"shop-go/cart" {:exit 0
+                                             :out (json-lines {:Action "run" :Package "shop-go/cart" :Test "TestTotal"})
+                                             :err ""}})]
+      (is (false? (:ok? result)))
+      (is (= ["shop-go/cart.TestTotal"] (mapv str (:missing result)))))))
+
+(deftest a-subtest-does-not-stand-for-its-test
+  (testing "a subtest that passed does not say that its test finished"
+    (let [{:keys [result]}
+          (run-with-outputs [(symbol nil "shop-go/cart.TestTotal")]
+                            {"shop-go/cart" {:exit 0
+                                             :out (json-lines
+                                                   {:Action "run" :Package "shop-go/cart" :Test "TestTotal"}
+                                                   {:Action "pass" :Package "shop-go/cart" :Test "TestTotal/one"})
+                                             :err ""}})]
+      (is (false? (:ok? result)))
+      (is (= ["shop-go/cart.TestTotal"] (:missing result)))))
+  (testing "a subtest that was skipped proves nothing either, so its test counts as skipped"
+    (let [{:keys [result]}
+          (run-with-outputs [(symbol nil "shop-go/cart.TestTotal")]
+                            {"shop-go/cart" {:exit 0
+                                             :out (json-lines
+                                                   {:Action "skip" :Package "shop-go/cart" :Test "TestTotal/one"}
+                                                   {:Action "pass" :Package "shop-go/cart" :Test "TestTotal"})
+                                             :err ""}})]
+      (is (true? (:ok? result)))
+      (is (= ["shop-go/cart.TestTotal"] (:skipped result))))))
+
+(deftest a-failed-test-is-a-failure-whatever-the-exit-code
+  (let [fails (fn [& events]
+                (:result (run-with-outputs [(symbol nil "shop-go/cart.TestTotal")]
+                                           {"shop-go/cart" {:exit 0 :out (apply json-lines events) :err ""}})))]
+    (testing "TestMain leaves with 0 after a failed test"
+      (let [result (fails {:Action "fail" :Package "shop-go/cart" :Test "TestTotal"}
+                          {:Action "pass" :Package "shop-go/cart"})]
+        (is (false? (:ok? result)))
+        (is (= ["shop-go/cart.TestTotal"] (:failed result)))
+        (is (= [] (:missing result)) "it did run")
+        (is (str/includes? (:error result) "shop-go/cart.TestTotal"))))
+    (testing "with -count=2 a pass does not cover a failure"
+      (is (false? (:ok? (fails {:Action "fail" :Package "shop-go/cart" :Test "TestTotal"}
+                               {:Action "pass" :Package "shop-go/cart" :Test "TestTotal"})))))
+    (testing "a fail event of another package"
+      (is (false? (:ok? (fails {:Action "pass" :Package "shop-go/cart" :Test "TestTotal"}
+                               {:Action "fail" :Package "shop-go/price"})))))
+    (testing "a failed package without a failed test"
+      (is (false? (:ok? (fails {:Action "pass" :Package "shop-go/cart" :Test "TestTotal"}
+                               {:Action "fail" :Package "shop-go/cart"})))))))
+
+(deftest only-events-of-the-package-asked-for-count
+  (let [{:keys [result]}
+        (run-with-outputs [(symbol nil "shop-go/cart.TestTotal")]
+                          {"shop-go/cart" {:exit 0 :err ""
+                                           :out (json-lines {:Action "pass" :Package "shop-go" :Test "TestTotal"}
+                                                            {:Action "skip" :Package "shop-go" :Test "TestOther"})}})]
+    (is (false? (:ok? result)))
+    (is (= ["shop-go/cart.TestTotal"] (:missing result)))
+    (is (= [] (:skipped result)))))
+
+(deftest an-example-that-go-only-compiles-is-not-a-missing-test
+  (let [run (fn [entries]
+              (let [result (atom nil)]
+                (with-redefs [shell/sh (fn [& _]
+                                         {:exit 0 :err ""
+                                          :out (apply json-lines (ran-events "shop-go/price" ["TestWithTax"]))})]
+                  (binding [*err* (java.io.StringWriter.)]
+                    (with-out-str
+                      (reset! result
+                              ((:run-tests go/adapter)
+                               {:root "/repo" :settings {:go-flags [] :tags []}
+                                :plan {:run entries}
+                                :names (map :ns entries)})))))
+                @result))
+        entry (fn [t & [only-compiled?]]
+                (cond-> {:ns (symbol nil (str "shop-go/price." t))}
+                  only-compiled? (assoc :only-compiled? true)))]
+    (testing "the plan says that an example has no Output comment: it is compiled, never run"
+      (let [result (run [(entry "TestWithTax") (entry "ExampleWithTax" true)])]
+        (is (true? (:ok? result)))
+        (is (= [] (:missing result)))))
+    (testing "an example with an Output comment that did not run is missing"
+      (let [result (run [(entry "TestWithTax") (entry "ExampleWithTax")])]
+        (is (false? (:ok? result)))
+        (is (= ["shop-go/price.ExampleWithTax"] (:missing result)))))
+    (testing "the same name in the package and in its external test package: one of them has to run"
+      (is (= ["shop-go/price.ExampleWithTax"]
+             (:missing (run [(entry "TestWithTax") (entry "ExampleWithTax" true) (entry "ExampleWithTax")])))))
+    (testing "the analyzer's mark reaches the plan"
+      (let [marked (update (json/parse-string fixture-text false) "subjects"
+                           (partial mapv #(cond-> % (= "TestWithTax" (get % "name")) (assoc "compiled_only" true))))
+            only? (:only-compiled? go/adapter)
+            named (fn [g n] (some #(when (= n (:name %)) %) (:subjects g)))
+            g (go/->graph (go/parse-json (json/generate-string marked)))]
+        (is (edges/valid-graph? g))
+        (is (true? (only? (named g "TestWithTax"))))
+        (is (false? (only? (named g "TestLineTotal"))))))))
+
+(deftest the-output-of-go-test-reads-as-go-test-prints-it
+  (let [{:keys [printed]}
+        (run-with-outputs [(symbol nil "shop-go/cart.TestTotal")]
+                          {"shop-go/cart" {:exit 1
+                                           :out (str "not json\n"
+                                                     (json-lines
+                                                      {:Action "run" :Package "shop-go/cart" :Test "TestTotal"}
+                                                      {:Action "output" :Package "shop-go/cart" :Test "TestTotal"
+                                                       :Output "    cart_test.go:12: got \"1\"\n"}
+                                                      {:Action "build-output" :ImportPath "shop-go/cart"
+                                                       :Output "cart.go:3: undefined: x\n"}
+                                                      {:Action "fail" :Package "shop-go/cart" :Test "TestTotal"}))
+                                           :err ""}})]
+    (is (= "not json\n    cart_test.go:12: got \"1\"\ncart.go:3: undefined: x\n" printed)
+        "the text of the events, and a line that is no event as it is")))
 
 (deftest a-go-path-whose-canonical-file-lies-outside-root-is-unknown
   (let [outside (.toFile (java.nio.file.Files/createTempDirectory
@@ -166,6 +475,9 @@
         (let [g ((:analyze go/adapter) {:root "/repo" :settings {:analyzer ["murmuration-go"]
                                                                  :tags ["a" "b"]}})]
           (is (= [["murmuration-go" "-dir" "/repo" "-tags" "a,b"]] @calls))
+          (testing "an old revision may lack files that git ignores, so the analyzer is told"
+            ((:analyze go/adapter) {:root "/tmp/old" :old? true :settings {:analyzer ["murmuration-go"] :tags []}})
+            (is (= ["murmuration-go" "-dir" "/tmp/old" "-tags" "" "-old"] (last @calls))))
           (is (edges/valid-graph? g))
           (is (= "go" (:lang g)))))
       (testing "no tags means an empty -tags value and a custom command vector is kept"

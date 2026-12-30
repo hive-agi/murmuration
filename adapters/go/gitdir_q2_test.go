@@ -146,7 +146,7 @@ func TestAll(t *testing.T) {
 	}
 }
 `)
-		g := mustAnalyze(t, dir)
+		g := mustAnalyzeBroken(t, dir) // go knows no pattern all:.
 		if ids := hasDotGitSubject(g); len(ids) > 0 {
 			t.Errorf("embed walked into .git: %v", ids)
 		}

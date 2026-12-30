@@ -1,0 +1,124 @@
+name: dialects
+
+# Starts the runtime of each dialect of Clojure in murmuration.adapter.dialects
+# and tries it against the laws of murmuration.conformance. The suite itself runs
+# in pr.yml; there only the runtimes that the runner happens to have are started.
+#
+# :cljn is not here: no released program has that name yet.
+
+on:
+  pull_request:
+    branches: [staging, main]
+    paths:
+      - 'src/**'
+      - 'deps.edn'
+      - 'test/murmuration/dialect_test.clj'
+      - '.github/workflows/dialects.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: dialects-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  laws:
+    name: ${{ matrix.dialect }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - dialect: bb
+            install: |
+              curl -fsSL https://raw.githubusercontent.com/babashka/babashka/master/install -o install-bb
+              bash install-bb --version 1.13.224 --dir "$HOME/bin"
+          - dialect: cljs
+            install: node --version
+          - dialect: cljw
+            install: |
+              /home/linuxbrew/.linuxbrew/bin/brew install --quiet buddhilw/tap/cljw
+              ln -s /home/linuxbrew/.linuxbrew/bin/cljw "$HOME/bin/cljw"
+          - dialect: lpy
+            install: |
+              python3 -m venv "$HOME/lpy"
+              "$HOME/lpy/bin/pip" install --quiet 'basilisp[pytest]==0.5.1'
+              echo "$HOME/lpy/bin" >> "$GITHUB_PATH"
+          - dialect: cljrs
+            install: |
+              curl -fsSL https://github.com/csm/clojurust/releases/download/v0.2.60/cljrs-v0.2.60-x86_64-unknown-linux-gnu.tar.gz -o cljrs.tgz
+              echo 'c0cf90b86cb2ee52f84f0b5b2aa0dcd19a91d32198575c41a01e76094ae1d775  cljrs.tgz' | sha256sum --check
+              mkdir cljrs-release && tar -xzf cljrs.tgz -C cljrs-release
+              install "$(find cljrs-release -type f -name cljrs)" "$HOME/bin/cljrs"
+          - dialect: cljel
+            install: |
+              curl -fsSL https://raw.githubusercontent.com/babashka/babashka/master/install -o install-bb
+              bash install-bb --version 1.13.224 --dir "$HOME/bin"
+              curl -fsSL https://raw.githubusercontent.com/babashka/bbin/main/bbin -o "$HOME/bin/bbin"
+              chmod +x "$HOME/bin/bbin"
+              PATH="$HOME/bin:$PATH" BABASHKA_BBIN_BIN_DIR="$HOME/bin" bbin install io.github.BuddhiLW/clojure-elisp --git/tag v0.7.2
+              git clone --quiet --depth 1 --branch v0.7.2 https://github.com/BuddhiLW/clojure-elisp.git "$HOME/clojure-elisp"
+              echo "CLEL_HOME=$HOME/clojure-elisp" >> "$GITHUB_ENV"
+              echo "CLEL_LOAD_PATH=$HOME/clojure-elisp/resources/clojure-elisp" >> "$GITHUB_ENV"
+              sudo apt-get update -qq && sudo apt-get install -y -qq emacs-nox > /dev/null
+          - dialect: jank
+            install: |
+              curl -fsSL https://ppa.jank-lang.org/KEY.gpg | gpg --dearmor | sudo tee /etc/apt/trusted.gpg.d/jank.gpg > /dev/null
+              echo "deb [signed-by=/etc/apt/trusted.gpg.d/jank.gpg] https://ppa.jank-lang.org $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/jank.list
+              sudo apt-get update -qq && sudo apt-get install -y -qq jank leiningen > /dev/null
+          - dialect: cljr
+            install: |
+              dotnet tool install -g Clojure.Main --version 1.12.6
+              dotnet tool install -g Clojure.Cljr --version 0.1.0-beta1
+              echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+          - dialect: cljd
+            install: |
+              curl -fsSL https://storage.googleapis.com/dart-archive/channels/stable/release/3.14.5/sdk/dartsdk-linux-x64-release.zip -o dart.zip
+              unzip -q dart.zip -d "$HOME"
+              echo "$HOME/dart-sdk/bin" >> "$GITHUB_PATH"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      # Nine jobs that each download everything are too many requests for Maven
+      # Central. The first run of a dialect starts from the cache of the suite.
+      - name: Cache Maven and gitlibs
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.gitlibs
+          key: dialects-${{ matrix.dialect }}-${{ hashFiles('deps.edn') }}
+          restore-keys: |
+            dialects-${{ matrix.dialect }}-
+            deps-${{ runner.os }}-
+
+      - uses: DeLaGuardo/setup-clojure@13.7.0
+        with:
+          cli: 1.12.7.1681
+
+      - name: Resolve the dependencies
+        run: |
+          for wait in 15 45 0; do
+            clojure -P -M:test && exit 0
+            sleep "$wait"
+          done
+          exit 1
+
+      - name: Install the runtime
+        run: |
+          mkdir -p "$HOME/bin"
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          ${{ matrix.install }}
+
+      - name: Try the laws
+        env:
+          MURMURATION_DIALECTS: ${{ matrix.dialect }}
+        run: clojure -M:test -n murmuration.dialect-test

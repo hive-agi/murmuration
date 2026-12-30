@@ -141,7 +141,7 @@ func TestListenTLS(t *testing.T) {
 func TestRuleSysoFileMakesThePackageUncertain(t *testing.T) {
 	dir := copyFixture(t)
 	write(t, dir, "price/resource.syso", "\x00\x01\x02")
-	g := mustAnalyze(t, dir)
+	g := mustAnalyzeBroken(t, dir) // no object file for go
 	if !hasEdge(g, "go:shop-go/price", "*", "names-at-run-time") {
 		t.Errorf("a package with a .syso file is not uncertain")
 	}

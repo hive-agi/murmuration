@@ -3,20 +3,27 @@
 
   With murmuration on the classpath of the project's test run (see
   examples/shop):
-    clojure ... -M:test -m murmuration.run    what differs from HEAD
+    clojure ... -M:test -m murmuration.run    what the change reaches
       --since main    what differs from another revision
       --plan          say what would run and why, run nothing
       --format edn|json   with --plan: print the plan as one value, nothing else
       --tags a,b      Go build tags: wins over :tags in murmuration.edn
       --key TEXT      a fact outside the repository; part of the baseline key
 
-  The revision must be one whose tests passed: what is skipped is skipped
-  because it passed there.
+  The change is what differs from HEAD, for Clojure. A Go project remembers its
+  last green run: the change is what differs from that, and with none recorded
+  everything runs (--plan then compares with HEAD).
+
+  A revision named with --since must be one whose tests passed: what is skipped
+  is skipped because it passed there. Such a run is not remembered.
 
   Settings, all optional, in murmuration.edn:
-    :language the language adapter, :clojure when absent (:go for a go.mod)
+    :language the language adapter, told by the project's files when absent; for a
+              dialect of Clojure see murmuration.adapter.dialect-project
+    :paths, :test-paths, :run-tests  of a dialect: win over what it says itself
     :aliases  aliases of the test run, [:test] by default
     :tags     Go build tags, none by default
+    :go-flags flags for go test, none by default
     :key      facts outside the repository, [] by default
     :aside    files, and directories ending in \"/\", that no test depends on
               unless its code reads files. Such a test is always selected."
@@ -24,8 +31,8 @@
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [murmuration.adapter.baseline :as baseline]
             [murmuration.adapter.git :as git]
+            [murmuration.adapter.last-run :as last-run]
             [murmuration.edges :as edges]
             [murmuration.graph :as graph])
   (:import (java.nio.file Files)
@@ -38,30 +45,57 @@
 
 (def adapters
   "Language keyword -> a delay that requires the adapter's namespace and
-  yields the adapter, so a project loads only the adapter of its own language.
-  A new language is added here and nowhere else in this namespace."
+  yields the adapter, a murmuration.language, so a project loads only the
+  adapter of its own language. A new language is added here and nowhere else in
+  this namespace; a dialect of Clojure is not added here at all."
   {:clojure (delay @(requiring-resolve 'murmuration.adapter.clojure-project/adapter))
    :go (delay @(requiring-resolve 'murmuration.adapter.go-project/adapter))})
 
+(defn- dialect-adapter
+  "The adapter for a :language that names or is a dialect of Clojure, or nil."
+  [language]
+  ((requiring-resolve 'murmuration.adapter.dialect-project/adapter-of) language))
+
+(def project-files
+  "The file that tells the language of a project without a :language, the first
+  one that is there. When none is, the :project-file of a dialect tells it."
+  [["deps.edn" :clojure] ["go.mod" :go]])
+
+(defn- dialect-files
+  "[file language] for each dialect with a :project-file."
+  []
+  (sort (for [[language {:keys [project-file]}] @(requiring-resolve 'murmuration.adapter.dialects/all)
+              :when project-file]
+          [project-file language])))
+
+(defn- told-by-files
+  "The language that the files of the project in `root` tell."
+  [root]
+  (let [there? (fn [[file _]] (.isFile (io/file root file)))]
+    (or (second (first (filter there? project-files)))
+        (let [found (filter there? (dialect-files))]
+          (when (next found)
+            (throw (ex-info (str "murmuration: this project has a " (str/join " and a " (map first found))
+                                 ": say which dialect it is with :language in murmuration.edn")
+                            {:root (str root) :found found})))
+          (second (first found)))
+        (throw (ex-info (str "murmuration: cannot tell the language of this project: neither :language in murmuration.edn, "
+                             (str/join ", " (map #(str "nor a " (first %)) (concat project-files (dialect-files)))) " is present")
+                        {:root (str root)})))))
+
 (defn adapter-for
-  "The adapter for the project in `root`: :language from murmuration.edn,
-  else :clojure when the project has a deps.edn, else :go when it has a
-  go.mod and no deps.edn, else an exception with one clear line."
+  "The adapter for the project in `root`: :language from murmuration.edn, else
+  the one its files tell, else an exception with one clear line."
   [root]
   (let [language (or (:language (read-edn root "murmuration.edn"))
-                     (when (some-> (io/file root "deps.edn") .isFile) :clojure)
-                     (when (some-> (io/file root "go.mod") .isFile) :go))
-        make (get adapters language)]
-    (cond
-      (nil? language)
-      (throw (ex-info "murmuration: cannot tell the language of this project: neither :language in murmuration.edn, nor a deps.edn, nor a go.mod is present" {:root (str root)}))
-
-      (nil? make)
-      (throw (ex-info (str "murmuration: no adapter for language " language
-                           "; known: " (str/join ", " (sort (keys adapters))))
-                      {:language language :known (set (keys adapters))}))
-
-      :else (force make))))
+                     (told-by-files root))]
+    (or (some-> (get adapters language) force)
+        (dialect-adapter language)
+        (let [known (into (set (keys adapters))
+                          (keys @(requiring-resolve 'murmuration.adapter.dialects/all)))]
+          (throw (ex-info (str "murmuration: no adapter for language " language
+                               "; known: " (str/join ", " (sort known)))
+                          {:language language :known known}))))))
 
 (defn settings
   "Where the source and the tests of the project in `root` are."
@@ -85,10 +119,15 @@
                    (:id s)))]
     (fn [path] (contains? ids (str "file:" path)))))
 
-(defn- aside-fn [root since adapter {:keys [aside] :as settings}]
+(defn- set-aside?
+  "Does the project's :aside name `path`, or a directory above it?"
+  [{:keys [aside]} path]
+  (boolean (some #(if (str/ends-with? % "/") (str/starts-with? path %) (= path %)) aside)))
+
+(defn- aside-fn [root since adapter settings]
   (fn [path]
     (boolean
-     (or (some #(if (str/ends-with? % "/") (str/starts-with? path %) (= path %)) aside)
+     (or (set-aside? settings path)
          (try ((:unchanged? adapter) root since settings path)
               (catch Exception _ false))))))
 
@@ -97,30 +136,6 @@
 
 (defn- delete-tree [dir]
   (doseq [f (reverse (file-seq dir))] (io/delete-file f true)))
-
-(defn- read-baseline
-  "The recorded baseline of `root`: {:baseline state-or-nil :error nil} or,
-  when a baseline file is there and cannot be read or does not load, {:baseline
-  nil :error one-line-reason}. A missing file is simply no baseline."
-  [root]
-  (try
-    (let [f (baseline/record-file root)]
-      (cond
-        (not (.isFile f)) {:baseline nil :error nil}
-        :else
-        (do
-          (try
-            (edn/read-string (slurp f))
-            (catch Exception e
-              (throw (ex-info (str "the baseline file " (.getPath f) " cannot be read: " (or (ex-message e) (str e))) {}))))
-          (let [loaded (baseline/load root)]
-            (if (nil? loaded)
-              {:baseline nil
-               :error (str "the baseline file " (.getPath f) " is there but does not load: its tree is no longer in the repository or its entry is not a state")}
-              {:baseline loaded :error nil})))))
-    (catch Exception e
-      {:baseline nil :error (let [s (or (ex-message e) (str e))]
-                              (str/replace s #"\s+" " "))})))
 
 (defn plan
   "What the difference between `since` and the working tree in `root` selects.
@@ -134,17 +149,29 @@
     :key        optional vector of facts outside the repository, added to the
                 project's :key; a recorded baseline whose key differs makes
                 the whole domain run
+    :state      optional last-run/state of the project now; computed here when
+                absent and the recorded baseline is one of this adapter
+    :everything optional reason, one line, to run the whole domain
+    :ignored    optional, the files git ignored in the last green run of an
+                adapter that does not remember its runs (path -> content hash,
+                last-run/kept-ignored); for one that does, the record has them
+  A test that skipped itself in the last green run proved nothing there, so it
+  is selected again: its entry has a :note that says so, and no :why.
   Returns {:run [{:ns symbol :why [ids] :package p :test t}] :skip [symbols]
-  :all? reason-or-nil :because [paths] :changed [paths] :language :tags :key
-  :since}."
-  [{:keys [root since classpath tree tags key] :as args}]
+  :all? reason-or-nil :because [paths] :changed [paths] :moved? :single-tests?
+  :language :tags :key :since :files :ignored}. :files are those of the graph of
+  now, relative to root. :ignored is what the next plan needs to
+  see that an ignored file is gone, which no revision shows. :moved? is false
+  when nothing differs from `since`, also not a file that git ignores and the
+  graph holds; :single-tests? says that the entries are tests and not test namespaces."
+  [{:keys [root since classpath tree tags key state everything ignored] :as args}]
   (let [adapter (or (:adapter args) (adapter-for root))
         edn (read-edn root "murmuration.edn")
         settings0 ((:settings adapter) root edn)
         settings (cond-> settings0
                    (contains? args :tags) (assoc :tags (vec (or tags []))))
         current-key (vec (sort (distinct (map str (concat (:key settings0) key)))))
-        {:keys [baseline error]} (read-baseline root)
+        {:keys [baseline error]} (last-run/recorded root)
         recorded-key (vec (sort (distinct (map str (:key baseline)))))
         key-diff (when (and baseline (not= recorded-key current-key))
                    (vec (sort (concat (map #(str "+key " %) (remove (set recorded-key) current-key))
@@ -155,6 +182,8 @@
         tags-diff (when (and baseline (not= recorded-tags current-tags))
                     (vec (sort (concat (map #(str "+tag " %) (remove recorded-tags current-tags))
                                        (map #(str "-tag " %) (remove current-tags recorded-tags))))))
+        state-diff (when-let [own (last-run/own adapter baseline)]
+                     (last-run/differences own (or state (last-run/state root adapter settings))))
         baseline-reason (when error (str "the baseline cannot be read: " error))
         outside (when-let [ob (:outside-build? adapter)] (ob root))
         dir (temp-dir)]
@@ -162,17 +191,26 @@
       (let [dirs (vec ((:dirs adapter) settings))
             context ((:prepare adapter) {:root root :settings settings
                                          :classpath classpath :dir dir})
-            graph-of #((:analyze adapter) {:root % :settings settings :context context})
             old-root (io/file dir "old")
             _ (git/export! root since old-root)
             _ (doseq [d dirs] (.mkdirs (io/file old-root d)))
-            graphs [(graph-of old-root) (graph-of root)]
+            graphs [((:analyze adapter) {:root old-root :settings settings :context context :old? true})
+                    ((:analyze adapter) {:root root :settings settings :context context})]
             changed (if tree
                       (git/changed-paths root since tree)
                       (git/changed-paths root since))
             build-input? (if-let [b (:build-input? adapter)]
                            (fn [p] (or (b old-root p) (b root p)))
                            (constantly false))
+            in-graph? (set (keep :file (:subjects (second graphs))))
+            ignored-input? (or (:ignored-input? adapter) (constantly false))
+            ignored-now (when (or (:state adapter) (contains? args :ignored))
+                          (last-run/ignored-files
+                           root #(or (in-graph? %)
+                                     (and (ignored-input? root settings %)
+                                          (or (build-input? %) (not (set-aside? settings %)))))))
+            lost (last-run/lost-files
+                  root (or ignored (:ignored (last-run/own adapter baseline))) ignored-now in-graph?)
             analysed? (if-let [a (:analysed? adapter)]
                         (fn [p] (and (not (build-input? p))
                                      (a old-root p) (a root p)))
@@ -188,28 +226,45 @@
                                                 (or (file-subject? p)
                                                     ((aside-fn root since adapter settings) p))))})
             change (cond-> change
-                     (or key-diff tags-diff error outside) (assoc :affects-all? true))
+                     (or key-diff tags-diff state-diff error outside everything (seq lost))
+                     (assoc :affects-all? true))
             {:keys [value witness]} (graph/select graphs change (edges/test-ids (second graphs)))
             by-id (into {} (map (juxt :id identity)) (:subjects (second graphs)))
             name-of #(when-let [s (get by-id %)] ((:test-name adapter) s))
             parts-of (fn [s]
                        (when (and s (:test-parts adapter)) ((:test-parts adapter) s)))
-            explain (graph/explainer graphs change)]
-        {:run (vec (for [id (sort (:selected value))
+            explain (graph/explainer graphs change)
+            unproven (set (:skipped (last-run/own adapter baseline)))
+            again? #(contains? unproven (str (name-of %)))]
+        {:run (vec (for [id (sort (concat (:selected value) (filter again? (:skipped value))))
                          :let [s (get by-id id)
                                [pkg tname] (parts-of s)]]
                      (cond-> {:ns (name-of id) :why (explain id)}
-                       pkg (assoc :package pkg :test tname))))
-         :skip (mapv name-of (sort (:skipped value)))
+                       pkg (assoc :package pkg :test tname)
+                       (some-> (:only-compiled? adapter) (as-> only? (only? s))) (assoc :only-compiled? true)
+                       (contains? (set (:skipped value)) id)
+                       (assoc :note "skipped itself in the last green run"))))
+         :skip (mapv name-of (sort (remove again? (:skipped value))))
          :all? (cond
                  baseline-reason baseline-reason
                  outside (:reason outside)
+                 everything everything
                  tags-diff (str "the baseline tags changed: " (str/join ", " tags-diff))
                  key-diff (str "the baseline key changed: " (str/join ", " key-diff))
+                 state-diff (:reason state-diff)
+                 (seq lost) "files that git ignores are new, changed or gone since the last green run:"
                  (:affects-all? witness) (:reason witness)
                  :else nil)
-         :because (vec (concat unknown (when outside [(:because outside)]) (or tags-diff []) (or key-diff []) (when error ["baseline.edn"]) (mapcat :unresolved graphs)))
+         :because (vec (concat unknown (when outside [(:because outside)]) (or tags-diff []) (or key-diff [])
+                               (:because state-diff) (when error ["baseline.edn"])
+                               (take 5 lost)
+                               (when (> (count lost) 5) [(str "and " (- (count lost) 5) " more")])
+                               (mapcat :unresolved graphs)))
+         :ignored ignored-now
+         :files in-graph?
          :changed changed
+         :moved? (boolean (or (seq (:deltas change)) (:affects-all? change)))
+         :single-tests? (boolean (:test-parts adapter))
          :language (or (:language adapter) :clojure)
          :tags (vec (:tags settings))
          :key current-key
@@ -263,13 +318,13 @@
   Names print short in the lines; the ids in the plan keep their language.
   A plan whose steps hold one language drops its prefix everywhere; a plan
   whose steps hold two or more keeps the prefix on every printed step."
-  [{:keys [run skip all? because changed]}]
+  [{:keys [run skip all? because changed single-tests?]}]
   (let [path-ids (vec (for [{:keys [why]} run
                             :when (not (or all? (nil? why)))
                             id (rest why)]
                         id))
         one-lang? (= 1 (count (distinct (keep lang-of path-ids))))
-        tests? (boolean (some :test run))]
+        tests? (boolean (or single-tests? (some :test run)))]
     (vec
      (concat
       [(str (plural (count changed) "changed file" "changed files") ", "
@@ -282,7 +337,7 @@
         [(str "everything runs: " all?
               (when (seq because)
                 (str " " (str/join ", " (distinct because)))))])
-      (for [{:keys [ns why]} run
+      (for [{:keys [ns why note]} run
             :let [ns-str (str ns)
                   test-lang (some-> why first lang-of)
                   steps (when-not (or all? (nil? why)) (vec (rest why)))
@@ -292,16 +347,18 @@
                                                     (zero? i) (< (inc i) (count steps)) id))
                                steps)))]]
         (str "  " ns-str
+             (when note (str " (" note ")"))
              (when (seq path) (str " <- " (str/join " <- " path)))))))))
 
 (defn- explain [found]
   (doseq [line (lines found)] (println line)))
 
 (defn options
-  "The command-line options as a map. --format edn|json needs --plan: the
-  value is the plan and nothing else, so it never mixes with test output."
+  "The command-line options as a map. :since is there only when --since is
+  given. --format edn|json needs --plan: the value is the plan and nothing
+  else, so it never mixes with test output."
   [args]
-  (let [acc (loop [[a & more] args acc {:since "HEAD"}]
+  (let [acc (loop [[a & more] args acc {}]
               (case a
                 nil acc
                 "--plan" (recur more (assoc acc :plan? true))
@@ -328,14 +385,6 @@
                       {})))
     acc))
 
-(defn plan-only-error
-  "A line saying why this run must stop before any analysis, or nil. A Go
-  project is planned only in this version: without --plan it stops with one
-  clear line."
-  [adapter opts]
-  (when (and (= :go (:language adapter)) (not (:plan? opts)))
-    "murmuration: for Go this version makes the plan only; add --plan"))
-
 (defn- test-parts
   "A test name as [package test-name]. A Go test name is a printed symbol
   \"<import path>.<TestName>\": the last dot splits it. A name with no slash
@@ -356,11 +405,11 @@
   supplied them (:package, :test from the subject itself), else from the
   printed name (test-parts)."
   [{:keys [run skip all? changed language tags since] :as found}]
-  (let [entries (for [{:keys [ns why package test] :as entry} run
+  (let [entries (for [{:keys [ns why note package test]} run
                       :let [[pkg tname] (if package
                                           [package test]
                                           (test-parts ns))]]
-                  {:package pkg :test tname :why why})
+                  {:package pkg :test tname :why why :note note})
         pkgs (->> entries
                   (group-by :package)
                   (sort-by (comp str first)))]
@@ -373,9 +422,10 @@
                       {:package pkg
                        :tests (vec (sort (map :test items)))
                        :why (into {}
-                                  (for [{:keys [test why]} items]
+                                  (for [{:keys [test why note]} items]
                                     [test
                                      (cond
+                                       note note
                                        (seq why) (if (= "*" (last why))
                                                    (str "reads files or runs programs: "
                                                         (str/join " <- " why))
@@ -401,25 +451,79 @@
   (let [s (str/replace (or (ex-message t) (str t)) #"\s+" " ")]
     (if (str/starts-with? s "murmuration:") s (str "murmuration: " s))))
 
+(defn- comparison
+  "What a run or a plan compares the working tree with, as arguments of `plan`.
+    --since REVISION   that revision
+    a recorded run     its tree, when the adapter remembers its runs
+    no recorded run    a run takes everything; --plan compares with HEAD
+  :state is there exactly when a green run may be recorded: a run against a
+  named revision is not, since nothing here knows that its tests passed."
+  [{:keys [since plan?]} root adapter settings]
+  (let [remembers? (and (:state adapter) (nil? since))
+        own (when remembers? (last-run/own adapter (:baseline (last-run/recorded root))))
+        state (when (and remembers? (or own (not plan?)))
+                (last-run/state root adapter settings))]
+    (cond
+      own {:since (:tree own) :tree (:tree state) :state state}
+      state {:since (:tree state) :tree (:tree state) :state state
+             :everything "no green run is recorded yet"}
+      :else {:since (or since "HEAD")})))
+
+(defn execute
+  "What `-main` does, returning the exit code: make the plan for `opts` in
+  directory `root` and print it, then run the selected tests with the
+  adapter's :run-tests unless --plan was asked. The runner receives one map
+  {:root :settings :names :plan} and answers true or a map whose :ok? is true
+  when every selected test ran and passed. An adapter with :compile also has to
+  answer {:ok? true} for the whole project, since a package without a selected
+  test may not compile; it is not asked when nothing moved since the recorded
+  run. 0 when all of that is so, else 1. A green run of an adapter that
+  remembers its runs is recorded, with the state the project had before the
+  tests ran, if it still has it, the files it needs that git ignores, and the
+  names of the tests that skipped themselves (:skipped of the runner's map). Of
+  a green run of another adapter only the ignored files are kept."
+  [opts root]
+  (let [adapter (adapter-for root)
+        entries (enumeration-seq (StringTokenizer. (System/getProperty "java.class.path")
+                                                   java.io.File/pathSeparator))
+        settings (cond-> ((:settings adapter) root (read-edn root "murmuration.edn"))
+                   (contains? opts :tags) (assoc :tags (vec (:tags opts))))
+        {:keys [state] :as compared} (comparison opts root adapter settings)
+        found (plan (cond-> (merge {:root root :classpath entries :adapter adapter} compared)
+                      (contains? opts :tags) (assoc :tags (:tags opts))
+                      (:key opts) (assoc :key (:key opts))
+                      (nil? (:state adapter)) (assoc :ignored (last-run/kept-ignored root))))
+        names (map :ns (:run found))]
+    (if (:format opts)
+      (print-plan (plan-data found) (:format opts))
+      (explain found))
+    (if (:plan? opts)
+      0
+      (let [r (if (seq names)
+                ((:run-tests adapter) {:root root :settings settings :names names :plan found})
+                true)
+            compile (when (or (nil? state) (:moved? found)) (:compile adapter))
+            ok? (boolean (and (if (map? r) (:ok? r) r)
+                              (or (nil? compile) (:ok? (compile {:root root :settings settings})))))]
+        (when (and ok? (nil? (:state adapter)))
+          (last-run/keep-ignored! root (:ignored found)))
+        (when (and ok? state)
+          (last-run/record-same! root adapter settings state
+                                 {:key (:key found)
+                                  :ignored (:ignored found)
+                                  :skipped (vec (:skipped (when (map? r) r)))}
+                                 (fn [path]
+                                   (and (set-aside? settings path)
+                                        (not (contains? (:files found) path))
+                                        (not (when-let [input? (:build-input? adapter)]
+                                               (input? root path)))))))
+        (if ok? 0 1)))))
+
 (defn -main [& args]
   (try
-    (let [{:keys [since plan? format tags key] :as opts} (options args)
-          adapter (adapter-for ".")
-          _ (when-let [line (plan-only-error adapter opts)]
-              (throw (ex-info line {})))
-          entries (enumeration-seq (StringTokenizer. (System/getProperty "java.class.path")
-                                                     java.io.File/pathSeparator))
-          found (plan (cond-> {:root "." :since since :classpath entries :adapter adapter}
-                        (contains? opts :tags) (assoc :tags tags)
-                        key (assoc :key key)))
-          names (map :ns (:run found))]
-      (if format
-        (print-plan (plan-data found) format)
-        (explain found))
-      (let [failed? (when (and (seq names) (not plan?))
-                      (not ((:run-tests adapter) names)))]
-        (shutdown-agents)
-        (System/exit (if failed? 1 0))))
+    (let [code (execute (options args) ".")]
+      (shutdown-agents)
+      (System/exit code))
     (catch Throwable t
       (binding [*out* *err*]
         (println (error-line t)))

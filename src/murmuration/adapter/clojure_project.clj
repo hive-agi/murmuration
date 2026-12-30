@@ -48,6 +48,14 @@
 
 (defn- dirs [{:keys [paths test-paths]}] (concat paths test-paths))
 
+(defn- ignored-input?
+  "Is `path`, a file that git ignores, in a directory of the classpath? Source,
+  helper or resource, it counts. When the project's own directory is one, what
+  begins with a dot (the caches of the tools) does not."
+  [_root settings path]
+  (boolean (some #(if (= "." %) (not (str/starts-with? path ".")) (below? path %))
+                 (dirs settings))))
+
 (defn- prepare
   "What both states of the project are read with, taken from `classpath`, the
   classpath of the test run, and written under `dir`:
@@ -56,13 +64,8 @@
     :exports  the clj-kondo configs the entries export, unless the project's
               :kondo-exports is false
     :say      prints a line on *err*, the same line once"
-  [{:keys [root settings classpath dir]}]
-  (let [here (.getCanonicalPath (io/file root))
-        entries (remove #(or (= % here) (below? % here))
-                        (map #(.getCanonicalPath (io/file %)) classpath))
-        modules (set (map classpath/path->ns
-                          (keys (classpath/sources (map #(io/file root %) (dirs settings))))))
-        said (atom #{})
+  [{:keys [settings classpath dir] :as seam}]
+  (let [said (atom #{})
         say (fn [line]
               (when-not (contains? (first (swap-vals! said conj line)) line)
                 (binding [*out* *err*] (println line))))
@@ -71,8 +74,8 @@
     (doseq [what (:broken exports)]
       (say (str "murmuration: a clj-kondo config on the classpath cannot be read, its macros stay unknown: "
                 what)))
-    {:outside (classpath/export! (classpath/callbacks (classpath/sources entries) modules)
-                                 (doto (io/file dir "outside") .mkdirs))
+    {:outside (classpath/outside! (assoc (select-keys seam [:root :classpath :dir])
+                                         :dirs (dirs settings)))
      :exports exports
      :say say}))
 
@@ -100,9 +103,9 @@
 (defn- test-name [subject] (symbol (:module subject)))
 
 (defn- run-tests
-  "Require and run the test namespaces `names` with clojure.test. True when
-  every one passed."
-  [names]
+  "Require and run the test namespaces `names` of the seam map {:root
+  :settings :names :plan} with clojure.test. True when every one passed."
+  [{:keys [names]}]
   (apply require names)
   (test/successful? (apply test/run-tests names)))
 
@@ -110,6 +113,7 @@
   "The Clojure project adapter murmuration.run calls."
   {:settings settings
    :dirs dirs
+   :ignored-input? ignored-input?
    :prepare prepare
    :analyze analyze
    :source? source?

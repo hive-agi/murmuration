@@ -189,6 +189,96 @@
   (testing "a dependency moves everything"
     (is (= 2 (count (:run (plan-after "." {"deps.edn" (str/replace (files "deps.edn") ":paths" ":deps {x/y {:mvn/version \"1\"}} :paths")})))))))
 
+(deftest an-ignored-file-that-is-gone-runs-everything
+  (doseq [path ["src/a/gen.clj" "test/a/gen.clj" "src/a/gen.edn"]]
+    (testing path
+      (let [root (.toFile (Files/createTempDirectory "murmuration-ignored" (make-array FileAttribute 0)))
+            ran (atom nil)
+            red? (atom false)
+            clojure (assoc @(:clojure run/adapters)
+                           :run-tests (fn [{:keys [names]}] (reset! ran (set names)) (not @red?)))
+            go (fn [& args]
+                 (reset! ran #{})
+                 (with-redefs [run/adapters {:clojure (delay clojure)}]
+                   (let [code (atom nil)
+                         printed (with-out-str (reset! code (run/execute (run/options args) root)))]
+                     {:code @code :ran @ran :printed printed})))
+            all '#{a.core-test a.other-test}
+            ;; one in the test directory is new against HEAD, and a test itself
+            still (if (str/starts-with? path "test/") '#{a.gen} #{})]
+        (write! root (assoc files ".gitignore" "gen.*\nnotes.txt\n"))
+        (git! root "init" "-q")
+        (git! root "add" ".")
+        (git! root "commit" "-q" "-m" "first")
+        (write! root {path (if (str/ends-with? path ".clj") "(ns a.gen)\n(def x 1)\n" "{}")
+                      "notes.txt" "mine"})
+        (is (= 0 (:code (go))))
+        (io/delete-file (io/file root "notes.txt"))
+        (is (= still (:ran (go))) "a file outside the classpath does not count")
+        (io/delete-file (io/file root path))
+        (reset! red? true)
+        (dotimes [_ 2]
+          (let [r (go)]
+            (is (= [1 all] ((juxt :code :ran) r)) "for as long as no run is green")
+            (is (str/includes? (:printed r) (str "since the last green run: " path "\n")))))
+        (is (= #{} (:ran (go "--plan"))))
+        (reset! red? false)
+        (is (= [0 all] ((juxt :code :ran) (go))))
+        (is (= [0 #{}] ((juxt :code :ran) (go))))))))
+
+(deftest an-ignored-file-that-is-new-runs-everything
+  (let [root (.toFile (Files/createTempDirectory "murmuration-new-ignored" (make-array FileAttribute 0)))
+        path "src/app/local.edn"
+        ran (atom nil)
+        red? (atom false)
+        clojure (assoc @(:clojure run/adapters)
+                       :run-tests (fn [{:keys [names]}] (reset! ran (set names)) (not @red?)))
+        go (fn []
+             (reset! ran #{})
+             (with-redefs [run/adapters {:clojure (delay clojure)}]
+               (let [code (atom nil)
+                     printed (with-out-str (reset! code (run/execute {} root)))]
+                 {:code @code :ran @ran :printed printed})))
+        nothing [0 #{}]
+        all '#{a.core-test a.other-test}
+        everything-and-named (fn []
+                               (reset! red? true)
+                               (dotimes [_ 2]
+                                 (let [r (go)]
+                                   (is (= [1 all] ((juxt :code :ran) r)))
+                                   (is (str/includes? (:printed r) (str "since the last green run: " path "\n")))))
+                               (reset! red? false))
+        result (juxt :code :ran)]
+    (write! root (assoc files
+                        ".gitignore" "local.edn\nlogs/\ngen.clj\n"
+                        "murmuration.edn" "{:aside [\"VERSION\" \"src/logs/\"]}"))
+    (git! root "init" "-q")
+    (git! root "add" ".")
+    (git! root "commit" "-q" "-m" "first")
+    (testing "it appears after a green run without it"
+      (is (= nothing (result (go))))
+      (write! root {path "{:bad 1}"})
+      (everything-and-named))
+    (testing "it was deleted, a run was green, and it is made again with other content"
+      (write! root {path "{:good 1}"})
+      (is (= [0 all] (result (go))))
+      (is (= nothing (result (go))))
+      (io/delete-file (io/file root path))
+      (is (= [0 all] (result (go))))
+      (write! root {path "{:bad 2}"})
+      (everything-and-named)
+      (is (= [0 all] (result (go)))))
+    (testing "a new source file is in the graph: only what reaches it runs"
+      (write! root {"src/a/gen.clj" "(ns a.gen)\n(def x 1)\n"})
+      (is (= nothing (result (go)))))
+    (testing "a file in a directory of :aside does not count: new, changed, gone"
+      (write! root {"src/logs/run.log" "one"})
+      (is (= nothing (result (go))))
+      (write! root {"src/logs/run.log" "two"})
+      (is (= nothing (result (go))))
+      (io/delete-file (io/file root "src/logs/run.log"))
+      (is (= nothing (result (go)))))))
+
 (deftest a-plan-through-a-fake-adapter-needs-no-clojure
   (let [root (.toFile (Files/createTempDirectory "murmuration-plain" (make-array FileAttribute 0)))
         git! (fn [& args]
@@ -213,6 +303,27 @@
              run))
       (is (= '[test/b_test] skip))
       (is (= ["src/a.txt"] changed)))))
+
+(deftest a-run-without-a-selected-test-still-compiles-the-project
+  (let [root (.toFile (Files/createTempDirectory "murmuration-compile" (make-array FileAttribute 0)))
+        asked (atom 0)
+        run-with (fn [ok?]
+                   (with-redefs [run/adapters {:plain (delay (assoc (plain-adapter {})
+                                                                    :run-tests (fn [_] (throw (ex-info "no test to run" {})))
+                                                                    :compile (fn [_] (swap! asked inc) {:ok? ok?})))}]
+                     (let [code (atom nil)]
+                       [(with-out-str (reset! code (run/execute {} root))) @code])))]
+    (write! root {"murmuration.edn" "{:language :plain}"
+                  "src/a.txt" "alpha"
+                  "src/b.txt" "bravo"
+                  "test/a_test.txt" "reads src/a"})
+    (git! root "init" "-q")
+    (git! root "add" ".")
+    (git! root "commit" "-q" "-m" "first")
+    (write! root {"src/b.txt" "bravo two"})
+    (is (= ["1 changed file, 0 test namespaces to run, 1 skipped\n" 1] (run-with false)))
+    (is (= 0 (second (run-with true))))
+    (is (= 2 @asked))))
 
 (defn- exception-of [f]
   (try (f) nil (catch clojure.lang.ExceptionInfo e e)))

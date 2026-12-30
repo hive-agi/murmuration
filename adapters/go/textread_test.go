@@ -57,7 +57,7 @@ var EmbedDir string
 	dir := copyFixture(t)
 	setup(dir)
 	defer os.Chmod(filepath.Join(dir, "report", "embeded", "private"), 0o755)
-	g := mustAnalyze(t, dir)
+	g := mustAnalyzeBroken(t, dir) // go cannot read the directory either
 	if !hasEdge(g, "go:shop-go/report.EmbedDir", "*", "names-at-run-time") {
 		t.Errorf("an embed directory walk error did not make its owner uncertain")
 	}

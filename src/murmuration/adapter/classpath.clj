@@ -40,33 +40,38 @@
           (recur (into reached (map (comp :ns outside)) new) (into found new))
           (select-keys sources found))))))
 
-(defn- source? [path]
-  (and (or (str/ends-with? path ".clj") (str/ends-with? path ".cljc"))
+(defn- jvm-source? [path]
+  (or (str/ends-with? path ".clj") (str/ends-with? path ".cljc")))
+
+(defn- counts? [source? path]
+  (and (source? path)
        (not (str/includes? path "clj-kondo"))
        (not (str/starts-with? path "META-INF"))))
 
-(defn- jar-sources [file]
+(defn- jar-sources [source? file]
   (with-open [zip (ZipFile. (io/file file))]
     (into {} (for [^java.util.zip.ZipEntry e (enumeration-seq (.entries zip))
-                   :when (source? (.getName e))]
+                   :when (counts? source? (.getName e))]
                [(.getName e) (slurp (.getInputStream zip e))]))))
 
-(defn- dir-sources [dir]
+(defn- dir-sources [source? dir]
   (let [root (.toPath (io/file dir))]
     (into {} (for [^java.io.File f (file-seq (io/file dir))
                    :let [path (str (.relativize root (.toPath f)))]
-                   :when (and (.isFile f) (source? path))]
+                   :when (and (.isFile f) (counts? source? path))]
                [path (slurp f)]))))
 
 (defn sources
-  "path -> text of the Clojure files in the classpath `entries`, first one wins."
-  [entries]
-  (reduce (fn [acc entry]
-            (let [f (io/file entry)]
-              (cond (.isDirectory f) (merge (dir-sources f) acc)
-                    (.isFile f) (merge (jar-sources f) acc)
-                    :else acc)))
-          {} entries))
+  "path -> text of the source files in the classpath `entries`, first one wins.
+  `source?` is a predicate on a path: the .clj and .cljc files when absent."
+  ([entries] (sources entries jvm-source?))
+  ([entries source?]
+   (reduce (fn [acc entry]
+             (let [f (io/file entry)]
+               (cond (.isDirectory f) (merge (dir-sources source? f) acc)
+                     (.isFile f) (merge (jar-sources source? f) acc)
+                     :else acc)))
+           {} entries)))
 
 (defn export!
   "Write a map of path to text below `dir`. Returns `dir`."
@@ -76,3 +81,16 @@
     (io/make-parents f)
     (spit f text))
   dir)
+
+(defn outside!
+  "Write the dependencies that call back into the project in `root`, whose
+  source is in `dirs`, below `dir`/outside. Returns that directory. `classpath`
+  is the classpath of the test run; entries at or below `root` belong to the
+  project. `source?` is the predicate of `sources`."
+  [{:keys [root dirs classpath dir source?] :or {source? jvm-source?}}]
+  (let [here (.getCanonicalPath (io/file root))
+        entries (remove #(or (= % here) (str/starts-with? % (str here "/")))
+                        (map #(.getCanonicalPath (io/file %)) classpath))
+        modules (set (map path->ns (keys (sources (map #(io/file root %) dirs) source?))))]
+    (export! (callbacks (sources entries source?) modules)
+             (doto (io/file dir "outside") .mkdirs))))

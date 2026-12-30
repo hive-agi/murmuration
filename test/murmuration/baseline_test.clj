@@ -1,13 +1,17 @@
 (ns murmuration.baseline-test
   "The baseline record on a temporary git repository: what the working tree is,
   what a usable record is, and where it is kept."
-  (:require [clojure.java.io :as io]
+  (:require [clojure.edn :as edn]
+            [clojure.java.io :as io]
             [clojure.java.shell :as shell]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [murmuration.adapter.baseline :as baseline])
-  (:import (java.nio.file Files)
-           (java.nio.file.attribute FileAttribute)))
+  (:import (java.io File)
+           (java.net URLClassLoader)
+           (java.nio.file Files)
+           (java.nio.file.attribute FileAttribute)
+           (java.util.jar JarEntry JarOutputStream)))
 
 (defn- link!
   "A symbolic link at `path` pointing at `target`, which may not exist."
@@ -118,6 +122,25 @@
     (testing "the murmuration version is known from the checkout"
       (is (not= "unknown" (:murmuration (baseline/state root)))))))
 
+(deftest the-version-of-a-jar-is-that-of-its-pom
+  (let [jar (File/createTempFile "murmuration" ".jar")
+        lib (:lib (edn/read-string (slurp "version.edn")))
+        thread (Thread/currentThread)
+        before (.getContextClassLoader thread)]
+    (with-open [out (JarOutputStream. (io/output-stream jar))]
+      (doseq [[path text] {"murmuration/adapter/baseline.clj" ""
+                           (str "META-INF/maven/" lib "/pom.properties")
+                           "groupId=x\nartifactId=y\nversion=9.8.7\n"}]
+        (.putNextEntry out (JarEntry. ^String path))
+        (.write out (.getBytes ^String text "UTF-8"))))
+    (try
+      (with-open [loader (URLClassLoader. (into-array [(.toURL (.toURI jar))]) nil)]
+        (.setContextClassLoader thread loader)
+        (is (= "9.8.7" (baseline/version))))
+      (finally
+        (.setContextClassLoader thread before)
+        (.delete jar)))))
+
 (deftest save-and-load-in-git-dir-one-entry-per-project
   (let [top (repo! files)
         root (io/file top "modules/one")
@@ -171,7 +194,10 @@
           _ (spit ignored "two\n")
           s2 (baseline/state root {:aliases [:test]} [root])]
       (is (not= (:classpath s1) (:classpath s2)))
-      (is (not (baseline/usable? s1 s2))))))
+      (is (not (baseline/usable? s1 s2)))
+      (testing "and one that is deleted"
+        (io/delete-file ignored)
+        (is (not (baseline/usable? s2 (baseline/state root {:aliases [:test]} [root]))))))))
 
 (deftest state-sees-a-nested-repository
   (testing "an edit inside a nested repository changes the record"
