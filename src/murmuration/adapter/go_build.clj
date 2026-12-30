@@ -2,10 +2,9 @@
   "The build that the flags of go test ask for: which flags are refused because
   the analyzer would see another build, which build tags they set, and whether
   the whole module compiles."
-  (:require [cheshire.core :as json]
-            [clojure.java.shell :as shell]
-            [clojure.string :as str]
+  (:require [clojure.string :as str]
             [murmuration.adapter.go-cause :as go-cause]
+            [murmuration.adapter.go-env :as go-env]
             [murmuration.outcome :as outcome]))
 
 (defn one-line
@@ -77,22 +76,13 @@
                                    :when (on? (:go-flags settings) nm)]
                                (str "-" nm))))
 
-(defn- environment-tags
-  "The build tags of GOFLAGS, from the environment or `go env -w`."
-  [root]
-  (let [{:keys [exit out]} (try (shell/sh "go" "env" "GOFLAGS" :dir (str root))
-                                (catch java.io.IOException _ nil))]
-    (when (= 0 exit)
-      (some->> (re-seq #"(?:^|\s)'?--?tags=([^\s']*)" out) last second
-               (#(str/split % #",")) (remove str/blank?)))))
-
 (defn analyzer-tags
   "The build tags the analyzer needs to see the build of go test: :tags, and the
   tag that -race, -msan or -asan sets. A tag given to the analyzer hides those
   of GOFLAGS, which go test still sees, so they are named with it."
   [root {:keys [tags go-flags]}]
   (if-let [set-by-flag (seq (filter #(on? go-flags %) ["race" "msan" "asan"]))]
-    (vec (distinct (concat (if (seq tags) tags (environment-tags root)) set-by-flag)))
+    (vec (distinct (concat (if (seq tags) tags (go-env/tags root)) set-by-flag)))
     (vec tags)))
 
 (defn tag-args
@@ -111,13 +101,6 @@
 
 (def windows? (str/starts-with? (System/getProperty "os.name") "Windows"))
 
-(defn- go!
-  "Run a go command: {:exit :out :err}, also when go cannot be started."
-  [& args]
-  (try (apply shell/sh args)
-       (catch java.io.IOException e
-         {:exit 1 :out "" :err (str (one-line e) "\n")})))
-
 (defn- vet-flag
   "The words of the last -vet of `flags`, or nil."
   [flags]
@@ -128,32 +111,17 @@
   Any other may write a file, change the source or choose another checker."
   (into #{"tags" "mod" "modfile" "overlay" "compiler" "buildvcs"} (concat valued switches)))
 
-(defn- goflags-words
-  "The flags of `text`, a value of GOFLAGS, as {:name :word :written}. A word may
-  stand in quotes, which hold no escapes; `:written` keeps them."
-  [text]
-  (for [written (re-seq #"'[^']*'|\"[^\"]*\"|[^ \t\n\r]+" text)
-        :let [word (if (re-find #"^['\"]" written) (subs written 1 (dec (count written))) written)]]
-    {:name (second (re-find #"^--?([^-=][^=]*)" word)) :word word :written written}))
-
-(defn- environment-with
-  "The environment of the programs that are started, with GOFLAGS set to the
-  words `written`. go reads an empty GOFLAGS from its settings file, so no words
-  are a blank."
-  [written]
-  (assoc (into {} (if (map? shell/*sh-env*) shell/*sh-env* (System/getenv)))
-         "GOFLAGS" (if (seq written) (str/join " " written) " ")))
-
 (defn vet-checks
   "The flags of the vet checks that go test runs in `root` with `flag`, its -vet
-  or nil, as the go in use names them: go test -n prints the vet command and runs
-  nothing. Commands for packages of the standard library may stand before it.
-  Empty when vet runs all its checks, nil when the command cannot be read."
-  [root flag env]
+  or nil, and `goflags`, as for go-env/go-in!. The go in use names them: go test
+  -n prints the vet command and runs nothing. Commands for packages of the
+  standard library may stand before it. Empty when vet runs all its checks, nil
+  when the command cannot be read."
+  [root flag goflags]
   (let [file (java.io.File/createTempFile "murmuration" ".go")]
     (try
       (spit file "package p\n")
-      (let [{:keys [exit err]} (apply go! (concat ["go" "test" "-n"] flag [(str file) :dir (str root) :env env]))
+      (let [{:keys [exit err]} (go-env/go-in! goflags root (concat ["go" "test" "-n"] flag [(str file)]))
             [_ flags] (when (= 0 exit)
                         (last (re-seq #"(?m)[/\\]vet(?:\.exe)?\"?((?: -\S+)*) \"?\$WORK\S*vet\.cfg\"?\r?$" err)))]
         (when flags
@@ -163,8 +131,9 @@
 (defn- vet-by-building
   "The answer of a go test that builds every test binary, which vets, keeps none
   and runs none. A go before 1.21 cannot do that for several packages."
-  [args]
-  (let [{:keys [err] :as answer} (apply go! (concat ["go" "test" "-c" "-o" (if windows? "NUL" "/dev/null")] args))
+  [goflags root args]
+  (let [{:keys [err] :as answer}
+        (go-env/go-in! goflags root (concat ["go" "test" "-c" "-o" (if windows? "NUL" "/dev/null")] args))
         said "cannot use -c flag with multiple packages"]
     (cond-> answer
       (str/includes? (str err) said)
@@ -173,19 +142,6 @@
                        :todo "install go 1.21 or later, or put -vet=off in :go-flags and run go vet yourself"
                        :said said}]))))
 
-(defn- goflags
-  "GOFLAGS as go reads it in `root`, from the environment or a settings file:
-  {:goflags text}, or the answer of go when it cannot be read. As JSON, since
-  flags in GOFLAGS itself change the printed form."
-  [root]
-  (let [{:keys [exit out] :as answer} (go! "go" "env" "-json=true" "-u=false" "-w=false" "GOFLAGS" :dir (str root))
-        text (when (= 0 exit)
-               (try (get (json/parse-string out) "GOFLAGS")
-                    (catch com.fasterxml.jackson.core.JsonProcessingException _ nil)))]
-    (if (string? text)
-      {:goflags text}
-      (assoc answer :exit 1 :sentence "murmuration: go env GOFLAGS failed, so the vet checks did not run"))))
-
 (defn- vet-module
   "Run over the whole module the vet checks that go test runs on a package: the
   answer of go, or nil with -vet=off. The last -vet of :go-flags counts, else
@@ -193,19 +149,31 @@
   cannot be read, go test itself vets."
   [{:keys [root settings]}]
   (let [{:keys [tags go-flags]} settings
-        {text :goflags :as asked} (goflags root)]
-    (if-not text
-      asked
-      (let [words (goflags-words text)
-            flag (or (vet-flag go-flags)
-                     (some-> (last (filter #(= "vet" (:name %)) words)) :word vector))
-            env (environment-with (map :written (filter (comp build-flags :name) words)))
-            build (concat ["-buildvcs=false"] (tag-args tags) (build-args go-flags))
-            in-module ["./..." :dir (str root) :env env]]
-        (when-not (re-find #"(?:=|^)off$" (str (last flag)))
-          (if-let [checks (vet-checks root flag env)]
-            (apply go! (concat ["go" "vet"] build checks in-module))
-            (vet-by-building (concat build flag in-module))))))))
+        {text :goflags :as asked} (go-env/goflags root)
+        words (go-env/words (str text))
+        kept (filter (comp build-flags :name) words)
+        flag (or (vet-flag go-flags)
+                 (some-> (last (filter #(= "vet" (:name %)) words)) :word vector))
+        ;; go reads an empty GOFLAGS from its settings file, so none is a blank
+        goflags (when (not= kept words)
+                  (or (not-empty (str/join " " (map :written kept))) " "))
+        build (concat ["-buildvcs=false"] (tag-args tags) (build-args go-flags))]
+    (cond
+      (nil? text)
+      (assoc asked :sentence "murmuration: go env GOFLAGS failed, so the vet checks did not run")
+
+      (re-find #"(?:=|^)off$" (str (last flag)))
+      nil
+
+      (not (go-env/writable? (str goflags)))
+      {:exit 1 :causes [{:category :program-unfit
+                         :missing "the locale cannot write the characters in GOFLAGS"
+                         :todo "set a UTF-8 locale, such as LC_ALL=C.UTF-8"}]}
+
+      :else
+      (if-let [checks (vet-checks root flag goflags)]
+        (go-env/go-in! goflags root (concat ["go" "vet"] build checks ["./..."]))
+        (vet-by-building goflags root (concat build flag ["./..."]))))))
 
 (defn- judge
   "The outcome of a go command over the whole module, from its answer. When it
@@ -237,9 +205,9 @@
   packages that do not compile."
   [{:keys [root settings] :as seam}]
   (let [compiled (judge root
-                        (apply go! (concat ["go" "list" "-buildvcs=false" "-export"] (tag-args (:tags settings))
-                                           (build-args (:go-flags settings))
-                                           ["-f" "{{\"\"}}" "./..." :dir (str root)]))
+                        (go-env/go-in! nil root
+                                       (concat ["go" "list" "-buildvcs=false" "-export"] (tag-args (:tags settings))
+                                               (build-args (:go-flags settings)) ["-f" "{{\"\"}}" "./..."]))
                         "the module could not be compiled"
                         (fn [text]
                           (let [packages (distinct (map second (re-seq #"(?m)^# ([^\s\[]+)" text)))]

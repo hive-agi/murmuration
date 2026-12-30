@@ -5,22 +5,27 @@
             [clojure.java.shell :as shell]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [murmuration.adapter.go-env :as go-env]
             [murmuration.adapter.go-project :as go]
             [murmuration.go-shop :as shop]))
 
 (defn- compiling
   "Compile the module /repo with `settings`, each go command answered by
   `answer`, a function of its arguments: {:result :err :calls :options}, the
-  calls without their options. GOFLAGS is empty unless `answer` says otherwise."
+  calls without their options, which are :dir and, for a call that gets its own,
+  :goflags. GOFLAGS is empty unless `answer` says otherwise."
   [settings answer]
   (let [calls (atom [])
         err (java.io.StringWriter.)
+        called (fn [argv options]
+                 (swap! calls conj [(vec argv) options])
+                 (merge {:exit 0 :err "" :out (if (= "env" (second argv)) "{\"GOFLAGS\": \"\"}\n" "")}
+                        (answer (vec argv))))
         result (with-redefs [shell/sh (fn [& args]
                                         (let [[argv options] (split-with string? args)]
-                                          (swap! calls conj [(vec argv) (apply hash-map options)])
-                                          (merge {:exit 0 :err ""
-                                                  :out (if (= "env" (second argv)) "{\"GOFLAGS\": \"\"}\n" "")}
-                                                 (answer (vec argv)))))]
+                                          (called argv (apply hash-map options))))
+                             go-env/sh-with (fn [goflags root argv]
+                                              (called argv {:dir root :goflags goflags}))]
                  (binding [*err* err]
                    ((:compile go/adapter) {:root "/repo" :settings settings})))]
     {:result result :err (str err) :calls (map first @calls) :options (map second @calls)}))
@@ -127,24 +132,23 @@
                                     nil))
                     by-command (zipmap (map command (:calls r)) (map vector (:calls r) (:options r)))]
                 (assoc r :by by-command :commands (map command (:calls r)))))
-        given (fn [r nm] (get-in r [:by nm 1 :env "GOFLAGS"]))]
+        given (fn [r nm] (get-in r [:by nm 1 :goflags]))]
     (testing "build flags stay as they are written, quotes too"
       (doseq [flags ["-tags=a,b -mod=mod --race -trimpath -compiler=gc -buildvcs=false"
                      "'-gcflags=all=-N -l' \"-ldflags=-X 'm.V=1'\" -modfile=x.mod -overlay=o.json"]
               nm ["test -n" "vet"]]
-        (is (= flags (given (run [] flags) nm)))))
+        (is (= flags (given (run [] (str flags " -fix")) nm)))
+        (is (= {:dir "/repo"} (get-in (run [] flags) [:by nm 1])) "nothing to take out: the environment as it is")))
     (testing "flags that write files, change the source or choose another checker go"
       (doseq [flag ["-coverprofile=c.out" "-vettool=/bin/false" "-fix" "--fix=true" "-diff" "-json" "-o=x" "-exec=x"
-                    "-cpuprofile=c" "-n" "-c=1" "'-coverprofile=a b.out'" "-covermode=atomic"]]
+                    "-cpuprofile=c" "-n" "-c=1" "'-coverprofile=a b.out'" "-covermode=atomic" "-changed"]]
         (let [r (run [] (str "-tags=a " flag " -race"))]
           (is (= "-tags=a -race" (given r "test -n") (given r "vet")) flag))
         (is (= "-tags=a" (given (run [] (str flag " -tags=a") :unread) "test -c")) flag)))
     (testing "none left: a blank, since go reads an empty one from its settings file"
       (is (= " " (given (run [] "-fix") "vet"))))
-    (testing "the rest of the environment stays"
-      (is (= (System/getenv "PATH") (get-in (run [] "-fix") [:by "vet" 1 :env "PATH"]))))
     (testing "only the vet step gets it"
-      (is (nil? (:env (get-in (run [] "-fix") [:by "list" 1])))))
+      (is (= {:dir "/repo"} (get-in (run [] "-fix") [:by "list" 1]))))
     (testing "-vet in GOFLAGS counts, below that of the go flags"
       (is (= ["list" "env"] (:commands (run [] "-race --vet=off"))))
       (is (= ["list" "env"] (:commands (run ["-vet=off"] "-vet=printf"))))
@@ -159,7 +163,10 @@
                (let [seen (atom nil)]
                  (with-redefs [shell/sh (fn [& args]
                                           (if (= "go" (first args))
-                                            {:exit 0 :out "-v '-tags=integration,db'\n" :err ""}
+                                            {:exit 0 :err ""
+                                             :out (if (some #{"-json=true"} args)
+                                                    (json/generate-string {:GOFLAGS "'-tags=integration,db' -changed"})
+                                                    "GOFLAGS=''-tags=integration,db' -changed'\n")}
                                             (do (reset! seen (second (drop-while #(not= "-tags" %) args)))
                                                 {:exit 0 :out (slurp shop/fixture) :err ""})))]
                    ((:analyze go/adapter) {:root "/repo" :settings (assoc settings :analyzer ["a"])}))
