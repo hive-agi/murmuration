@@ -18,11 +18,15 @@
   (> (in-a-test-run (.getStackTrace t))
      (in-a-test-run (.getStackTrace (Thread/currentThread)))))
 
+(defn- error-data
+  "What the compiler says of the place where `t` was thrown, or nil."
+  [t]
+  (last (filter :clojure.error/source (map ex-data (chain t)))))
+
 (defn- place
   "The file and line that the compiler names for `t`, or nil."
   [t]
-  (when-let [{:clojure.error/keys [source line]}
-             (last (filter :clojure.error/source (map ex-data (chain t))))]
+  (when-let [{:clojure.error/keys [source line]} (error-data t)]
     (str source (when line (str ":" line)))))
 
 (defn text
@@ -39,10 +43,21 @@
   []
   (set (remove find-ns (loaded-libs))))
 
+(defn- from-file-of?
+  "Was `t` thrown by the file of the namespace `lib`: at a place in it, or below
+  one of its forms, which may load another file?"
+  [lib t]
+  (let [class-name (munge (str lib))
+        file (str/replace class-name "." "/")]
+    (or (contains? #{(str file ".clj") (str file ".cljc")} (:clojure.error/source (error-data t)))
+        (boolean (some #(str/starts-with? (.getClassName ^StackTraceElement %) (str class-name "$"))
+                       (.getStackTrace ^Throwable (last (chain t))))))))
+
 (defn load-all
   "Require `names`, one after the other: [name error] of those that did not load,
   in that order. A namespace whose body failed is not loaded again, so what fails
-  later for want of it gets the error of that first time."
+  later for want of it gets the error of that first time, when that one is known:
+  a test namespace may have caught it."
   [names]
   (loop [[n & more] names, before (not-there), first-errors {}, failed []]
     (if (nil? n)
@@ -55,7 +70,9 @@
             error (get first-errors (some-> gone symbol) thrown)
             now (not-there)]
         (recur more now
-               (into first-errors (for [lib now :when (not (before lib))] [lib error]))
+               (into first-errors (for [lib now
+                                        :when (and (not (before lib)) thrown (from-file-of? lib thrown))]
+                                    [lib thrown]))
                (cond-> failed error (conj [n error])))))))
 
 (defn- compiler-threw

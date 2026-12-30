@@ -311,6 +311,49 @@
         (is (str/includes? text "murmuration: ns4.bad-test does not load: "))
         (is (str/includes? text "murmuration: 1 of 2 selected test namespaces not run, "))))))
 
+(deftest an-error-that-a-test-namespace-caught
+  (let [guard (fn [lib] (str "(def ok? (try (require '" lib ") true (catch Throwable _ false)))"))
+        passes "\n(deftest t (is true))"
+        no-url "\n(def url (throw (ex-info \"DB_URL is not set\" {})))\n"]
+    (testing "the one that needs the lib was only named by :as-alias: it did not load"
+      (let [root (namespaces! {"rd/cfg.clj" (str "(ns rd.cfg)" no-url)
+                               "rd/a_test.clj" (test-ns-text "rd.a-test" " [rd.b-test :as-alias b]" (str (guard "rd.cfg") passes))
+                               "rd/b_test.clj" (test-ns-text "rd.b-test" " [rd.cfg :as cfg]" "(deftest t (is false))")})
+            [ended text] (load-and-run root 'rd.a-test 'rd.b-test)]
+        (is (= :failed ended))
+        (is (str/includes? text "murmuration: rd.b-test does not load: "))
+        (is (str/includes? text "namespace 'rd.cfg' not found"))
+        (is (not (str/includes? text "Testing rd.b-test")))))
+    (testing "the namespace is named, and the ones behind it run"
+      (let [root (namespaces! {"qd/cfg.clj" (str "(ns qd.cfg)" no-url)
+                               "qd/a_test.clj" (test-ns-text "qd.a-test" "" (str (guard "qd.cfg") passes))
+                               "qd/b_test.clj" (test-ns-text "qd.b-test" " [qd.cfg :as cfg]" "(deftest t (is false))")
+                               "qd/c_test.clj" (test-ns-text "qd.c-test" "" "(deftest t (is false))")})
+            [ended text] (load-and-run root 'qd.a-test 'qd.b-test 'qd.c-test)]
+        (is (= :failed ended))
+        (is (str/includes? text "murmuration: qd.b-test does not load: "))
+        (is (str/includes? text "FAIL in ("))
+        (is (str/includes? text "Testing qd.c-test"))
+        (is (not (str/includes? text "the test run raised")))))
+    (testing "a later error of the one that caught it is not the error of the lib"
+      (let [root (namespaces! {"pi/x.clj" "(ns pi.x)\n(def x undefined-name)\n"
+                               "pi/a_test.clj" (test-ns-text "pi.a-test" "" (str (guard "pi.x") "\n(require 'no.such-lib)" passes))
+                               "pi/b_test.clj" (test-ns-text "pi.b-test" " [pi.x :as x]" passes)})
+            [ended text] (load-and-run root 'pi.a-test 'pi.b-test)]
+        (is (= :failed ended))
+        (is (str/includes? text "murmuration: pi.b-test does not load: "))
+        (is (str/includes? text "namespace 'pi.x' not found"))
+        (is (str/includes? text "murmuration: 1 of 2 selected test namespaces not run, a dependency of the project is missing: the namespace no.such-lib"))))))
+
+(deftest a-lib-whose-body-loads-the-one-that-fails
+  (let [root (namespaces! {"ns7/deep.clj" "(ns ns7.deep)\n(def x (no.such.Thing.))\n"
+                           "ns7/core.clj" "(ns ns7.core)\n(require 'ns7.deep)\n"
+                           "ns7/a_test.clj" (test-ns-text "ns7.a-test" " [ns7.core :as c]")
+                           "ns7/b_test.clj" (test-ns-text "ns7.b-test" " [ns7.core :as c]")})
+        [ended text] (load-and-run root 'ns7.a-test 'ns7.b-test)]
+    (is (= :not-run ended))
+    (is (= 3 (count (str/split-lines text))) text)))
+
 (deftest a-namespace-of-the-project-is-no-dependency
   (let [root (namespaces! {"ns5/a_test.clj" (test-ns-text "ns5.a-test" " [ns5.renamed :as r]")
                            "ns5/b_test.clj" (test-ns-text "ns5.b-test" " [com.ns5app.renamed :as r]")
