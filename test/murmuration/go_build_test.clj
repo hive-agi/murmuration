@@ -9,28 +9,30 @@
 
 (defn- compiling
   "Compile the module /repo with `settings`, each go command answered by
-  `answer`, a function of its arguments: {:result :err :calls}."
+  `answer`, a function of its arguments: {:result :err :calls :options}, the
+  calls without their options."
   [settings answer]
   (let [calls (atom [])
         err (java.io.StringWriter.)
         result (with-redefs [shell/sh (fn [& args]
-                                        (swap! calls conj (vec args))
-                                        (merge {:exit 0 :out "" :err ""} (answer (vec args))))]
+                                        (let [[argv options] (split-with string? args)]
+                                          (swap! calls conj [(vec argv) (apply hash-map options)])
+                                          (merge {:exit 0 :out "" :err ""} (answer (vec argv)))))]
                  (binding [*err* err]
                    ((:compile go/adapter) {:root "/repo" :settings settings})))]
-    {:result result :err (str err) :calls @calls}))
+    {:result result :err (str err) :calls (map first @calls) :options (map second @calls)}))
 
 (defn- command
-  "Which go command `argv` is: \"list\", \"vet\", \"test -n\" or \"test -c\"."
-  [[_ a _ b c]]
-  (if (= "-C" a) (str b " " c) a))
+  "Which go command `argv` is: \"list\", \"env\", \"vet\", \"test -n\" or \"test -c\"."
+  [[_ a b]]
+  (if (= "test" a) (str a " " b) a))
 
 (def ^:private vet-line
   "TERM='dumb' /go/pkg/tool/linux_amd64/vet -atomic -printf -slog $WORK/b001/vet.cfg\n")
 
 (deftest the-whole-module-is-compiled-with-the-same-build
   (testing "the tags and the build flags, and no file is written"
-    (let [{:keys [result err calls]}
+    (let [{:keys [result err calls options]}
           (compiling {:tags ["a" "b"]
                       :go-flags ["-short" "-race" "-ldflags" "-s -w" "-gcflags=all=-N" "-run=X" "-args" "-asan"]}
                      #(case (command %)
@@ -39,10 +41,11 @@
                         nil))
           build ["-tags" "a,b" "-race" "-ldflags" "-s -w" "-gcflags=all=-N"]]
       (is (= [{:ok? true :outcome :green} ""] [result err]))
-      (is (= ["list" "test -n" "vet"] (map command calls)))
-      (is (= (concat ["go" "list" "-buildvcs=false" "-export"] build ["-f" "{{\"\"}}" "./..." :dir "/repo"])
+      (is (= ["list" "env" "test -n" "vet"] (map command calls)))
+      (is (= #{"/repo"} (set (map :dir options))) "each in the module, whose go.mod may choose the go")
+      (is (= (concat ["go" "list" "-buildvcs=false" "-export"] build ["-f" "{{\"\"}}" "./..."])
              (first calls)))
-      (is (= (concat ["go" "vet" "-buildvcs=false"] build ["-atomic" "-printf" "-slog" "./..." :dir "/repo"])
+      (is (= (concat ["go" "vet" "-buildvcs=false"] build ["-atomic" "-printf" "-slog" "./..."])
              (last calls))
           "vet runs the checks that go test names")))
   (testing "a package that does not compile is named, after what go says, and vet is not asked"
@@ -59,31 +62,92 @@
   (let [run (fn [go-flags answers]
               (let [r (compiling {:tags ["a"] :go-flags go-flags} #(get answers (command %)))]
                 (assoc r :commands (map command (:calls r)))))
+        asked (fn [r] (first (filter #(= "test -n" (command %)) (:calls r))))
         finding {:exit 1 :err "x/x.go:3:1: bad\n"}]
     (testing "-vet of the go flags is asked with, in both spellings"
       (doseq [flags [["-vet=printf"] ["-vet" "printf"]]]
-        (is (= flags (filter (set flags) (second (:calls (run flags {"test -n" {:err vet-line}}))))))))
+        (is (= flags (filter (set flags) (asked (run flags {"test -n" {:err vet-line}})))))))
     (testing "-vet=off, the last one counts"
       (doseq [flags [["-vet=off"] ["--vet" "off"] ["-vet=printf" "-short" "-vet=off"]]]
-        (is (= ["list"] (:commands (run flags {})))))
-      (is (= ["list" "test -n" "vet"] (:commands (run ["-vet=off" "-vet=printf"] {"test -n" {:err vet-line}})))))
+        (is (= ["list" "env"] (:commands (run flags {})))))
+      (is (= ["list" "env" "test -n" "vet"] (:commands (run ["-vet=off" "-vet=printf"] {"test -n" {:err vet-line}})))))
     (testing "all: go test names no check, and vet runs every one"
-      (is (= ["go" "vet" "-buildvcs=false" "-tags" "a" "./..." :dir "/repo"]
+      (is (= ["go" "vet" "-buildvcs=false" "-tags" "a" "./..."]
              (last (:calls (run ["-vet=all"] {"test -n" {:err "/go/tool/vet $WORK/b001/vet.cfg\n"}}))))))
     (testing "the line of Windows"
       (is (= ["-atomic" "-tests" "./..."]
              (->> (run [] {"test -n" {:err "\"C:\\\\go\\\\tool\\\\vet.exe\" -atomic -tests \"$WORK\\\\b001\\\\vet.cfg\"\r\n"}})
-                  :calls last (drop 5) (take 3)))))
+                  :calls last (drop 5)))))
+    (testing "the last line: those before it are for packages of the standard library"
+      (is (= ["-atomic" "-printf" "-slog" "./..."]
+             (->> (run [] {"test -n" {:err (str "/go/tool/vet -unsafeptr=false $WORK/b007/vet.cfg\n" vet-line)}})
+                  :calls last (drop 5)))))
+    (testing "the file that the question needs is deleted"
+      (let [there? (atom nil)
+            r (compiling {:tags [] :go-flags []}
+                         (fn [argv] (when (= "test -n" (command argv))
+                                      (reset! there? (.exists (java.io.File. ^String (last argv))))
+                                      {:err vet-line})))]
+        (is (true? @there?))
+        (is (not (.exists (java.io.File. (str (last (asked r)))))))))
     (testing "a finding makes the module red"
       (let [{:keys [result err]} (run [] {"test -n" {:err vet-line} "vet" finding})]
         (is (= {:ok? false :outcome :failed} result))
         (is (= "x/x.go:3:1: bad\nmurmuration: the vet checks that go test runs do not pass\n" err))))
+    (testing "something that vet needs is missing"
+      (let [{:keys [result err]} (run [] {"test -n" {:err vet-line}
+                                          "vet" {:exit 1 :err "go: example.invalid/x@v1.0.0: module lookup disabled by GOPROXY=off\n"}})]
+        (is (= {:ok? false :outcome :not-run} result))
+        (is (str/includes? err "murmuration: go vet could not check the module, a dependency of the project is missing"))))
+    (testing "GOFLAGS cannot be read"
+      (is (= [{:ok? false :outcome :failed} ["list" "env"]]
+             ((juxt :result :commands) (run [] {"env" {:exit 1 :err "go: no\n"}})))))
     (testing "a go whose list cannot be read: go test itself vets, and runs no test"
       (doseq [unread [{:err "vet, in words of another go\n"} {:exit 2 :err vet-line}]]
         (let [{:keys [commands calls]} (run ["-race" "-vet=printf" "-short"] {"test -n" unread})]
-          (is (= ["list" "test -n" "test -c"] commands))
+          (is (= ["list" "env" "test -n" "test -c"] commands))
           (is (= ["-tags" "a" "-race" "-vet=printf" "./..."] (take-last 5 (last calls)))))
-        (is (= {:ok? false :outcome :failed} (:result (run [] {"test -n" unread "test -c" finding}))))))))
+        (is (= {:ok? false :outcome :failed} (:result (run [] {"test -n" unread "test -c" finding}))))))
+    (testing "and which cannot do that for several packages"
+      (let [{:keys [result err]} (run [] {"test -c" {:exit 1 :err "cannot use -c flag with multiple packages\n"}})]
+        (is (= {:ok? false :outcome :not-run} result))
+        (is (str/includes? err "a program does not fit: go is older than the go 1.21"))))))
+
+(deftest the-vet-step-gets-the-build-flags-of-goflags-only
+  (let [run (fn [go-flags goflags & [unread?]]
+              (let [r (compiling {:tags [] :go-flags go-flags}
+                                 #(case (command %)
+                                    "env" {:out (str goflags "\n")}
+                                    "test -n" {:err (if unread? "" vet-line)}
+                                    nil))
+                    by-command (zipmap (map command (:calls r)) (map vector (:calls r) (:options r)))]
+                (assoc r :by by-command :commands (map command (:calls r)))))
+        given (fn [r nm] (get-in r [:by nm 1 :env "GOFLAGS"]))]
+    (testing "build flags stay as they are written, quotes too"
+      (doseq [flags ["-tags=a,b -mod=mod --race -trimpath"
+                     "'-gcflags=all=-N -l' \"-ldflags=-X 'm.V=1'\" -modfile=x.mod -overlay=o.json"]
+              nm ["test -n" "vet"]]
+        (is (= flags (given (run [] flags) nm)))))
+    (testing "flags that write files, change the source or choose another checker go"
+      (doseq [flag ["-coverprofile=c.out" "-vettool=/bin/false" "-fix" "--fix=true" "-diff" "-json" "-o=x" "-exec=x"
+                    "-cpuprofile=c" "-n" "-c=1" "'-coverprofile=a b.out'" "-covermode=atomic"]]
+        (let [r (run [] (str "-tags=a " flag " -race"))]
+          (is (= "-tags=a -race" (given r "test -n") (given r "vet")) flag))
+        (is (= "-tags=a" (given (run [] (str flag " -tags=a") :unread) "test -c")) flag)))
+    (testing "none left: a blank, since go reads an empty one from its settings file"
+      (is (= " " (given (run [] "-fix") "vet"))))
+    (testing "the rest of the environment stays"
+      (is (= (System/getenv "PATH") (get-in (run [] "-fix") [:by "vet" 1 :env "PATH"]))))
+    (testing "only the vet step gets it"
+      (is (nil? (:env (get-in (run [] "-fix") [:by "list" 1])))))
+    (testing "-vet in GOFLAGS counts, below that of the go flags"
+      (is (= ["list" "env"] (:commands (run [] "-race --vet=off"))))
+      (is (= ["list" "env"] (:commands (run ["-vet=off"] "-vet=printf"))))
+      (let [asked #(get-in % [:by "test -n" 0])]
+        (is (some #{"-vet=printf"} (asked (run [] "-vet=off -vet=printf"))))
+        (is (= ["-vet=slog"] (filter #(str/starts-with? % "-vet") (asked (run ["-vet=slog"] "-vet=off")))))))
+    (testing "the question itself is not changed by GOFLAGS, nor changes the settings of go"
+      (is (= ["go" "env" "-json=false" "-u=false" "-w=false" "GOFLAGS"] (get-in (run [] "") [:by "env" 0]))))))
 
 (deftest the-tags-of-goflags-stay-beside-that-of-race
   (let [tags (fn [settings]

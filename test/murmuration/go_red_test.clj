@@ -291,6 +291,38 @@
               (is (= code (:code r)) (:err r))
               (is (= before (set (.list root))) "no test binary is left"))))))))
 
+(deftest goflags-does-not-change-what-the-vet-step-does
+  (when-let [analyzer (shop/build-analyzer!)]
+    (let [app #(hash-map "lib/lib_test.go" passes "app/app.go" (str "package app\n\n" %))
+          sound (app "func F() {}\n")
+          wrong (app "import \"fmt\"\n\nfunc F() { fmt.Printf(\"%d\\n\", \"x\") }\n")
+          run (fn [root goflags & [env]] (go-run root :env (merge {"GOFLAGS" goflags} env)))]
+      (testing "a coverage profile keeps what the tests wrote"
+        (let [root (module! analyzer (assoc sound
+                                            ".gitignore" "cover.out\n"
+                                            "lib/lib.go" "package lib\n\nfunc G() int { return 1 }\n"
+                                            "lib/lib_test.go" (test-file "lib" [] "func TestG(t *testing.T) { G() }")))]
+          (is (= 0 (:code (run root "-coverprofile=cover.out"))))
+          (is (str/includes? (slurp (io/file root "cover.out")) "m/lib/lib.go:"))))
+      (testing "an empty build cache and -covermode: no check that go test does not run"
+        (let [root (module! analyzer (app "func F(x int) int {\n\tx = x\n\treturn x\n}\n") {:go-flags ["-trimpath"]})
+              cache (io/file (:dir @shop/go-env) "empty-cache")
+              r (with-redefs [run/plan (let [plan run/plan]
+                                         (fn [m] (assoc (plan m) :run [] :moved? true)))]
+                  (run root "-covermode=atomic" {"GOCACHE" (.getAbsolutePath cache)}))]
+          (is (= 0 (:code r)) (:err r))))
+      (testing "-vettool, which go test does not read"
+        (is (= 1 (:code (run (module! analyzer wrong) "-vettool=/bin/true"))))
+        (is (= 0 (:code (run (module! analyzer sound) "-vettool=/bin/false")))))
+      (testing "-fix changes no source"
+        (let [text "package app\n\nimport \"fmt\"\n\nfunc F(s string) { fmt.Printf(s) }\n"
+              root (module! analyzer (assoc sound "app/app.go" text))]
+          (is (= 1 (:code (run root "-fix"))))
+          (is (= text (slurp (io/file root "app/app.go"))))))
+      (testing "-diff"
+        (is (= 0 (:code (run (module! analyzer sound) "-diff"))))
+        (is (= 1 (:code (run (module! analyzer wrong) "-diff"))))))))
+
 (deftest a-package-that-does-not-load
   (when-let [analyzer (shop/build-analyzer!)]
     (doseq [[label path text named] [["another package name" "only/a.go" "package aaa\n" "only"]

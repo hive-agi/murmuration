@@ -122,46 +122,88 @@
   [flags]
   (:words (last (filter #(= "vet" (:name %)) (parse flags)))))
 
+(def ^:private build-flags
+  "The flags of GOFLAGS that the vet step keeps: those that choose what is built.
+  Any other may write a file, change the source or choose another checker."
+  (into #{"tags" "mod" "modfile" "overlay" "compiler" "buildvcs"} (concat valued switches)))
+
+(defn- goflags-words
+  "The flags of `text`, a value of GOFLAGS, as {:name :word :written}. A word may
+  stand in quotes, which hold no escapes; `:written` keeps them."
+  [text]
+  (for [written (re-seq #"'[^']*'|\"[^\"]*\"|[^ \t\n\r]+" text)
+        :let [word (if (re-find #"^['\"]" written) (subs written 1 (dec (count written))) written)]]
+    {:name (second (re-find #"^--?([^-=][^=]*)" word)) :word word :written written}))
+
+(defn- environment-with
+  "The environment of the programs that are started, with GOFLAGS set to the
+  words `written`. go reads an empty GOFLAGS from its settings file, so no words
+  are a blank."
+  [written]
+  (assoc (into {} (if (map? shell/*sh-env*) shell/*sh-env* (System/getenv)))
+         "GOFLAGS" (if (seq written) (str/join " " written) " ")))
+
 (defn vet-checks
-  "The flags of the vet checks that go test runs in `root`, as the go in use
-  names them: go test -n prints the vet command and runs nothing. Empty when vet
-  runs all its checks, nil when the command cannot be read, as with -vet=off in
-  GOFLAGS."
-  [{:keys [root settings]}]
+  "The flags of the vet checks that go test runs in `root` with `flag`, its -vet
+  or nil, as the go in use names them: go test -n prints the vet command and runs
+  nothing. Commands for packages of the standard library may stand before it.
+  Empty when vet runs all its checks, nil when the command cannot be read."
+  [root flag env]
   (let [file (java.io.File/createTempFile "murmuration" ".go")]
     (try
       (spit file "package p\n")
-      (let [{:keys [exit err]} (apply go! (concat ["go" "-C" (str root) "test" "-n"]
-                                                  (vet-flag (:go-flags settings)) [(str file)]))
+      (let [{:keys [exit err]} (apply go! (concat ["go" "test" "-n"] flag [(str file) :dir (str root) :env env]))
             [_ flags] (when (= 0 exit)
-                        (re-find #"(?m)[/\\]vet(?:\.exe)?\"?((?: -\S+)*) \"?\$WORK\S*vet\.cfg\"?\r?$" err))]
+                        (last (re-seq #"(?m)[/\\]vet(?:\.exe)?\"?((?: -\S+)*) \"?\$WORK\S*vet\.cfg\"?\r?$" err)))]
         (when flags
           (vec (remove str/blank? (str/split flags #" ")))))
       (finally (.delete file)))))
 
+(defn- vet-by-building
+  "The answer of a go test that builds every test binary, which vets, keeps none
+  and runs none. A go before 1.21 cannot do that for several packages."
+  [args]
+  (let [{:keys [err] :as answer} (apply go! (concat ["go" "test" "-c" "-o" (if windows? "NUL" "/dev/null")] args))
+        said "cannot use -c flag with multiple packages"]
+    (cond-> answer
+      (str/includes? (str err) said)
+      (assoc :causes [{:category :program-unfit
+                       :missing "go is older than the go 1.21 that vets a module whose checks cannot be read"
+                       :todo "install go 1.21 or later, or put -vet=off in :go-flags and run go vet yourself"
+                       :said said}]))))
+
 (defn- vet-module
   "Run over the whole module the vet checks that go test runs on a package: the
-  answer of go, or nil with -vet=off. When the checks cannot be read, go test
-  builds every test binary, which vets, keeps none and runs none."
-  [{:keys [root settings] :as seam}]
+  answer of go, or nil with -vet=off. The last -vet of :go-flags counts, else
+  that of GOFLAGS, whose build flags alone reach these commands. When the checks
+  cannot be read, go test itself vets."
+  [{:keys [root settings]}]
   (let [{:keys [tags go-flags]} settings
-        flag (vet-flag go-flags)
-        build (concat (tag-args tags) (build-args go-flags))]
-    (when-not (re-find #"(?:=|^)off$" (str (last flag)))
-      (if-let [checks (vet-checks seam)]
-        (apply go! (concat ["go" "vet" "-buildvcs=false"] build checks ["./..." :dir (str root)]))
-        (apply go! (concat ["go" "-C" (str root) "test" "-c" "-o" (if windows? "NUL" "/dev/null") "-buildvcs=false"]
-                           build flag ["./..."]))))))
+        at-root [:dir (str root)]
+        {:keys [exit out] :as asked} (apply go! "go" "env" "-json=false" "-u=false" "-w=false" "GOFLAGS" at-root)]
+    (if (not= 0 exit)
+      (assoc asked :sentence "murmuration: go env GOFLAGS failed, so the vet checks did not run")
+      (let [words (goflags-words out)
+            flag (or (vet-flag go-flags)
+                     (some-> (last (filter #(= "vet" (:name %)) words)) :word vector))
+            env (environment-with (map :written (filter (comp build-flags :name) words)))
+            build (concat ["-buildvcs=false"] (tag-args tags) (build-args go-flags))
+            in-module (concat ["./..."] at-root [:env env])]
+        (when-not (re-find #"(?:=|^)off$" (str (last flag)))
+          (if-let [checks (vet-checks root flag env)]
+            (apply go! (concat ["go" "vet"] build checks in-module))
+            (vet-by-building (concat build flag in-module))))))))
 
 (defn- judge
   "The outcome of a go command over the whole module, from its answer. When it
   failed, what go says is printed, and then the causes, begun with `what`, or
-  the line that `sentence` makes of the text."
-  [root {:keys [exit out err]} what sentence]
+  the line that `sentence` makes of the text. An answer may bring its own
+  `:causes`."
+  [root {:keys [exit out err] known :causes} what sentence]
   (let [ok? (= 0 exit)
         ;; go list writes an empty line to stdout for each package
         text (str (when-not (str/blank? out) out) err)
-        causes (when-not ok? (go-cause/causes root text))]
+        causes (when-not ok? (or known (go-cause/causes root text)))]
     (when-not ok?
       (binding [*out* *err*]
         (print text)
@@ -193,5 +235,6 @@
         vetted (when (:ok? compiled) (vet-module seam))]
     (if vetted
       (judge root vetted "go vet could not check the module"
-             (constantly "murmuration: the vet checks that go test runs do not pass"))
+             (constantly (or (:sentence vetted)
+                             "murmuration: the vet checks that go test runs do not pass")))
       compiled)))
