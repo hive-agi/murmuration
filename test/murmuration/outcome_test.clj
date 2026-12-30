@@ -407,6 +407,53 @@
         (is (str/includes? text "namespace 'pi.x' not found"))
         (is (str/includes? text "murmuration: 1 of 2 selected test namespaces not run, a dependency of the project is missing: the namespace no.such-lib"))))))
 
+(defn- half-loaded!
+  "A project with the test namespaces <prefix>.a-test, which names <prefix>.b-test
+  with :as-alias and catches its error, and <prefix>.b-test, whose load ends with
+  `broken` after its first test."
+  [prefix broken]
+  (namespaces! {(str prefix "/a_test.clj")
+                (test-ns-text (str prefix ".a-test") (str " [" prefix ".b-test :as-alias b]")
+                              (str "(def ok? (try (require '" prefix ".b-test) true (catch Throwable _ false)))\n(deftest t (is true))"))
+                (str prefix "/b_test.clj")
+                (test-ns-text (str prefix ".b-test") "" (str "(deftest t (is true))\n" broken "\n(deftest u (is false))"))}))
+
+(deftest a-test-namespace-that-loaded-only-in-part
+  (doseq [[prefix broken ended-as code said] [["hl1" "(def x undefined-name)" :failed 1 "murmuration: hl1.b-test does not load: "]
+                                              ["hl2" "(require 'no.such-lib)" :not-run 2 "the namespace no.such-lib is not on the classpath"]]]
+    (testing (str "murmuration.run, " broken)
+      (let [root (half-loaded! prefix broken)
+            names (map #(symbol (str prefix "." %)) ["a-test" "b-test"])
+            [ended text] (apply load-and-run root names)]
+        (is (= ended-as ended) text)
+        (is (str/includes? text said) text)
+        (is (str/includes? text (str "Testing " prefix ".a-test")))
+        (is (not (str/includes? text (str "Testing " prefix ".b-test"))))))
+    (testing (str "cognitect, " broken)
+      (let [prefix (str prefix "c")
+            said (str/replace said "hl1" "hl1c")
+            root (half-loaded! prefix broken)
+            _ (shop/put-file! root "deps.edn" "{:aliases {:test {:extra-paths [\"test\"]}}}")
+            _ (shop/git! root "init" "-q")
+            _ (shop/git! root "add" "deps.edn" "test")
+            _ (shop/git! root "commit" "-q" "-m" "first")
+            run #(quietly (fn [] (cognitect/execute [] {} root (fn [_] (tr/test {:dir #{(str (io/file root "test"))}})))))
+            [ended text] (run)]
+        (is (= code ended) text)
+        (is (str/includes? text said) text)
+        (is (nil? (baseline/load root)))))))
+
+(deftest a-load-that-failed-once-and-then-came-to-its-end
+  (let [root (namespaces! {"hl3/a_test.clj" (test-ns-text "hl3.a-test" " [hl3.b-test :as-alias b]"
+                                                          (str "(try (require 'hl3.b-test) (catch Throwable _ nil))\n"
+                                                               "(System/setProperty \"hl3.ready\" \"yes\")\n"
+                                                               "(require 'hl3.b-test :reload)\n(deftest t (is true))"))
+                           "hl3/b_test.clj" (test-ns-text "hl3.b-test" "" "(when-not (System/getProperty \"hl3.ready\") (throw (ex-info \"not yet\" {})))\n(deftest t (is true))")})]
+    (System/clearProperty "hl3.ready")
+    (let [[ended text] (load-and-run root 'hl3.a-test 'hl3.b-test)]
+      (is (= :green ended) text)
+      (is (str/includes? text "Ran 2 tests")))))
+
 (deftest a-lib-whose-body-loads-the-one-that-fails
   (let [root (namespaces! {"ns7/deep.clj" "(ns ns7.deep)\n(def x (no.such.Thing.))\n"
                            "ns7/core.clj" "(ns ns7.core)\n(require 'ns7.deep)\n"

@@ -67,26 +67,59 @@
         (or (= message (str lib)) (str/starts-with? message (str (munge (str lib)) ".")))
         (contains? #{(str "namespace '" lib "' not found") (str "No namespace: " lib)} message)))))
 
+(defn watch-loads
+  "Call `f`: [what it returned, a function of a namespace name to the error with
+  which the last load of its file ended while `f` ran, or nil]. Clojure itself
+  counts a namespace as loaded from its ns form on, and keeps it after an error
+  when it was there before, as :as-alias makes it."
+  [f]
+  (let [errors (atom {})
+        load-path load]
+    (with-redefs [load (fn [& paths]
+                         (doseq [path paths]
+                           (try
+                             (load-path path)
+                             (swap! errors dissoc path)
+                             (catch Throwable t
+                               (swap! errors assoc path t)
+                               (throw t)))))]
+      [(f) (fn [lib] (get @errors (str "/" (-> (str lib) (str/replace "-" "_") (str/replace "." "/")))))])))
+
+(defn- require-each
+  "Require `names`, one after the other: {:thrown {name error} :first-errors
+  {lib error}}, the errors of those that threw, and of the libs that failed for
+  the first time meanwhile."
+  [names]
+  (loop [[n & more] names, before (not-there), found {:thrown {} :first-errors {}}]
+    (if (nil? n)
+      found
+      (let [thrown (try (require n)
+                        (when-not (find-ns n) (ex-info (str "namespace '" n "' not found") {}))
+                        (catch Throwable t t))
+            now (not-there)
+            earlier (some (fn [[lib error]] (when (wants? thrown lib) error)) (:first-errors found))]
+        (recur more now
+               (cond-> (update found :first-errors into
+                               (for [lib now
+                                     :when (and (not (before lib)) thrown (from-file-of? lib thrown))]
+                                 [lib thrown]))
+                 thrown (assoc-in [:thrown n] (or earlier thrown))))))))
+
 (defn load-all
   "Require `names`, one after the other: [name error] of those that did not load,
   in that order. A namespace whose body failed is not loaded again, so what fails
   later for want of it gets the error of that first time, when that one is known:
-  a test namespace may have caught it."
+  a test namespace may have caught it. One of `names` whose own load did not come
+  to its end is among them, also when nothing was thrown here."
   [names]
-  (loop [[n & more] names, before (not-there), first-errors {}, failed []]
-    (if (nil? n)
-      failed
-      (let [thrown (try (require n)
-                        (when-not (find-ns n) (ex-info (str "namespace '" n "' not found") {}))
-                        (catch Throwable t t))
-            error (or (some (fn [[lib error]] (when (wants? thrown lib) error)) first-errors)
-                      thrown)
-            now (not-there)]
-        (recur more now
-               (into first-errors (for [lib now
-                                        :when (and (not (before lib)) thrown (from-file-of? lib thrown))]
-                                    [lib thrown]))
-               (cond-> failed error (conj [n error])))))))
+  (let [[{:keys [thrown first-errors]} load-error] (watch-loads #(require-each names))]
+    (vec (for [n names
+               :let [error (or (thrown n)
+                               (when-let [found (load-error n)]
+                                 (or (some (fn [[lib error]] (when (wants? found lib) error)) first-errors)
+                                     found)))]
+               :when error]
+           [n error]))))
 
 (defn- compiler-threw
   "What the compiler itself met: the exception inside its own ones, or nil when
