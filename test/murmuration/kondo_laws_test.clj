@@ -30,10 +30,27 @@
 (defn defines [{:keys [node]}]
   (apply form (sym 'do) (map #(api/list-node [(sym 'def) % (sym nil)]) (names node))))
 (defn finds [{:keys [node]}]
-  (form (sym 'quote) (with-meta (sym 'other.place/thing) (meta node))))
+  {:node (with-meta (api/quote-node [(with-meta (sym 'other.place/thing) (meta node))]) (meta node))})
 (defn spaces [{:keys [node]}]
-  {:node (with-meta (api/list-node [(sym 'ns) (sym 'phantom.space)])
+  {:node (with-meta (api/list-node
+                     [(sym 'ns) (sym 'phantom.space)
+                      (api/list-node [(api/keyword-node :require)
+                                      (api/vector-node [(sym 'far.away) (api/keyword-node :refer)
+                                                        (api/vector-node [(sym 'zap)])])])])
            {:row 1 :col 1 :end-row 1000 :end-col 1})})
+(defn- named [node text]
+  (let [n (second (:children node))]
+    (if (and (api/token-node? n) (symbol? (api/sexpr n)))
+      (form (sym 'def) (with-meta (sym (symbol (text (api/sexpr n)))) (meta n)) (sym nil))
+      {:node (sym nil)})))
+(defn derives [{:keys [node]}] (named node (fn [n] (str n \"-check\"))))
+(defn renames [{:keys [node]}] (named node (fn [_] \"unrelated\")))
+(defn ports [_]
+  (form (sym 'defprotocol) (sym 'P) (api/list-node [(sym 'answer) (api/vector-node [(sym '_)])])))
+(defn plain [{:keys [node]}] {:node (api/list-node (cons (sym 'do) (rest (:children node))))})
+(defn twice [{:keys [node]}]
+  (let [[_ binding & body] (:children node)]
+    (apply form (sym 'do) (api/list-node (list* (sym 'let) binding body)) body)))
 (defn endless-span [{:keys [node]}]
   {:node (with-meta (api/list-node [(sym 'def) (sym 'odd) (sym nil)]) {:row 1 :col 1})})
 (defn backward-span [{:keys [node]}]
@@ -91,6 +108,32 @@
     (is (= #{"a.x-test"} (base/runs (project "(m/using [price] (price 2))")
                                     (export (hook 'using 'others)) rate)))))
 
+(deftest a-definition-named-after-the-name-explains-it
+  (let [table (project "(m/deftable price 1)")]
+    (is (= #{} (base/runs table (export (hook 'deftable 'derives)) rate)))
+    (is (= #{"a.x-test"} (base/runs table (export (hook 'deftable 'derives)) price)))
+    (is (= #{"a.x-test"} (base/runs table (export (hook 'deftable 'renames)) rate)))))
+
+(deftest a-name-is-explained-on-every-platform-or-not-at-all
+  (let [files (-> (project "")
+                  (dissoc "test/a/x_test.clj")
+                  (assoc "test/a/x_test.cljc"
+                         "(ns a.x-test (:require #?(:clj [lib.mac :as m] :cljs [lib.other :as m])))\n(m/using [y] (inc y))\n"))
+        config '{:lint-as {lib.mac/using clojure.core/fn}}]
+    (is (= #{"a.x-test"}
+           (base/runs files (export (assoc-in config [:hooks :analyze-call 'lib.other/using] 'hooks.wrong/drops))
+                      rate)))
+    (is (= #{} (base/runs files (export (assoc-in config [:lint-as 'lib.other/using] 'clojure.core/fn))
+                          rate)))))
+
+(deftest a-name-that-only-exports-define-is-reached-by-name
+  (let [files (assoc (project "(m/privates c entry)")
+                     "src/a/reg.clj"
+                     "(ns a.reg (:require [lib.mac :as m] [a.core :as c]))\n(m/defgen entry (c/price 1))\n")
+        cp (export '{:lint-as {lib.mac/privates clojure.core/declare lib.mac/defgen clojure.core/def}})]
+    (is (= #{"a.x-test"} (base/runs files cp price)))
+    (is (= #{} (base/runs files cp rate)))))
+
 (deftest an-export-does-not-make-a-lookup-certain
   (testing "a lookup by a computed name, for which a hook gives a quoted symbol"
     (is (= #{"a.x-test"}
@@ -137,12 +180,31 @@
                                (map #(.getState ^Thread %))
                                (filter #{Thread$State/RUNNABLE}))
                      (keys (Thread/getAllStackTraces))))))
+  (testing "a hook of the project itself still runs, in both states"
+    (with-redefs [exports/limit-ms (constantly 1500)]
+      (let [files (assoc (project "(m/defgen n 1)\n(m/own [y 1] (inc y))")
+                         ".clj-kondo/config.edn"
+                         (pr-str '{:hooks {:analyze-call {lib.mac/own hooks.own/own}}})
+                         ".clj-kondo/hooks/own.clj"
+                         "(ns hooks.own (:require [clj-kondo.hooks-api :as api]))
+(defn own [{:keys [node]}] {:node (api/list-node (cons (api/token-node 'let) (rest (:children node))))})\n")
+            found (future (base/runs files (export (hook 'defgen 'loops)) rate))]
+        (is (= #{"a.x-test"} (deref found 60000 :hangs))))))
+  (testing "the limit is the one given"
+    (let [began (System/nanoTime)]
+      (is (= [:failed] (keys (exports/reading (fn [_] (Thread/sleep 30000)) 200))))
+      (is (< (- (System/nanoTime) began) 15e9))))
   (testing "the next plan uses its exports"
     (is (= #{} (base/runs (project "(m/with-it [y 1] (inc y))") (export (hook 'with-it 'right)) rate)))))
 
 (deftest a-name-that-the-exports-leave-unresolved-stays-uncertain
-  (is (= #{"a.x-test"}
-         (base/runs (project "(m/with-it [y 1] (inc y))") (export (hook 'with-it 'half)) rate))))
+  (doseq [h '[half twice]]
+    (testing h
+      (is (= #{"a.x-test"}
+             (base/runs (project "(m/with-it [y 1] (inc y))") (export (hook 'with-it h)) rate)))))
+  (testing "a name that a hook refers from a namespace it makes up"
+    (is (= #{"a.x-test"}
+           (base/runs (project "(m/top)\n(defn t [] (zap))") (export (hook 'top 'spaces)) rate)))))
 
 (deftest a-name-that-stands-for-code-elsewhere-stays-uncertain
   (let [files (fn [definition implementation call]
@@ -158,6 +220,16 @@
                                  "(extend-type String p/P (answer [_] 41))"
                                  "(defn t [] (p/answer \"\"))")
                           (export {:lint-as {'lib.mac/defport target}}) impl)))))
+    (doseq [[what definition call hook-name]
+            [["a definition for each of its names" "(m/defport P (answer [_]))"
+              "(defn t [] (p/answer \"\"))" 'defines]
+             ["and the test only loads it" "(m/defport P (answer [_]))" "(defn t [] 1)" 'defines]
+             ["no name of it is in the text, and the call is in a macro" "(m/defport \"P\")"
+              "(defmacro ask [x] `(p/answer ~x))\n(defn t [] (ask \"\"))" 'ports]]]
+      (testing (str "a protocol that a hook explains: " what)
+        (is (= #{"a.x-test"}
+               (base/runs (files definition "(extend-type String p/P (answer [_] 41))" call)
+                          (export (hook 'defport hook-name)) impl)))))
     (testing "a protocol with an implementation that no analysis sees"
       (is (= #{"a.x-test"}
              (base/runs (files "(m/defport P (answer [_]))"
@@ -187,6 +259,16 @@
              ["a group of files" "a.def-test"
               '{:ns-groups [{:filename-pattern ".*def_test.*" :name libs}]
                 :hooks {:analyze-call {libs/defgen hooks.own/plain}}}]
+             ["a group of namespaces, over a hook" "a.let-test"
+              '{:ns-groups [{:pattern "lib[.].*" :name libs}]
+                :hooks {:analyze-call {libs/with-it hooks.own/plain}}}]
+             ["a group of files, over a hook" "a.let-test"
+              '{:ns-groups [{:filename-pattern ".*let_test.*" :name libs}]
+                :hooks {:analyze-call {libs/with-it hooks.own/plain}}}]
+             ["for another namespace" "a.let-test"
+              '{:config-in-ns {a.def-test {:lint-as {lib.mac/with-it clojure.core/comment}}}}]
+             ["inside a call that is not there" "a.let-test"
+              '{:config-in-call {no.such/call {:lint-as {lib.mac/with-it clojure.core/comment}}}}]
              ["over a hook, for one namespace" "a.let-test"
               '{:config-in-ns {a.let-test {:lint-as {lib.mac/with-it clojure.core/comment}}}}]
              ["over a hook, inside a call" "a.let-test"
@@ -252,7 +334,8 @@
                          clojure.core/defprotocol clojure.core/defmulti clojure.core/ns
                          clj-kondo.lint-as/def-catch-all]]
             [:lint-as target])
-          (for [h '[drops throws others quotes defines finds spaces endless-span backward-span half right]]
+          (for [h '[drops throws others quotes defines finds spaces endless-span backward-span half right
+                    derives renames ports plain twice]]
             [:hook (symbol "hooks.wrong" (str h))])))
 
 (def forms
