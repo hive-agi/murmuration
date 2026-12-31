@@ -294,6 +294,25 @@ func same(path string) string { return path }
 func golden() (path string) { path = same("testdata/a.txt"); return }
 func TestX(t *testing.T) { lib.Load(golden()) }
 `},
+		{"a directory of a named type", "", `
+type dir string
+func TestX(t *testing.T) { d := dir("testdata"); lib.Load(string(d) + "/a.txt") }
+`},
+		{"a constant directory of a named type", "", `
+type dir string
+const where dir = "testdata"
+func TestX(t *testing.T) { lib.Load(string(where) + "/a.txt") }
+`},
+		{"a directory that is a parameter of a named type", "", `
+type dir string
+func load(d dir) { lib.Load(string(d) + "/a.txt") }
+func TestX(t *testing.T) { load("testdata") }
+`},
+		{"a directory in a field of a named type", "", `
+type dir string
+type golden struct{ in dir }
+func TestX(t *testing.T) { g := golden{in: "testdata"}; lib.Load(string(g.in) + "/a.txt") }
+`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			g := mustAnalyze(t, flowModule(t, c.imports, c.body))
@@ -389,6 +408,13 @@ func TestX(t *testing.T) { t.Logf("see %s", path); t.Log(path); if len(path) == 
 		{"a message of a helper for all tests", "", `
 func say(t testing.TB) { t.Helper(); t.Log("testdata/a.txt") }
 func TestX(t *testing.T) { say(t) }
+`},
+		{"a key of a named type that has the name of a directory", "", `
+type target string
+const golden target = "testdata"
+var known = map[target]int{}
+func cost(of target) int { switch of { case golden: return 1 }; return known[of] }
+func TestX(t *testing.T) { if cost(golden) != 1 { t.Fatal(golden) } }
 `},
 		{"a file that is cut by its handle", "os path/filepath", `
 func TestX(t *testing.T) { f, _ := os.Create(filepath.Join(t.TempDir(), "x")); _ = f.Truncate(int64(len(os.Args))) }

@@ -49,9 +49,6 @@ func (a *analyzer) stringPathEdges(paths []string, v *values) {
 				if !ok || lit.Kind.String() != "STRING" || skip[lit] {
 					return true
 				}
-				if a.isKeyLiteral(p, lit) {
-					return true
-				}
 				s, err := strconv.Unquote(lit.Value)
 				if err != nil || s == "" {
 					return true
@@ -322,34 +319,4 @@ func typeCarriesText(t types.Type, seen map[types.Type]bool) bool {
 func isByteType(t types.Type) bool {
 	b, ok := types.Unalias(t).(*types.Basic)
 	return ok && b.Kind() == types.Uint8
-}
-
-// isKeyLiteral: a literal whose type is a named string type declared in this
-// module may hide a bare word only (const Target Target = "test"), never a
-// literal with a separator that names an existing path (T3).
-func (a *analyzer) isKeyLiteral(p *packages.Package, lit *ast.BasicLit) bool {
-	tv, ok := p.TypesInfo.Types[lit]
-	if !ok || !a.isModuleNamedString(tv.Type) {
-		return false
-	}
-	s, err := strconv.Unquote(lit.Value)
-	if err != nil {
-		return false
-	}
-	return isBareWord(s)
-}
-
-// isModuleNamedString: is this type a named string type declared in a package
-// of this module?
-func (a *analyzer) isModuleNamedString(t types.Type) bool {
-	n, ok := types.Unalias(t).(*types.Named)
-	if !ok {
-		return false
-	}
-	pkg := n.Obj().Pkg()
-	if pkg == nil || !a.isProject(pkg.Path()) {
-		return false
-	}
-	basic, ok := n.Underlying().(*types.Basic)
-	return ok && basic.Kind() == types.String
 }
