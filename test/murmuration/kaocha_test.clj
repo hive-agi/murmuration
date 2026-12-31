@@ -317,6 +317,64 @@
       (is (str/includes? out "murmuration: 1 test namespace not run, a dependency of the project is missing: the namespace no.such-lib is not on the classpath"))
       (is (nil? (baseline/load root))))))
 
+(defn- break-halfway!
+  "Add to the copy `p` the test namespaces a-test, which names half-test with
+  :as-alias and catches its error, and half-test, whose load ends at `broken`
+  between two tests."
+  [p broken]
+  (let [prefix (name (:prefix p))
+        put! (fn [file text] (spit (io/file (:root p) (str "test/" prefix "/" file)) text))]
+    (put! "a_test.clj"
+          (str "(ns " prefix ".a-test (:require [clojure.test :refer [deftest is]] [" prefix ".half-test :as-alias h]))\n"
+               "(def ok? (try (require '" prefix ".half-test) true (catch Throwable _ false)))\n(deftest t (is true))\n"))
+    (put! "half_test.clj"
+          (str "(ns " prefix ".half-test (:require [clojure.test :refer [deftest is]]))\n"
+               "(deftest t (is true))\n" broken "\n(deftest u (is false))\n"))))
+
+(deftest a-test-namespace-that-loaded-only-in-part-is-not-green
+  (let [original load]
+    (doseq [[prefix broken said] [[:kb1 "(def x undefined-name)" "undefined-name"]
+                                  [:kb2 "(require 'no.such-lib)" "murmuration: 1 test namespace not run, a dependency of the project is missing: the namespace no.such-lib is not on the classpath"]]
+            recorded? [false true]]
+      (testing (str broken (when recorded? ", after a green run"))
+        (let [p (shop-copy! (keyword (str (name prefix) (when recorded? "r"))))
+              root (:root p)
+              file (baseline/record-file root)
+              _ (when recorded? (run-kaocha root))
+              before (when recorded? (slurp file))
+              _ (break-halfway! p broken)
+              {:keys [exit out ran result]} (run-kaocha root)
+              errors (keep :kaocha.testable/load-error (mapcat :kaocha.result/tests (:kaocha.result/tests result)))]
+          (is (= 1 exit) out)
+          (is (= 1 (count errors)))
+          (is (str/includes? (str out (some-> (first errors) Throwable->map :cause)) said) out)
+          (is (contains? ran (keyword (str (name (:prefix p)) ".half-test"))) "it is reported, not skipped")
+          (if recorded?
+            (is (= before (slurp file)) "the old record stays as it was")
+            (is (nil? (baseline/load root)) "nothing is recorded")))))
+    (is (identical? original load) "load is the one of Clojure again")))
+
+(deftest a-test-namespace-that-is-only-named-by-an-alias-stays-green
+  (let [p (shop-copy! :kb3)
+        root (:root p)]
+    (break-halfway! p "")
+    (spit (io/file root "test/kb3/half_test.clj")
+          "(ns kb3.half-test (:require [clojure.test :refer [deftest is]]))\n(def lib? (try (require 'no.such-lib) true (catch Throwable _ false)))\n(deftest t (is true))\n")
+    (is (= 0 (:exit (run-kaocha root))))
+    (is (some? (baseline/load root)))))
+
+(deftest load-comes-back-when-kaocha-throws-between-the-hooks
+  (let [original load
+        plan {:murmuration/decision {}}]
+    (with-out-str
+      (dotimes [_ 2] (mur-kaocha/plugin-pre-load-hook {:murmuration/root "/nowhere" :murmuration/env {}}))
+      (is (not (identical? original load)))
+      (is (= plan (mur-kaocha/plugin-post-load-hook plan))))
+    (is (identical? original load))
+    (testing "a post-load of its own changes nothing"
+      (is (= plan (mur-kaocha/plugin-post-load-hook plan)))
+      (is (identical? original load)))))
+
 (deftest another-test-type-is-not-skipped
   (let [p (shop-copy! :k7 :extra-suite? true)
         root (:root p)]

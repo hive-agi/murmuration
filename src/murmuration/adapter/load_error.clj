@@ -77,23 +77,34 @@
         (or (= message (str lib)) (defined-by? lib message))
         (contains? #{(str "namespace '" lib "' not found") (str "No namespace: " lib)} message)))))
 
+(defn watched
+  "`load-path`, a clojure.core/load, made to keep in the atom `errors` the error
+  with which the last load of each path ended."
+  [load-path errors]
+  (fn [& paths]
+    (doseq [path paths]
+      (try
+        (load-path path)
+        (swap! errors dissoc path)
+        (catch Throwable t
+          (swap! errors assoc path t)
+          (throw t))))))
+
+(defn error-of
+  "The error in `errors`, what `watched` kept, of the file of the namespace `lib`,
+  or nil."
+  [errors lib]
+  (get errors (str "/" (-> (str lib) (str/replace "-" "_") (str/replace "." "/")))))
+
 (defn watch-loads
   "Call `f`: [what it returned, a function of a namespace name to the error with
   which the last load of its file ended while `f` ran, or nil]. Clojure itself
   counts a namespace as loaded from its ns form on, and keeps it after an error
   when it was there before, as :as-alias makes it."
   [f]
-  (let [errors (atom {})
-        load-path load]
-    (with-redefs [load (fn [& paths]
-                         (doseq [path paths]
-                           (try
-                             (load-path path)
-                             (swap! errors dissoc path)
-                             (catch Throwable t
-                               (swap! errors assoc path t)
-                               (throw t)))))]
-      [(f) (fn [lib] (get @errors (str "/" (-> (str lib) (str/replace "-" "_") (str/replace "." "/")))))])))
+  (let [errors (atom {})]
+    (with-redefs [load (watched load errors)]
+      [(f) #(error-of @errors %)])))
 
 (defn- require-each
   "Require `names`, one after the other: {:thrown {name error} :first-errors
