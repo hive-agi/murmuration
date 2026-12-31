@@ -33,7 +33,7 @@
   ;; not part of the jar: clojure -M:test:cbc:cbc-prove -d cbc/test
   :cbc
   {:extra-paths ["cbc/src" "cbc/test"]
-   :extra-deps {io.github.hive-agi/hive-domain {:mvn/version "0.5.2"}}}
+   :extra-deps {io.github.hive-agi/hive-domain {:mvn/version "0.5.3"}}}
   :cbc-prove
-  {:extra-deps {io.github.hive-agi/hive-ansatz {:mvn/version "0.1.7"}
+  {:extra-deps {io.github.hive-agi/hive-ansatz {:mvn/version "0.1.9"}
                 org.replikativ/ansatz {:mvn/version "0.2.748"}}}}}
