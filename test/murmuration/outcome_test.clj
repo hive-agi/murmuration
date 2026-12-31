@@ -462,9 +462,9 @@
         (is (nil? (baseline/load root)))))))
 
 (deftest a-test-namespace-that-another-one-loads-by-its-file
-  (doseq [[prefix broken ended-as] [["hl4" "(def x undefined-name)" :failed]
-                                    ["hl5" "(require 'no.such-lib)" :not-run]
-                                    ["hl6" "" :green]]]
+  (doseq [[prefix broken ended-as] [["hl7" "(def x undefined-name)" :failed]
+                                    ["hl8" "(require 'no.such-lib)" :not-run]
+                                    ["hl9" "" :green]]]
     (testing broken
       (let [root (namespaces! {(str prefix "/a_test.clj")
                                (test-ns-text (str prefix ".a-test") ""
