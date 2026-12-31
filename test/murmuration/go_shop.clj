@@ -88,7 +88,8 @@
   "Run `f` with the shell stood in: git and tar reach the real shell, `go
   version` answers `:version`, a go test call answers `:go-test` (a function
   of argv returning {:exit :out :err}), a go list call, which compiles the
-  module, `:go-build` (the same, one that passes unless given), and any other call is the analyzer,
+  module, `:go-build` (the same, one that passes unless given), the calls that
+  vet the module pass, and any other call is the analyzer,
   which answers `:new-text` (the fixture unless given) on the working tree and
   the recorded fixture on the old checkout (`-dir` under a `/old` directory)."
   [{:keys [new-text version go-test go-build]} f]
@@ -100,6 +101,10 @@
                              (cond
                                (contains? #{"git" "tar"} (first args)) (apply real args)
                                (= ["go" "version"] (take 2 args)) {:exit 0 :out version :err ""}
+                               (= ["go" "env"] (take 2 args)) {:exit 0 :out "{\"GOFLAGS\": \"\"}\n" :err ""}
+                               (= ["go" "vet"] (take 2 args)) {:exit 0 :out "" :err ""}
+                               (= ["go" "test" "-n"] (take 3 args))
+                               {:exit 0 :out "" :err "/go/tool/vet -printf $WORK/b001/vet.cfg\n"}
                                (= ["go" "test"] (take 2 args))
                                (go-test (vec (take-while #(not (keyword? %)) args)))
                                (= ["go" "list"] (take 2 args))
@@ -112,10 +117,10 @@
                                   :err ""})))]
       (f))))
 
-(defn asked-package
-  "The package of a go test call: what follows the -run pattern."
+(defn asked-packages
+  "The packages of a go test call: what follows the -run pattern, up to a flag."
   [argv]
-  (nth (drop-while #(not= "-run" %) argv) 2))
+  (vec (take-while #(not (str/starts-with? % "-")) (drop 2 (drop-while #(not= "-run" %) argv)))))
 
 (defn asked-names
   "The test names in the -run pattern of a go test call."
@@ -123,15 +128,31 @@
   (let [pattern (str (second (drop-while #(not= "-run" %) argv)))]
     (vec (sort (re-seq #"\w+" pattern)))))
 
+(def ^:private shop-tests
+  "The tests of shop-go in the recorded graph, package -> names."
+  (delay
+    (let [{:strs [tests subjects]} (fixture-map)]
+      (reduce (fn [acc {:strs [module name]}]
+                (update acc (cond-> module (str/ends-with? module ".test") (subs 0 (- (count module) 5)))
+                        (fnil conj #{}) name))
+              {} (filter #(contains? (set tests) (get % "id")) subjects)))))
+
+(defn asked
+  "What the go test call `argv` runs in shop-go, package -> sorted names: go
+  looks for each name in each of the packages."
+  [argv]
+  (into {} (for [pkg (asked-packages argv)]
+             [pkg (filterv (get @shop-tests pkg #{}) (asked-names argv))])))
+
 (defn go-test-json
-  "What go test -json prints for the call `argv`: every name asked for reports
-  run, then `action` (\"pass\" unless given), or skip for a name in `skip`."
+  "What go test -json prints for the call `argv` in shop-go: every test it runs
+  reports run, then `action` (\"pass\" unless given), or skip for a name in `skip`."
   [argv & {:keys [skip action] :or {action "pass"}}]
-  (let [pkg (asked-package argv)]
-    (str (str/join "\n" (for [n (asked-names argv)
-                              a ["run" (if (contains? (set skip) n) "skip" action)]]
-                          (json/generate-string {:Action a :Package pkg :Test n})))
-         "\n")))
+  (str (str/join "\n" (for [[pkg names] (asked argv)
+                            n names
+                            a ["run" (if (contains? (set skip) n) "skip" action)]]
+                        (json/generate-string {:Action a :Package pkg :Test n})))
+       "\n"))
 
 (def go-env
   "The environment of the real go calls: this one with a GOCACHE of its own,

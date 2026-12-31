@@ -34,7 +34,7 @@
         printed (with-out-str
                   (shop/with-stub-shell
                     (assoc stub :go-test (fn [argv]
-                                           (swap! asked assoc (shop/asked-package argv) (shop/asked-names argv))
+                                           (swap! asked merge (shop/asked argv))
                                            (go-test argv)))
                     #(reset! code (run/execute (run/options args) root))))]
     {:code @code :printed printed :asked @asked}))
@@ -52,12 +52,11 @@
     (testing "--plan runs nothing"
       (is (= 0 (:code (go-run root ["--plan"] {:new-text @faster-tax :go-test go-test}))))
       (is (= [] @calls)))
-    (testing "without it, go test runs once per package, with the go flags and the tags"
+    (testing "without it, go test runs the packages side by side, with the go flags and the tags"
       (is (= 0 (:code (go-run root ["--since" "HEAD"] {:new-text @faster-tax :go-test go-test}))))
-      (is (= (for [[pkg pattern] [["shop-go/cart" "^(TestTotal)$"]
-                                  ["shop-go/price" "^(TestWithTax)$"]
-                                  ["shop-go/report" "^(TestReceiptComputed|TestRender)$"]]]
-               ["go" "test" "-json" "-count=1" "-tags" "integration" "-run" pattern pkg "-short"])
+      (is (= [["go" "test" "-json" "-count=1" "-tags" "integration"
+               "-run" "^(TestReceiptComputed|TestRender|TestTotal|TestWithTax)$"
+               "shop-go/cart" "shop-go/price" "shop-go/report" "-short"]]
              @calls)))))
 
 (deftest a-green-run-is-recorded-and-the-next-one-starts-from-it

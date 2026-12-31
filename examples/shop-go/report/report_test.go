@@ -2,6 +2,7 @@ package report_test
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"shop-go/cart"
@@ -39,7 +40,7 @@ func TestReceiptLiteral(t *testing.T) {
 }
 
 func TestReceiptComputed(t *testing.T) {
-	name := os.Getenv("SHOP_RECEIPT")
+	name := strings.TrimSpace(os.Getenv("SHOP_RECEIPT"))
 	if name == "" {
 		name = "receipt.txt"
 	}

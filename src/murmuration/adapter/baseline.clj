@@ -48,8 +48,10 @@
         tmp (File/createTempFile "murmuration-index" ".tmp")]
     (try
       (if (.isFile index)
+        ;; with its time: git reads again what was changed as late as the index
         (Files/copy (.toPath index) (.toPath tmp)
-                    (into-array CopyOption [StandardCopyOption/REPLACE_EXISTING]))
+                    (into-array CopyOption [StandardCopyOption/REPLACE_EXISTING
+                                            StandardCopyOption/COPY_ATTRIBUTES]))
         (.delete tmp))
       (let [env {"GIT_INDEX_FILE" (.getAbsolutePath tmp)}
             add (shell/sh "git" "-C" (str root) "add" "-A" :env env)]

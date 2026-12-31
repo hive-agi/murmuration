@@ -36,7 +36,7 @@ func (a *analyzer) fuzzCorpusEdges(paths []string) {
 				}
 				dir := a.rel(abs) + "/"
 				if !a.addDirSubject(dir) {
-					a.addEdge(unresolvedEdge(id))
+					a.uncertain(id, fd.Pos(), "its fuzz corpus cannot be read")
 					continue
 				}
 				a.addEdge(Edge{From: id, To: "file:" + dir, Kind: "reads-resource", On: "body",

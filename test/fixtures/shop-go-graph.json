@@ -264,7 +264,7 @@
       "name": "report_test",
       "file": "report/report_test.go",
       "interface": "package report_test",
-      "body": "package report_test\nimport (\n\t\"os\"\n\t\"testing\"\n\t\"shop-go/cart\"\n\t\"shop-go/price\"\n\t\"shop-go/report\""
+      "body": "package report_test\nimport (\n\t\"os\"\n\t\"strings\"\n\t\"testing\"\n\t\"shop-go/cart\"\n\t\"shop-go/price\"\n\t\"shop-go/report\""
     },
     {
       "id": "go:shop-go/report_test.TestMain",
@@ -344,7 +344,7 @@
       "name": "TestReceiptComputed",
       "file": "report/report_test.go",
       "interface": "func(t *testing.T)",
-      "body": "{\n\tname := os.Getenv(\"SHOP_RECEIPT\")\n\tif name == \"\" {\n\t\tname = \"receipt.txt\"\n\t}\n\tb, err := os.ReadFile(\"testdata/\" + name)\n\tif err != nil || len(b) == 0 {\n\t\tt.Fatalf(\"read: %v\", err)\n\t}\n}"
+      "body": "{\n\tname := strings.TrimSpace(os.Getenv(\"SHOP_RECEIPT\"))\n\tif name == \"\" {\n\t\tname = \"receipt.txt\"\n\t}\n\tb, err := os.ReadFile(\"testdata/\" + name)\n\tif err != nil || len(b) == 0 {\n\t\tt.Fatalf(\"read: %v\", err)\n\t}\n}"
     },
     {
       "id": "test:go:shop-go/report_test.TestReceiptLiteral",
@@ -1207,6 +1207,11 @@
       "shop-go/report",
       "shop-go/report.test",
       "shop-go/report_test"
+    ]
+  },
+  "uncertain": {
+    "test:go:shop-go/report_test.TestReceiptComputed": [
+      "os.ReadFile of a computed path, report/report_test.go:43"
     ]
   }
 }

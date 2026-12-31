@@ -136,7 +136,7 @@
       (doseq [flag ["-mod=mod" "-modfile=other.mod" "-compiler=gccgo"]]
         (is (str/includes? (str (refusal [flag])) "GOFLAGS") flag))
       (is (str/includes? (str (refusal ["-overlay" "o.json"])) "reads the files themselves"))
-      (is (str/includes? (str (refusal ["-coverprofile=c.out"])) "each package would overwrite the file")))
+      (is (str/includes? (str (refusal ["-coverprofile=c.out"])) "each call would overwrite the file")))
     (testing "what follows -args goes to the test binary"
       (is (nil? (refusal ["-args" "-tags=x"]))))
     (testing "-race, -msan and -asan set a build tag, which the analyzer gets"
@@ -170,19 +170,18 @@
                   names)
           [{:Action "pass" :Package pkg}]))
 
-(deftest run-tests-groups-selected-tests-by-package
-  (testing "one go test -json call per package, flags unchanged, tags and anchored -run"
+(deftest run-tests-asks-go-for-the-selected-tests
+  (testing "one go test -json call, flags unchanged, tags and anchored -run"
     (let [calls (atom [])
-          outputs {"shop-go/price" (apply json-lines
-                                         (ran-events "shop-go/price"
-                                                     ["TestWithTax" "TestLineTotal" "FuzzWithTax"
-                                                      "ExampleLineTotal"]))
-                   "shop-go/report" (apply json-lines (ran-events "shop-go/report" ["TestRender"]))}]
+          out (apply json-lines (concat (ran-events "shop-go/price"
+                                                    ["TestWithTax" "TestLineTotal" "FuzzWithTax"
+                                                     "ExampleLineTotal"])
+                                        (ran-events "shop-go/report" ["TestRender"])))]
       (with-redefs [shell/sh (fn [& args]
                                (let [argv (vec (take-while #(not (keyword? %)) args))
                                      kv (apply hash-map (drop (count argv) args))]
                                  (swap! calls conj {:argv argv :dir (:dir kv)})
-                                 {:exit 0 :out (get outputs (shop/asked-package argv) "") :err ""}))]
+                                 {:exit 0 :out out :err ""}))]
         (let [result ((:run-tests go/adapter)
                       {:root "/repo"
                        :settings {:go-flags ["-count=2" "-short"]
@@ -195,12 +194,8 @@
                        :plan {}})]
           (is (true? (:ok? result)))
           (is (= [{:argv ["go" "test" "-json" "-count=1" "-tags" "integration,firebird"
-                          "-run" "^(ExampleLineTotal|FuzzWithTax|TestLineTotal|TestWithTax)$"
-                          "shop-go/price" "-count=2" "-short"]
-                   :dir "/repo"}
-                  {:argv ["go" "test" "-json" "-count=1" "-tags" "integration,firebird"
-                          "-run" "^(TestRender)$"
-                          "shop-go/report" "-count=2" "-short"]
+                          "-run" "^(ExampleLineTotal|FuzzWithTax|TestLineTotal|TestRender|TestWithTax)$"
+                          "shop-go/price" "shop-go/report" "-count=2" "-short"]
                    :dir "/repo"}]
                  @calls))))))
   (testing "an empty selection calls go not at all"
@@ -248,7 +243,7 @@
   (let [printed (atom "")]
     (with-redefs [shell/sh (fn [& args]
                              (let [argv (vec (take-while #(not (keyword? %)) args))]
-                               (get outputs (shop/asked-package argv) {:exit 0 :out "" :err ""})))]
+                               (get outputs (first (shop/asked-packages argv)) {:exit 0 :out "" :err ""})))]
       (let [r (atom nil)]
         (reset! printed
                 (with-out-str
@@ -491,7 +486,15 @@
       (with-redefs [shell/sh (fn [& _] (throw (java.io.IOException. "Cannot run program \"murmuration-go\": error=2")))]
         (let [e (try ((:analyze go/adapter) {:root "/repo" :settings settings})
                      nil (catch Exception e e))]
-          (is (some? e))
+          (is (= ["murmuration: not run, a program is missing: the Go analyzer murmuration-go"
+                  (str "  to do: build it, in a checkout of the murmuration you use: cd adapters/go && "
+                       "go build -o ~/.local/bin/murmuration-go ., and put it on the PATH or name it in :analyzer")
+                  "  Cannot run program \"murmuration-go\": error=2"]
+                 (str/split-lines (ex-message e)))))))
+    (testing "the program is there and cannot be started"
+      (with-redefs [shell/sh (fn [& _] (throw (java.io.IOException. "Cannot run program \"murmuration-go\": error=13,\nPermission denied")))]
+        (let [e (try ((:analyze go/adapter) {:root "/repo" :settings settings})
+                     nil (catch Exception e e))]
           (is (re-find #"could not be run" (ex-message e)))
           (is (not (str/includes? (ex-message e) "\n"))))))
     (testing "a non-zero exit"

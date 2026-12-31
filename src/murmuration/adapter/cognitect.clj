@@ -24,7 +24,11 @@
             [clojure.tools.cli :as cli]
             [clojure.tools.namespace.find :as find]
             [cognitect.test-runner :as tr]
-            [murmuration.adapter.selection :as selection]))
+            [murmuration.adapter.load-error :as load-error]
+            [murmuration.adapter.project-names :as project-names]
+            [murmuration.adapter.selection :as selection]
+            [murmuration.outcome :as outcome]
+            [murmuration.run :as run]))
 
 (defn- narrowed?
   "Did an option of the runner narrow what runs? Only a run narrowed by no
@@ -59,41 +63,66 @@
                      found)
              (filter #(re-matches #".*-test$" (name %)) found)))))))
 
+(defn- own-namespace?
+  "A predicate: is a namespace of this name the project's own? Asked only when a
+  namespace did not load."
+  [options root]
+  (let [{:keys [paths test-paths]} (try (run/settings root) (catch Exception _unreadable nil))]
+    (project-names/own-namespace? root (concat paths test-paths (or (:dir options) ["test"])) [])))
+
+(defn- say-load-error
+  "Say why a test namespace did not load, or that the run threw `t`; the outcome."
+  [t own? sentence]
+  (if-let [cause (load-error/cause t own?)]
+    (do (run! println (outcome/lines [cause])) :not-run)
+    (do (println sentence (load-error/text t)) :failed)))
+
+(defn- run-loaded
+  "The outcome of `run`, which loads the test namespaces `names` and runs them.
+  One of them whose load did not come to its end, though nothing was thrown here,
+  is said and is no green run."
+  [run names own?]
+  (try
+    (let [[result load-error] (load-error/watch-loads run)
+          failed (+ (or (:fail result) 0) (or (:error result) 0))
+          ended (doall (for [n names, :let [t (load-error n)] :when t]
+                         (say-load-error t own? (str "murmuration: " n " does not load:"))))]
+      (cond (or (pos? failed) (some #{:failed} ended)) :failed
+            (seq ended) :not-run
+            :else :green))
+    (catch Throwable t
+      (say-load-error t own? "murmuration: the test run raised:"))))
+
 (defn execute
   "Run the runner for arguments `args` in directory `root` with environment
   `env`; the work `-main` does, returning the exit code. `runner` is what runs
   the tests (cognitect.test-runner/test), an argument so a test can stand in
-  for it."
+  for it. The runner loads every namespace before the first test, so a missing
+  dependency means that none ran: 2, not 1."
   ([args env root] (execute args env root tr/test))
   ([args env root runner]
    (let [{:keys [options errors]} (cli/parse-opts args tr/cli-options)]
      (if (or errors (:test-help options))
        1
-       (let [decision (selection/plan-for
+       (let [candidates (candidate-namespaces options root)
+             decision (selection/plan-for
                        {:root root
-                        :candidates (candidate-namespaces options root)
+                        :candidates candidates
                         :named? (named? options)
                         :narrowed? (narrowed? options)
                         :env env})
-             opts (dissoc options :test-help)]
+             opts (dissoc options :test-help)
+             names (if (= :select (:mode decision)) (:run decision) candidates)
+             run (cond
+                   (not= :select (:mode decision)) #(runner opts)
+                   (empty? names) (constantly {:pass 1 :fail 0 :error 0})
+                   :else #(runner (assoc opts :namespace (set names) :namespace-regex nil)))]
          (doseq [line (:lines decision)] (println line))
          (flush)
-         (let [result (try
-                        (if (= :select (:mode decision))
-                          (let [names (:run decision)]
-                            (if (empty? names)
-                              {:pass 1 :fail 0 :error 0}
-                              (runner (assoc opts
-                                             :namespace (set names)
-                                             :namespace-regex nil))))
-                          (runner opts))
-                        (catch Throwable t
-                          (println "murmuration: the test run raised:" (selection/one-line t))
-                          {:fail 1}))
-               failed (+ (or (:fail result) 0) (or (:error result) 0))
-               ok? (zero? failed)]
-           (when ok? (selection/record! root decision))
-           (if ok? 0 1)))))))
+         (let [own? (delay (own-namespace? options root))
+               ended (run-loaded run names #(@own? %))]
+           (when (= :green ended) (selection/record! root decision))
+           (outcome/exit-codes ended)))))))
 
 (defn -main
   "Entry point, with the options of cognitect.test-runner."

@@ -31,7 +31,10 @@
             [kaocha.plugin :refer [defplugin]]
             [kaocha.result :as result]
             [kaocha.testable :as testable]
-            [murmuration.adapter.selection :as selection]))
+            [murmuration.adapter.load-error :as load-error]
+            [murmuration.adapter.project-names :as project-names]
+            [murmuration.adapter.selection :as selection]
+            [murmuration.outcome :as outcome]))
 
 (defn- root-of [config]
   (or (:murmuration/root config) (System/getProperty "user.dir")))
@@ -148,6 +151,44 @@
              (mapv #(mark-skipped % skip-set) children))
       testable)))
 
+(defonce ^:private watch
+  ;; {:original :watched :errors} while clojure.core/load is watched, else nil
+  (atom nil))
+
+(defn- unwatch-loads!
+  "Give clojure.core/load back and answer the errors kept since `watch-loads!`,
+  {} when it was not watched."
+  []
+  (let [[{:keys [original watched errors]} _] (reset-vals! watch nil)]
+    (when watched
+      (alter-var-root #'load #(if (identical? watched %) original %)))
+    (if errors @errors {})))
+
+(defn- watch-loads!
+  "Keep the errors of the files loaded from now on. kaocha loads the namespaces
+  between two hooks; when it throws there, the next call gives load back first."
+  []
+  (unwatch-loads!)
+  (let [original load
+        errors (atom {})
+        watched (load-error/watched original errors)]
+    (reset! watch {:original original :watched watched :errors errors})
+    (alter-var-root #'load (constantly watched))))
+
+(defn- mark-load-errors
+  "Set :kaocha.testable/load-error on the namespaces, at any depth, whose load
+  did not come to its end by `errors` and that kaocha takes for loaded: another
+  one had named them with :as-alias and caught the error. Skipped ones stay."
+  [testable errors]
+  (let [error (when (and (= :kaocha.type/ns (:kaocha.testable/type testable))
+                         (not (:kaocha.testable/skip testable))
+                         (not (:kaocha.testable/load-error testable)))
+                (load-error/error-of errors (:kaocha.ns/name testable)))
+        testable (cond-> testable error (assoc :kaocha.testable/load-error error))]
+    (if-let [children (seq (:kaocha.test-plan/tests testable))]
+      (assoc testable :kaocha.test-plan/tests (mapv #(mark-load-errors % errors) children))
+      testable)))
+
 (defn- all-testables
   "Every testable of the result tree, at any depth: the run results and the
   test plan below a skipped testable, the skipped ones included."
@@ -180,6 +221,20 @@
        (let [totals (result/totals (:kaocha.result/tests result-map))]
          (zero? (+ (or (:kaocha.result/error totals) 0)
                    (or (:kaocha.result/fail totals) 0))))))
+
+(defn- not-run-lines
+  "What to say when test namespaces did not load because a dependency is missing.
+  kaocha counts each as an error, and its exit code stays its own."
+  [result-map]
+  (let [own? (project-names/own-namespace?
+              (root-of result-map)
+              (mapcat #(concat (:kaocha/source-paths %) (:kaocha/test-paths %)) (:kaocha.result/tests result-map))
+              [])
+        causes (keep #(some-> (:kaocha.testable/load-error %) (load-error/cause own?))
+                     (all-testables result-map))
+        n (count causes)]
+    (outcome/lines (map #(assoc % :what (str n " test " (if (= 1 n) "namespace" "namespaces") " not run"))
+                        causes))))
 
 (defn- focused-line [keys]
   (str "murmuration: nothing recorded, a :kaocha.filter/focus-meta key ("
@@ -233,13 +288,19 @@
 (defplugin murmuration.adapter.kaocha/plugin
   "Runs only the test namespaces a change can reach."
   (pre-load [config]
-    (safe #(assoc config :murmuration/decision (decision config))
+    (safe #(let [config (assoc config :murmuration/decision (decision config))]
+             (watch-loads!)
+             config)
           config))
 
   (post-load [test-plan]
     (safe
      (fn []
-       (let [decision (:murmuration/decision test-plan)]
+       (let [errors (unwatch-loads!)
+             decision (:murmuration/decision test-plan)
+             test-plan (cond-> test-plan
+                         (seq errors) (update :kaocha.test-plan/tests
+                                              (fn [tests] (mapv #(mark-load-errors % errors) tests))))]
          (doseq [line (:lines decision)] (println line))
          (flush)
          (let [skip-set (set (:skip decision))]
@@ -257,6 +318,7 @@
              hit (when (seq focus-keys)
                    (filter #(meta-marked? result-map [%]) focus-keys))
              dropped (unexplained result-map (:murmuration/decision result-map))]
+         (run! println (not-run-lines result-map))
          (cond
            (seq hit)
            (println (focused-line (vec hit)))

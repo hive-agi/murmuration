@@ -135,13 +135,12 @@ func TestRuleBoundsNoKeyWithoutTestMain(t *testing.T) {
 	// a package with a test function, and no test main loaded
 	dir := copyFixture(t)
 	a := &analyzer{
-		root:       dir,
-		pkgs:       map[string]*packages.Package{"shop-go/cart": {PkgPath: "shop-go/cart", Name: "cart", Dir: filepath.Join(dir, "cart")}},
-		tests:      []string{"test:go:shop-go/cart.TestTotal"},
-		fileMod:    map[string]string{},
-		covered:    map[string][]span{},
-		owners:     map[string][]span{},
-		unresolved: map[string]bool{},
+		root:    dir,
+		pkgs:    map[string]*packages.Package{"shop-go/cart": {PkgPath: "shop-go/cart", Name: "cart", Dir: filepath.Join(dir, "cart")}},
+		tests:   []string{"test:go:shop-go/cart.TestTotal"},
+		fileMod: map[string]string{},
+		covered: map[string][]span{},
+		owners:  map[string][]span{},
 	}
 	a.addBounds(nil)
 	if list, ok := a.bounds["shop-go/cart.test"]; ok {
@@ -176,13 +175,12 @@ func TestRuleBoundsNoKeyWithoutTestMain(t *testing.T) {
 		{"imported package error", false, true},
 	} {
 		a := &analyzer{
-			root:       dir,
-			pkgs:       map[string]*packages.Package{"shop-go/cart": {PkgPath: "shop-go/cart", Name: "cart", Dir: filepath.Join(dir, "cart")}},
-			tests:      []string{"test:go:shop-go/cart.TestTotal"},
-			fileMod:    map[string]string{},
-			covered:    map[string][]span{},
-			owners:     map[string][]span{},
-			unresolved: map[string]bool{},
+			root:    dir,
+			pkgs:    map[string]*packages.Package{"shop-go/cart": {PkgPath: "shop-go/cart", Name: "cart", Dir: filepath.Join(dir, "cart")}},
+			tests:   []string{"test:go:shop-go/cart.TestTotal"},
+			fileMod: map[string]string{},
+			covered: map[string][]span{},
+			owners:  map[string][]span{},
 		}
 		a.addBounds(mkLoaded(c.mainErr, c.depErr))
 		if list, ok := a.bounds["shop-go/cart.test"]; ok {
@@ -192,13 +190,12 @@ func TestRuleBoundsNoKeyWithoutTestMain(t *testing.T) {
 
 	// the healthy case still has its key
 	a = &analyzer{
-		root:       dir,
-		pkgs:       map[string]*packages.Package{"shop-go/cart": {PkgPath: "shop-go/cart", Name: "cart", Dir: filepath.Join(dir, "cart")}},
-		tests:      []string{"test:go:shop-go/cart.TestTotal"},
-		fileMod:    map[string]string{},
-		covered:    map[string][]span{},
-		owners:     map[string][]span{},
-		unresolved: map[string]bool{},
+		root:    dir,
+		pkgs:    map[string]*packages.Package{"shop-go/cart": {PkgPath: "shop-go/cart", Name: "cart", Dir: filepath.Join(dir, "cart")}},
+		tests:   []string{"test:go:shop-go/cart.TestTotal"},
+		fileMod: map[string]string{},
+		covered: map[string][]span{},
+		owners:  map[string][]span{},
 	}
 	a.addBounds(mkLoaded(false, false))
 	if list, ok := a.bounds["shop-go/cart.test"]; !ok || !contains(list, "shop-go/price") {

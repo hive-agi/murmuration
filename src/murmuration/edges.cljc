@@ -87,6 +87,7 @@
    [:tests {:optional true} [:vector :string]]
    [:affects-all? {:optional true} :boolean]
    [:unresolved {:optional true} [:vector :string]]
+   [:uncertain {:optional true} [:map-of :string [:vector :string]]]
    [:bounds {:optional true} [:map-of :string [:vector :string]]]
    [:source-tool {:optional true} [:maybe :map]]])
 
@@ -118,8 +119,9 @@
 
 (defn graph
   "Assemble a graph map with :format-version. Accepts :lang :subjects :edges
-  :tests :affects-all? :unresolved :bounds :source-tool."
-  [{:keys [lang subjects edges tests affects-all? unresolved bounds source-tool]}]
+  :tests :affects-all? :unresolved :uncertain :bounds :source-tool. :uncertain
+  says why subjects have an edge to \"*\": subject id -> texts for a person."
+  [{:keys [lang subjects edges tests affects-all? unresolved uncertain bounds source-tool]}]
   (cond-> {:format-version format-version
            :lang lang
            :subjects (vec subjects)
@@ -127,6 +129,7 @@
            :tests (vec tests)}
     (some? affects-all?) (assoc :affects-all? (boolean affects-all?))
     (some? unresolved) (assoc :unresolved (vec unresolved))
+    (some? uncertain) (assoc :uncertain (into {} (map (fn [[id whys]] [id (vec whys)])) uncertain))
     (some? bounds) (assoc :bounds (into {} (map (fn [[m ms]] [m (vec ms)])) bounds))
     (some? source-tool) (assoc :source-tool source-tool)))
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"go/token"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -31,16 +32,16 @@ func (a *analyzer) uncertainEdges(paths []string) {
 					continue
 				}
 				if ip == "C" || ip == "plugin" {
-					a.uncertainPackage(path)
+					a.uncertainPackage(path, "the package imports "+imp.Path.Value)
 				}
 			}
 			if strings.Contains(a.text(rel), "//go:linkname") {
-				a.uncertainPackage(path)
+				a.uncertainPackage(path, "the package has a go:linkname in "+rel)
 			}
 		}
 		for _, other := range p.OtherFiles {
 			if strings.HasSuffix(other, ".s") || strings.HasSuffix(other, ".syso") {
-				a.uncertainPackage(path)
+				a.uncertainPackage(path, "the package has the assembly or object file "+a.rel(other))
 			}
 		}
 	}
@@ -48,8 +49,9 @@ func (a *analyzer) uncertainEdges(paths []string) {
 
 // uncertainPackage marks a package: every subject of it, and the package
 // itself, becomes an uncertain lookup and its every test moves.
-func (a *analyzer) uncertainPackage(path string) {
+func (a *analyzer) uncertainPackage(path, why string) {
 	a.illTyped[path] = true
+	a.uncertain("go:"+path, token.NoPos, why)
 }
 
 // scriptFiles are the root files whose change moves everything: the module

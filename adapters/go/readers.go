@@ -9,7 +9,12 @@ import (
 // the source does not bound.
 var uncertainReaders = map[string]bool{
 	"os.OpenRoot":                true,
+	"os.OpenInRoot":              true,
 	"os.CopyFS":                  true,
+	"os.Symlink":                 true, // a temporary directory then leads elsewhere
+	"os.Link":                    true,
+	"syscall.Symlink":            true,
+	"syscall.Link":               true,
 	"os.Readlink":                true,
 	"path/filepath.EvalSymlinks": true,
 	"io/fs.WalkDir":              true,
@@ -59,7 +64,6 @@ var uncertainReaderPackages = map[string]bool{
 	"os/exec":  true,
 	"go/build": true,
 
-	"go/parser":                                   true,
 	"golang.org/x/tools/go/packages":              true,
 	"golang.org/x/tools/go/analysis/analysistest": true,
 	"golang.org/x/sys/unix":                       true,
@@ -99,7 +103,7 @@ func (a *analyzer) uncertainReaderEdges(paths []string) {
 			pos := a.fset.Position(ident.Pos())
 			rel := a.rel(pos.Filename)
 			for _, owner := range a.ownersAt(rel, pos.Offset) {
-				a.addEdge(unresolvedEdge(owner))
+				a.uncertain(owner, ident.Pos(), ip+"."+obj.Name())
 			}
 		}
 	}
