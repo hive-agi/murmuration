@@ -20,24 +20,25 @@ func TestRuleFailedDirStaysFailedT1(t *testing.T) {
 	write(t, dir, "report/locked/secret.txt", "secret\n")
 	write(t, dir, "report/dira_test.go", `package report_test
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func TestDirA(t *testing.T) {
 	name := "locked"
-	if name == "" {
-		t.Fatal("name")
-	}
+	_ = os.Setenv("NAME", name)
 }
 `)
 	write(t, dir, "report/dirb_test.go", `package report_test
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func TestDirB(t *testing.T) {
-	name := "locked"
-	if name == "" {
-		t.Fatal("name")
-	}
+	_, _ = os.ReadDir("locked")
 }
 `)
 	secret := filepath.Join(dir, "report", "locked", "secret.txt")

@@ -19,7 +19,8 @@ func TestRulePathLiteralHidingT3(t *testing.T) {
 		{"stringsTrim", `load(t, strings.TrimSpace("testdata/page.tmpl"))`, true},
 		{"namedStringCall", `load(t, string(FixtureOf("testdata/page.tmpl")))`, true},
 		{"namedStringVar", `var page Fixture = "testdata/page.tmpl"; load(t, string(page))`, true},
-		{"namedStringStored", `var page Fixture = "testdata/page.tmpl"; if page == "" { t.Fatal("page") }`, true},
+		{"namedStringStored", `var page Fixture = "testdata/page.tmpl"; pages := map[string]any{}; pages["x"] = page`, true},
+		{"onlyCompared", `var page Fixture = "testdata/page.tmpl"; if page == "" { t.Fatal("page") }`, false},
 		{"plain", `load(t, "testdata/page.tmpl")`, true},
 		{"comparisonHidden", `x := "y"; if x == "testdata/page.tmpl" { t.Fatal("eq") }`, false},
 		{"caseHidden", `x := "y"; switch x { case "testdata/page.tmpl": t.Fatal("case") }`, false},
@@ -35,6 +36,7 @@ func TestRulePathLiteralHidingT3(t *testing.T) {
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 )
@@ -43,11 +45,10 @@ type Fixture string
 
 func FixtureOf(s string) Fixture { return Fixture(s) }
 
+// load gives the text to code that the module does not hold.
 func load(t *testing.T, s string) {
 	t.Helper()
-	if s == "" {
-		t.Fatal("empty")
-	}
+	_ = os.Setenv("FIXTURE", s)
 }
 
 var _ = fmt.Sprint

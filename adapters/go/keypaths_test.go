@@ -49,13 +49,14 @@ func TestRulePathPrefixStillCounts(t *testing.T) {
 	setup := func(dir string) {
 		write(t, dir, "report/prefix_test.go", `package report_test
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func TestPathPrefix(t *testing.T) {
 	name := "receipt.txt"
-	if "testdata/"+name == "" {
-		t.Fatal("prefix")
-	}
+	_ = os.Setenv("RECEIPT", "testdata/"+name)
 }
 `)
 	}

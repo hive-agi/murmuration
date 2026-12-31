@@ -11,7 +11,7 @@ import (
 // prefix or suffix of TrimPrefix, TrimSuffix, CutPrefix, CutSuffix; the old
 // text of Replace and ReplaceAll. The new text of Replace and ReplaceAll, the
 // elements of Join, the first argument of all of them and every argument of
-// fmt keep the T3 rule.
+// fmt keep the T3 rule: they are paths where the result goes on to other code.
 func TestRulePathLiteralArgumentPositionQ9(t *testing.T) {
 	cases := []struct {
 		name string
@@ -35,17 +35,23 @@ func TestRulePathLiteralArgumentPositionQ9(t *testing.T) {
 		{"cutSuffixSuffix", `if _, ok := strings.CutSuffix("a.b", "."); ok { t.Fatal("cutsuffix") }`, false},
 		{"replaceOldText", `if strings.Replace("x/a", "testdata/page.tmpl", "y", 1) == "" { t.Fatal("replace") }`, false},
 		{"replaceAllOldText", `if strings.ReplaceAll("x/a", "testdata/page.tmpl", "y") == "" { t.Fatal("replaceall") }`, false},
-		{"replaceNewTextStaysPath", `if strings.ReplaceAll("x/a", "a", "testdata/page.tmpl") == "" { t.Fatal("new") }`, true},
-		{"joinElementStaysPath", `if strings.Join([]string{"testdata/page.tmpl", "b"}, ".") == "" { t.Fatal("elem") }`, true},
-		{"splitFirstArgStaysPath", `if len(strings.Split("testdata/page.tmpl", ".")) != 2 { t.Fatal("first") }`, true},
-		{"trimSpaceStillPath", `if strings.TrimSpace("testdata/page.tmpl") == "" { t.Fatal("space") }`, true},
-		{"fmtSprintStillPath", `if fmt.Sprint(".") == "" { t.Fatal("sprint") }`, true},
+		{"replaceNewTextStaysPath", `hand(strings.ReplaceAll("x/a", "a", "testdata/page.tmpl"))`, true},
+		{"joinElementStaysPath", `hand(strings.Join([]string{"testdata/page.tmpl", "b"}, "."))`, true},
+		{"splitFirstArgStaysPath", `hand(strings.Split("testdata/page.tmpl", ".")[0])`, true},
+		{"splitThenEach", `for _, s := range strings.Split("testdata/page.tmpl", ".") { hand(s) }`, true},
+		{"trimSpaceStillPath", `hand(strings.TrimSpace("testdata/page.tmpl"))`, true},
+		{"fmtSprintStillPath", `hand(fmt.Sprint("."))`, true},
+		{"fmtSprintfStillPath", `hand(fmt.Sprintf("%s", "testdata/page.tmpl"))`, true},
+		{"cutStillPath", `s, _, _ := strings.Cut("testdata/page.tmpl", "."); hand(s)`, true},
+		{"builderStillPath", `var b strings.Builder; b.WriteString("testdata/page.tmpl"); hand(b.String())`, true},
+		{"trimSpaceCompared", `if strings.TrimSpace("testdata/page.tmpl") == "" { t.Fatal("space") }`, false},
+		{"splitCounted", `if len(strings.Split("testdata/page.tmpl", ".")) != 2 { t.Fatal("first") }`, false},
 		{"bytesSplitSeparator", `if len(bytes.Split([]byte("a.b"), []byte("."))) != 2 { t.Fatal("bsplit") }`, false},
 		{"bytesJoinSeparator", `if string(bytes.Join(bytes.Split([]byte("a.b"), []byte(".")), []byte("."))) == "" { t.Fatal("bjoin") }`, false},
 		{"bytesTrimCutset", `if string(bytes.Trim([]byte("a.b"), ".")) == "" { t.Fatal("btrim") }`, false},
 		{"bytesTrimPrefix", `if string(bytes.TrimPrefix([]byte("a.b"), []byte("."))) == "" { t.Fatal("bprefix") }`, false},
 		{"bytesReplaceOldText", `if string(bytes.ReplaceAll([]byte("x/a"), []byte("testdata/page.tmpl"), []byte("y"))) == "" { t.Fatal("breplace") }`, false},
-		{"bytesReplaceNewTextStaysPath", `if string(bytes.ReplaceAll([]byte("x/a"), []byte("a"), []byte("testdata/page.tmpl"))) == "" { t.Fatal("bnew") }`, true},
+		{"bytesReplaceNewTextStaysPath", `hand(string(bytes.ReplaceAll([]byte("x/a"), []byte("a"), []byte("testdata/page.tmpl"))))`, true},
 	}
 	for _, c := range cases {
 		c := c
@@ -58,9 +64,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 )
+
+// hand gives the text to code that the module does not hold.
+func hand(s string) { _ = os.Setenv("FIXTURE", s) }
 
 var _ = json.Marshal
 var _ = fmt.Sprint

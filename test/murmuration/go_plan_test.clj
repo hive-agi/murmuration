@@ -419,7 +419,7 @@
                                 "{ return cents + (cents*TaxBasisPoints)/8 }")]
     (spit (io/file root "price/price.go") (str/replace (files "price/price.go") "10000" "8"))
     (let [data (run/plan-data (plan-of root new-graph))]
-      (is (= #{:language :tags :since :all? :key :packages :skipped :changed :say}
+      (is (= #{:language :tags :since :all? :because :always :key :packages :skipped :changed :say}
              (set (keys data))))
       (is (every? #(= #{:package :tests :why} (set (keys %))) (:packages data)))
       (let [why (get-in data [:packages 0 :why])]
