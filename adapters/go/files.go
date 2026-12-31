@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"golang.org/x/tools/go/packages"
 )
 
 // errSymlink stops a directory walk at a symbolic link: a path through a link
@@ -26,6 +28,12 @@ var fileReaders = map[string]reader{
 	"os.Create":             {},
 	"os.Stat":               {},
 	"os.Lstat":              {},
+	"os.Rename":             {also: 1},
+	"os.Truncate":           {},
+	"os.Chmod":              {},
+	"os.Chtimes":            {},
+	"os.Chown":              {},
+	"os.Lchown":             {},
 	"os.Remove":             {},
 	"os.RemoveAll":          {},
 	"os.Chdir":              {},
@@ -43,6 +51,21 @@ var fileReaders = map[string]reader{
 type reader struct {
 	kind readerKind
 	arg  int // the argument that is the path
+	also int // another one, when not 0
+}
+
+func (r reader) reads(index int) bool {
+	return index == r.arg || r.also != 0 && index == r.also
+}
+
+// hasSource answers whether a call gives the text of the file with its name, so
+// that nothing is read.
+func hasSource(p *packages.Package, call *ast.CallExpr, r reader) bool {
+	if r.kind != sourceReader || len(call.Args) <= r.arg+1 {
+		return false
+	}
+	t := p.TypesInfo.TypeOf(call.Args[r.arg+1])
+	return t != nil && isText(t)
 }
 
 type readerKind int
@@ -89,7 +112,7 @@ func (a *analyzer) fileReadEdges(paths []string, v *values) {
 			}
 			name := fn.Pkg().Path() + "." + fn.Name()
 			r, known := fileReaders[name]
-			if !known {
+			if !known || isMethodOfFile(fn) {
 				continue
 			}
 			pos := a.fset.Position(ident.Pos())
@@ -103,16 +126,31 @@ func (a *analyzer) fileReadEdges(paths []string, v *values) {
 				a.uncertainAt(ident.Pos(), name+" used as a value")
 				continue
 			}
-			if r.kind == sourceReader && len(call.Args) > r.arg+1 {
-				if t := p.TypesInfo.TypeOf(call.Args[r.arg+1]); t != nil && isText(t) {
-					continue
-				}
+			if hasSource(p, call, r) {
+				continue
 			}
 			at := v.places[a.fset.File(ident.Pos())]
 			v.steps = mostSteps
-			a.followRead(v, chdir, reading{name, r.kind, at, call.Args[r.arg]}, bindings{}, at, ident.Pos())
+			for i, arg := range call.Args {
+				if r.reads(i) {
+					a.followRead(v, chdir, reading{name, r.kind, at, arg}, bindings{}, at, ident.Pos())
+				}
+			}
 		}
 	}
+}
+
+// isMethodOfFile: f.Truncate and f.Chmod take no path, the file is open already.
+func isMethodOfFile(fn *types.Func) bool {
+	sig, ok := fn.Type().(*types.Signature)
+	if !ok || sig.Recv() == nil || namedTypeName(sig.Recv().Type()) != "File" {
+		return false
+	}
+	switch fn.Name() {
+	case "Truncate", "Chmod", "Chown":
+		return true
+	}
+	return false
 }
 
 // isText: a string or a []byte.

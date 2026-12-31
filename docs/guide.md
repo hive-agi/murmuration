@@ -299,12 +299,37 @@ func TestOne(t *testing.T) { load(t, "one.json") } // depends on one.json only
 - **Temporary directories.** What lies in `t.TempDir()` or
   `os.MkdirTemp("", ...)` is no file of the module. Its name has to be sure not
   to lead out again: one the source writes, `t.Name()` in the test function
-  itself, the `Name()` of a directory entry, or one made with `strconv.Itoa` or
-  from integers with `fmt.Sprintf`. Any other computed name, and a use of
-  `os.Symlink`, makes the test run on every change.
+  itself, the `Name()` of an entry in a list from `os.ReadDir`, or one made with
+  `strconv.Itoa` or from integers with `fmt.Sprintf`. Any other computed name, and
+  a use of `os.Symlink`, makes the test run on every change.
 - **Environment variables.** The value is never used, also when it is set: the
   tests may run with another one. A path that can come from `os.Getenv` makes the
   test run on every change.
+
+#### A text that names a file
+
+A text in the source that names a file or a directory of the module can reach
+code that the analyzer does not read, and that code may open the file. So its test
+runs on every change, unless all that happens to the text is one of these:
+
+- it is the path of a function that is followed as above, such as `os.ReadFile`;
+- it is compared with a constant, or its length is taken;
+- it is looked up in a map;
+- it is a message of the test, as in `t.Log` or `t.Fatalf`, and its type has no
+  `String`, `Error`, `Format` or `GoString` method;
+- it goes through variables, functions of the module that are called by name, or
+  `strings`, `fmt.Sprintf` and `filepath`, and ends in one of the above.
+
+Everything else is a use, also where it looks innocent: a named result, an error,
+a panic, the name of a subtest, a logger, the output of the process, a closure, the
+characters of the text one by one. So is a comparison with a text that is not
+constant and goes on, also inside a function: in `strings.LastIndex(name, ".")`
+the text `"."` names the directory of the package. When many tests go through such
+a line, `strings.Cut` or a character, as in `strings.LastIndexByte(name, '.')`, says
+the same without a text that names a file.
+
+What is not seen: a text that is put together from pieces, none of which names a
+file by itself, and then handed to a library.
 
 ### Why a test runs on every change
 
@@ -497,8 +522,10 @@ What static reading cannot settle selects more tests, not fewer:
 | a changed file nothing explains | all tests run |
 
 A string that names a path of the project (such as `"src"`) is an uncertain
-lookup too, so its test is always selected. A library that reads the project's
-files by a default path that the project never names is not seen.
+lookup too: a library may read what it names, so its test runs on every change.
+In Go that is so unless the analyzer knows everything that happens to the string,
+[see above](#a-text-that-names-a-file). A library that reads the project's files
+by a default path that the project never names is not seen.
 
 For Go the selection works on single test functions, for Clojure and its dialects
 on whole test namespaces.

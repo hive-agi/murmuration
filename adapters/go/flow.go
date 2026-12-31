@@ -15,12 +15,9 @@ type visit struct {
 	part string
 }
 
-// printers take a text and only show it, or keep it as the message of an error.
+// printers take a text and only show it in the report of the test. The output of
+// the process and a logger are none: a test can read back what goes there.
 var printers = map[string]bool{
-	"fmt.Print": true, "fmt.Printf": true, "fmt.Println": true, "fmt.Errorf": true,
-	"errors.New": true,
-	"log.Print":  true, "log.Printf": true, "log.Println": true,
-	"log.Fatal": true, "log.Fatalf": true, "log.Fatalln": true,
 	"testing.Log": true, "testing.Logf": true, "testing.Error": true, "testing.Errorf": true,
 	"testing.Fatal": true, "testing.Fatalf": true, "testing.Skip": true, "testing.Skipf": true,
 }
@@ -31,9 +28,11 @@ var writers = map[string]bool{
 	"os.WriteFile": true, "os.Mkdir": true, "os.MkdirAll": true, "io/ioutil.WriteFile": true,
 }
 
-// harmless answers whether what stands at `e`, or at `part` of it, goes nowhere
-// but into a path that a known reader gets, a comparison or a message. A known
-// reader answers for its path itself, so the text needs no answer of its own.
+// harmless answers whether what stands at `e`, or at `part` of it, is known to go
+// nowhere but into a path that a known reader gets, a comparison or a message. A
+// known reader answers for its path itself, so the text needs no answer of its
+// own. Each case below is a place where all that can happen to the text is
+// known; any other place is a use of it. A character of a text counts as the text.
 // The parts are those of `values.of`, the outermost first.
 func (v *values) harmless(at *place, e ast.Node, part []string, seen map[visit]bool) bool {
 	key := visit{e, strings.Join(part, " ")}
@@ -46,9 +45,30 @@ func (v *values) harmless(at *place, e ast.Node, part []string, seen map[visit]b
 	case *ast.ParenExpr, *ast.SliceExpr:
 		return v.harmless(at, x, part, seen)
 	case *ast.BinaryExpr:
-		return x.Op != token.ADD || v.harmless(at, x, part, seen)
-	case *ast.SwitchStmt, *ast.CaseClause:
-		return true
+		switch x.Op {
+		case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
+			other := x.X
+			if other == e {
+				other = x.Y
+			}
+			return v.harmlessEqual(at, other, part, seen)
+		}
+		return v.harmless(at, x, part, seen)
+	case *ast.SwitchStmt:
+		for _, clause := range x.Body.List {
+			for _, other := range clause.(*ast.CaseClause).List {
+				if !v.harmlessEqual(at, other, part, seen) {
+					return false
+				}
+			}
+		}
+		return x.Tag == e
+	case *ast.CaseClause:
+		body := v.parent(at, x)
+		s, ok := v.parent(at, body).(*ast.SwitchStmt)
+		return ok && s.Tag != nil && v.harmlessEqual(at, s.Tag, part, seen)
+	case *ast.ExprStmt:
+		return true // a result that nobody takes
 	case *ast.CallExpr:
 		return v.harmlessArgument(at, x, e, part, seen)
 	case *ast.AssignStmt:
@@ -61,7 +81,8 @@ func (v *values) harmless(at *place, e ast.Node, part []string, seen map[visit]b
 	case *ast.ValueSpec:
 		for i, value := range x.Values {
 			if value == e {
-				return len(x.Names) == len(x.Values) && v.harmlessName(at, x.Names[i], part, seen)
+				return len(x.Names) == len(x.Values) && v.harmlessName(at, x.Names[i], part, seen) &&
+					v.harmlessRepeats(at, x, i, part, seen)
 			}
 		}
 	case *ast.RangeStmt:
@@ -69,7 +90,7 @@ func (v *values) harmless(at *place, e ast.Node, part []string, seen map[visit]b
 			return false
 		}
 		if whole {
-			return true // the characters of a text
+			return x.Value == nil || v.harmlessName(at, x.Value, nil, seen)
 		}
 		if part[0] == mapKey {
 			return x.Key == nil || v.harmlessName(at, x.Key, part[1:], seen)
@@ -77,10 +98,13 @@ func (v *values) harmless(at *place, e ast.Node, part []string, seen map[visit]b
 		return part[0] == element && (x.Value == nil || v.harmlessName(at, x.Value, part[1:], seen))
 	case *ast.IndexExpr:
 		if x.Index == e {
+			if t := at.p.TypesInfo.TypeOf(x.Index); t == nil || !isString(t) {
+				return !v.isGiven(at, x) && v.harmless(at, x, nil, seen) // a table of characters
+			}
 			return !v.isGiven(at, x) // what is looked up; a map keeps a new key
 		}
 		if whole {
-			return true // one character
+			return v.harmless(at, x, nil, seen) // one character
 		}
 		return part[0] != element || v.harmless(at, x, part[1:], seen)
 	case *ast.SelectorExpr:
@@ -146,8 +170,40 @@ func (v *values) partOf(at *place, lit *ast.CompositeLit, item ast.Node) string 
 	return ""
 }
 
+// harmlessEqual follows a text to what it is compared with: that is the same text
+// where they are equal.
+func (v *values) harmlessEqual(at *place, other ast.Expr, part []string, seen map[visit]bool) bool {
+	if tv := at.p.TypesInfo.Types[other]; tv.Value != nil || tv.IsNil() {
+		return true
+	}
+	return v.harmlessName(at, other, part, seen)
+}
+
+// harmlessRepeats follows the text of a constant to the constants below it that
+// repeat it without a value of their own.
+func (v *values) harmlessRepeats(at *place, spec *ast.ValueSpec, index int, part []string, seen map[visit]bool) bool {
+	decl, ok := v.parent(at, spec).(*ast.GenDecl)
+	if !ok || decl.Tok != token.CONST {
+		return ok
+	}
+	below := false
+	for _, s := range decl.Specs {
+		next := s.(*ast.ValueSpec)
+		switch {
+		case next == spec:
+			below = true
+		case below && len(next.Values) > 0:
+			return true
+		case below && (index >= len(next.Names) || !v.harmlessName(at, next.Names[index], part, seen)):
+			return false
+		}
+	}
+	return true
+}
+
 // harmlessName follows a text that `name` is given: a local variable or a
-// constant to each mention of it.
+// constant to each mention of it. A named result goes to the callers without a
+// mention, at a return that says nothing.
 func (v *values) harmlessName(at *place, name ast.Expr, part []string, seen map[visit]bool) bool {
 	id, ok := unparen(name).(*ast.Ident)
 	if !ok {
@@ -163,8 +219,8 @@ func (v *values) harmlessName(at *place, name ast.Expr, part []string, seen map[
 	if key, ok := v.idOf(obj); ok {
 		return v.harmlessUses(v.idUses[key], part, seen)
 	}
-	if obj.Parent() == obj.Pkg().Scope() {
-		return false // a variable that every file of the package may use
+	if obj.Parent() == obj.Pkg().Scope() || v.results[obj] {
+		return false // every file of the package may use it, or a caller gets it
 	}
 	return v.harmlessUses(v.uses[obj], part, seen)
 }
@@ -199,7 +255,7 @@ func (v *values) harmlessArgument(at *place, call *ast.CallExpr, e ast.Node, par
 	}
 	switch builtin(at.p, call) {
 	case "":
-	case "len", "cap", "panic", "print", "println":
+	case "len", "cap":
 		return true
 	default:
 		return false
@@ -211,11 +267,11 @@ func (v *values) harmlessArgument(at *place, call *ast.CallExpr, e ast.Node, par
 	path := fn.Pkg().Path()
 	name := path + "." + fn.Name()
 	if r, ok := fileReaders[name]; ok {
-		return index == r.arg
+		return r.reads(index) && !hasSource(at.p, call, r)
 	}
 	switch {
-	case printers[name], name == "testing.Run" && index == 0:
-		return true
+	case printers[name]:
+		return !v.outputIsRead && v.isTestsOwn(at, call) && printsPlainly(at.p.TypesInfo.TypeOf(call.Args[index]), nil)
 	case writers[name]:
 		return index == 0 && v.inScratch(at, call.Args[0])
 	case name == "path/filepath.Abs":
@@ -224,8 +280,8 @@ func (v *values) harmlessArgument(at *place, call *ast.CallExpr, e ast.Node, par
 		return true // whoever calls it runs on every change
 	}
 	if sig, ok := fn.Type().(*types.Signature); ok && sig.Recv() == nil && len(part) == 0 && passesOn(path, name) {
-		result := at.p.TypesInfo.TypeOf(call)
-		if result == nil {
+		result, given := at.p.TypesInfo.TypeOf(call), at.p.TypesInfo.TypeOf(call.Args[index])
+		if result == nil || given == nil || path == "fmt" && !printsPlainly(given, nil) || takesFunction(at.p, call) {
 			return false
 		}
 		if list, ok := result.Underlying().(*types.Slice); ok && isText(list.Elem()) {
@@ -234,7 +290,19 @@ func (v *values) harmlessArgument(at *place, call *ast.CallExpr, e ast.Node, par
 		if isText(result) {
 			return v.harmless(at, call, nil, seen)
 		}
-		return !typeCarriesText(result, map[types.Type]bool{})
+		if _, list := result.Underlying().(*types.Slice); list || !isText(given) && !isTruth(result) {
+			return v.harmless(at, call, nil, seen) // characters
+		}
+		if typeCarriesText(result, map[types.Type]bool{}) {
+			return false
+		}
+		for i, other := range call.Args { // it is compared with the other texts
+			if t := at.p.TypesInfo.TypeOf(other); i != index && (t == nil || isText(t)) &&
+				!v.harmlessEqual(at, other, nil, seen) {
+				return false
+			}
+		}
+		return true
 	}
 	return v.harmlessParameter(fn, call, index, part, seen)
 }
@@ -286,6 +354,11 @@ func (v *values) harmlessResult(at *place, ret *ast.ReturnStmt, e ast.Node, part
 	}
 	if index < 0 || decl == nil {
 		return false
+	}
+	for _, field := range decl.Type.Results.List {
+		if len(field.Names) > 0 {
+			return false // a deferred closure can read it, or give it on
+		}
 	}
 	id, ok := v.idOf(at.p.TypesInfo.Defs[decl.Name])
 	if !ok || v.functions[id] == nil {

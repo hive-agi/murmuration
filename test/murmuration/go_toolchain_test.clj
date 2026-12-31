@@ -89,6 +89,41 @@
           (is (str/includes? (:out r) "got 25") "the message of the test is printed")
           (is (= before (baseline/load root))))))))
 
+(deftest a-path-that-a-bare-return-hands-to-a-library
+  (when-let [analyzer (shop/build-analyzer!)]
+    (doseq [[what golden call]
+            [["one result"
+              "func golden() (path string) { path = \"testdata/a.txt\"; return }"
+              "lib.Load(golden())"]
+             ["two results"
+              "func golden() (path string, err error) { path = \"testdata/a.txt\"; return }"
+              "func() string { path, _ := golden(); return lib.Load(path) }()"]
+             ["a directory"
+              "func golden() (dir string) { dir = \"testdata\"; return }"
+              "lib.Load(golden() + \"/a.txt\")"]]]
+      (testing what
+        (let [root (shop/module!
+                    analyzer
+                    {"go.mod" "module m\n\ngo 1.24\n\nrequire example.com/lib v1.0.0\n"
+                     "vendor/modules.txt" "# example.com/lib v1.0.0\n## explicit; go 1.24\nexample.com/lib\n"
+                     "vendor/example.com/lib/lib.go"
+                     (str "package lib\n\nimport \"os\"\n\n"
+                          "func Load(path string) string { b, _ := os.ReadFile(path); return string(b) }\n")
+                     "m.go" "package m\n"
+                     "testdata/a.txt" "a\n"
+                     "m_test.go"
+                     (shop/test-file "m" ["example.com/lib"]
+                                     golden
+                                     "func TestOther(t *testing.T) {}"
+                                     "func TestGolden(t *testing.T) {"
+                                     (str "\tif got := " call "; got != \"a\\n\" { t.Fatalf(\"got %q\", got) }")
+                                     "}")})]
+          (is (= [0 #{"TestGolden" "TestOther"}] ((juxt :code :ran) (go-run root))))
+          (shop/put-file! root "testdata/a.txt" "b\n")
+          (dotimes [_ 2]
+            (is (= [1 #{"TestGolden"}] ((juxt :code :ran) (go-run root)))
+                "red as in go test, and red again")))))))
+
 (deftest a-panic-names-the-tests-it-kept-from-running
   (when-let [analyzer (shop/build-analyzer!)]
     (let [{:keys [root]} (shop! analyzer {})]
