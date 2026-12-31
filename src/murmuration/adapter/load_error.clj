@@ -77,24 +77,38 @@
         (or (= message (str lib)) (defined-by? lib message))
         (contains? #{(str "namespace '" lib "' not found") (str "No namespace: " lib)} message)))))
 
+(defn- path-of
+  "What clojure.core/load is given for the file of the namespace `lib`."
+  [lib]
+  (str "/" (-> (str lib) (str/replace "-" "_") (str/replace "." "/"))))
+
+(defn- from-root
+  "`path`, given to clojure.core/load, from the root of the classpath: without a
+  leading / it is looked for beside the file of the current namespace."
+  [path]
+  (if (str/starts-with? path "/")
+    path
+    (let [current (path-of (ns-name *ns*))]
+      (str (subs current 0 (inc (str/last-index-of current "/"))) path))))
+
 (defn watched
   "`load-path`, a clojure.core/load, made to keep in the atom `errors` the error
-  with which the last load of each path ended."
+  with which the last load of each path, from the root, ended."
   [load-path errors]
   (fn [& paths]
-    (doseq [path paths]
+    (doseq [path paths :let [file (from-root path)]]
       (try
         (load-path path)
-        (swap! errors dissoc path)
+        (swap! errors dissoc file)
         (catch Throwable t
-          (swap! errors assoc path t)
+          (swap! errors assoc file t)
           (throw t))))))
 
 (defn error-of
   "The error in `errors`, what `watched` kept, of the file of the namespace `lib`,
   or nil."
   [errors lib]
-  (get errors (str "/" (-> (str lib) (str/replace "-" "_") (str/replace "." "/")))))
+  (get errors (path-of lib)))
 
 (defn watch-loads
   "Call `f`: [what it returned, a function of a namespace name to the error with

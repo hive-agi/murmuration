@@ -461,6 +461,19 @@
         (is (str/includes? text said) text)
         (is (nil? (baseline/load root)))))))
 
+(deftest a-test-namespace-that-another-one-loads-by-its-file
+  (doseq [[prefix broken ended-as] [["hl4" "(def x undefined-name)" :failed]
+                                    ["hl5" "(require 'no.such-lib)" :not-run]
+                                    ["hl6" "" :green]]]
+    (testing broken
+      (let [root (namespaces! {(str prefix "/a_test.clj")
+                               (test-ns-text (str prefix ".a-test") ""
+                                             "(try (load \"b_test\") (catch Throwable _ nil))\n(deftest t (is true))")
+                               (str prefix "/b_test.clj")
+                               (test-ns-text (str prefix ".b-test") "" (str "(deftest t (is true))\n" broken "\n(deftest u (is true))"))})
+            [ended text] (apply load-and-run root (map #(symbol (str prefix "." %)) ["a-test" "b-test"]))]
+        (is (= ended-as ended) text)))))
+
 (deftest a-load-that-failed-once-and-then-came-to-its-end
   (let [root (namespaces! {"hl3/a_test.clj" (test-ns-text "hl3.a-test" " [hl3.b-test :as-alias b]"
                                                           (str "(try (require 'hl3.b-test) (catch Throwable _ nil))\n"

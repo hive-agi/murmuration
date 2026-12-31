@@ -354,6 +354,16 @@
             (is (nil? (baseline/load root)) "nothing is recorded")))))
     (is (identical? original load) "load is the one of Clojure again")))
 
+(deftest a-test-namespace-that-another-one-loads-by-its-file-is-not-green
+  (let [p (shop-copy! :kb4)
+        root (:root p)]
+    (break-halfway! p "(def x undefined-name)")
+    (spit (io/file root "test/kb4/a_test.clj")
+          "(ns kb4.a-test (:require [clojure.test :refer [deftest is]]))\n(try (load \"half_test\") (catch Throwable _ nil))\n(deftest t (is true))\n")
+    (let [{:keys [exit out]} (run-kaocha root)]
+      (is (= 1 exit) out)
+      (is (nil? (baseline/load root)) "nothing is recorded"))))
+
 (deftest a-test-namespace-that-is-only-named-by-an-alias-stays-green
   (let [p (shop-copy! :kb3)
         root (:root p)]
