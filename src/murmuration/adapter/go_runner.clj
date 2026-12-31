@@ -162,7 +162,7 @@
   a new one."
   [text]
   (reduce (fn [found line]
-            (if (or (empty? found) (str/starts-with? line "# "))
+            (if (or (empty? found) (go-cause/package-header? line))
               (conj found [line])
               (conj (pop found) (conj (peek found) line))))
           []

@@ -197,8 +197,14 @@
   (let [said (map first (take-while (comp nil? second)
                                     (remove (fn [[line cause]] (and (nil? cause) (str/starts-with? line "go: "))) found)))]
     (boolean (and (seq said)
-                  (not (and (some #(str/includes? % ": warning: ") said)
+                  (not (and (some #(re-find #": (?:warning|note): " %) said)
                             (not-any? #(re-find #"(?i)\berror\b" %) said)))))))
+
+(defn package-header?
+  "Is `line` the \"# <package>\" that go puts above what the build of a package
+  said? A command that it repeats there also begins with \"# \"."
+  [line]
+  (boolean (re-find #"^# \S+(?: \[\S+\])?$" line)))
 
 (defn findings
   "What `text`, printed by the go command or the analyzer in `root`, says:
@@ -208,9 +214,8 @@
   (let [found (for [line (map #(str/replace % analyzer-words "") (str/split-lines (str text)))
                     :when (not (str/blank? line))]
                 [line (or (cause-of-line root line) (outcome/missing-program line))])
-        header? (fn [[line _]] (re-find #"^# \S+(?: \[\S+\])?$" line))
         blocks (rest (reduce (fn [blocks entry]
-                               (if (header? entry) (conj blocks []) (conj (pop blocks) (conj (peek blocks) entry))))
+                               (if (package-header? (first entry)) (conj blocks []) (conj (pop blocks) (conj (peek blocks) entry))))
                              [[]] found))]
     {:causes (vec (distinct (filter map? (map second found))))
      :broken? (boolean (or (some (fn [[line cause]] (or (= ::own cause) (and (nil? cause) (source-error? line)))) found)

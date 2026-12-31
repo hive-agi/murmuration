@@ -211,6 +211,28 @@
         (is (= :not-run (:outcome (:result (run-tests {"m/p" ["TestP"] "m/b" ["TestB"]}
                                                       :answer (fn [_] {:exit 1 :err err :out (apply events (concat b-left (passed "m/p" "TestP")))}))))))))))
 
+(deftest what-the-c-tools-say-beside-a-missing-module
+  (let [no-module "# m/b\nb/b_test.go:3:8: no required module provides package example.invalid/x; to add it:\n\tgo get example.invalid/x\n"
+        not-built (fn [pkg] [{:Action "output" :Package pkg :Output (str "FAIL\t" pkg " [build failed]\n")} {:Action "fail" :Package pkg}])
+        run (fn [err & groups]
+              (run-tests {"m/b" ["TestB"] "m/k" ["TestK"]}
+                         :answer (fn [_] {:exit 1 :err err :out (apply events (apply concat groups))})))]
+    (testing "a note of the C compiler is no error"
+      (doseq [note ["f.c:1:9: note: '#pragma message: built with care'" "f.c:1:9: warning: unused\nf.c:2:1: note: declared here"]
+              err [(str "# m/c\n" note "\n    1 | #pragma message \"built with care\"\n" no-module)
+                   (str no-module "# m/c\n" note "\n")]]
+        (let [{:keys [result] said :err} (run err (not-built "m/b") (passed "m/k" "TestK"))]
+          (is (= [:not-run ["m/b.TestB"]] ((juxt :outcome :missing) result)) said))))
+    (testing "a note below an error stays one"
+      (is (= :failed (:outcome (:result (run (str "# m/c\nf.c:1:9: error: conflicting types for 'f'\nf.h:1:5: note: previous declaration\n" no-module)
+                                          (not-built "m/b") (not-built "m/k")))))))
+    (testing "a library that pkg-config does not know, with a go before 1.24"
+      (let [lines "# m/c\n# [pkg-config --cflags  -- no-such-lib]\nPackage no-such-lib was not found in the pkg-config search path.\n"
+            {:keys [result err]} (run (str lines no-module) (not-built "m/b") (not-built "m/k"))]
+        (is (= [:failed ["m/b.TestB" "m/k.TestK"]] ((juxt :outcome :missing) result)))
+        (is (str/includes? err (str "m/b.TestB, m/k.TestK\n  " (str/join "\n  " (str/split-lines lines)) "\nmurmuration: ")))
+        (is (str/includes? err "no module of go.mod has the package example.invalid/x"))))))
+
 (deftest the-output-of-a-package-is-not-mixed-with-that-of-another
   (let [says (fn [pkg text] {:Action "output" :Package pkg :Output (str text "\n")})
         {:keys [out]}
