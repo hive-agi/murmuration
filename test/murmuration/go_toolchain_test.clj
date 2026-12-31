@@ -137,6 +137,20 @@
         (is (contains? (:ran r) "TestWithTax") "the other packages still run")
         (is (nil? (baseline/load root)))))))
 
+(deftest a-test-that-does-not-end-in-time-is-red
+  (when-let [analyzer (shop/build-analyzer!)]
+    (let [{:keys [root]} (shop! analyzer
+                                {"cart/a_test.go"
+                                 (shop/test-file "cart" ["time"]
+                                                 "func TestHangs(t *testing.T) { time.Sleep(time.Hour) }")})]
+      (shop/put-file! root "murmuration.edn" (pr-str {:analyzer [analyzer] :go-flags ["-timeout=5s"]}))
+      (dotimes [_ 2]
+        (let [r (go-run root)]
+          (is (= 1 (:code r)) (:err r))
+          (is (contains? (:ran r) "TestHangs"))
+          (is (str/includes? (:out r) "test timed out after 5s"))
+          (is (nil? (baseline/load root)) "it is not recorded, so it runs again"))))))
+
 (deftest skipped-tests-and-examples
   (when-let [analyzer (shop/build-analyzer!)]
     (let [{:keys [root]} (shop! analyzer

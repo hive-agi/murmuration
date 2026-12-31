@@ -259,6 +259,9 @@
              ["a group of files" "a.def-test"
               '{:ns-groups [{:filename-pattern ".*def_test.*" :name libs}]
                 :hooks {:analyze-call {libs/defgen hooks.own/plain}}}]
+             ["a group of both, of which only the files hold the macro's user" "a.def-test"
+              '{:ns-groups [{:pattern "^other" :filename-pattern ".*def_test.*" :name libs}]
+                :hooks {:analyze-call {libs/defgen hooks.own/plain}}}]
              ["a group of namespaces, over a hook" "a.let-test"
               '{:ns-groups [{:pattern "lib[.].*" :name libs}]
                 :hooks {:analyze-call {libs/with-it hooks.own/plain}}}]
