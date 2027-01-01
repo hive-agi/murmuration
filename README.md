@@ -2,6 +2,15 @@
 
 # murmuration
 
+<!-- hive-badges -->
+
+[![Clojars Project](https://img.shields.io/clojars/v/io.github.hive-agi/murmuration.svg)](https://clojars.org/io.github.hive-agi/murmuration)
+[![cljdoc](https://cljdoc.org/badge/io.github.hive-agi/murmuration)](https://cljdoc.org/d/io.github.hive-agi/murmuration/CURRENT)
+[![release](https://github.com/hive-agi/murmuration/actions/workflows/release.yml/badge.svg)](https://github.com/hive-agi/murmuration/actions/workflows/release.yml)
+[![License: MIT + No Capture License 1.1](https://img.shields.io/badge/License-MITNC--1.1-blue.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
+
+<!-- /hive-badges -->
+
 Incremental testing. Test only what changes.
 
 murmuration reads your project before and after a change, works out what depends
